@@ -10,6 +10,11 @@ import { describeHarnessCheckout } from '../src/harness-version.ts';
 import { diagnoseProcedureSkills } from '../src/procedure-skill-diagnostics.ts';
 import { diagnoseSharedLocations } from '../src/shared-location-diagnostics.ts';
 import { formatScannerProbe, probeGitleaks, type ScannerProbe } from '../src/preflight/secret-scanner.ts';
+import { diagnoseOpenCodePreflightRuntime, formatPreflightRuntimeReport, type PreflightRuntimeScope } from '../src/preflight-runtime-install.ts';
+import { diagnoseClaudePreflightRuntime } from '../src/claude-code-adapter.ts';
+import { diagnoseCodexPreflightRuntime } from '../src/codex-adapter.ts';
+import { diagnoseAntigravityPreflightRuntime } from '../src/antigravity-adapter.ts';
+import { selectUninstallTarget } from '../src/uninstall-target.ts';
 
 const args = process.argv.slice(2);
 
@@ -109,10 +114,74 @@ if (args.includes('--help')) {
               allOk = false;
             }
           }
+          // Read-only (ADR-012): the installed preflight runtime of each inspected scope. Writes nothing.
+          const runtimeBackupParent = process.env.ADVANCED_HARNESS_RECOVERY_DIR || join(homedir(), 'Projects', 'advanced-harness-backups');
+          for (const runtimeScope of (scope ? [scope] : ['global', 'project']) as PreflightRuntimeScope[]) {
+            try {
+              const receiptTarget = selectUninstallTarget({
+                host: 'opencode',
+                scope: runtimeScope,
+                ...(runtimeScope === 'project' ? { project: directory } : {}),
+                home: homedir(),
+                cwd: directory,
+                ...(process.env.XDG_CONFIG_HOME ? { xdgConfigHome: process.env.XDG_CONFIG_HOME } : {}),
+              });
+              const report = diagnoseOpenCodePreflightRuntime({
+                home: homedir(),
+                scope: runtimeScope,
+                ...(runtimeScope === 'project' ? { project: directory } : {}),
+                receiptTarget,
+                backupParent: runtimeBackupParent,
+              });
+              for (const line of formatPreflightRuntimeReport(report, runtimeScope)) console.log(line);
+            } catch {
+              console.log(`Preflight runtime (${runtimeScope}): not verified; the receipt target or folder could not be resolved. No writes made.`);
+            }
+          }
         } else {
           const diag = await diagnoseHost(host, { ...(scope === 'global' ? {} : { project: directory }), ...(scope ? { scope } : {}) });
           printHostDiagnosticReport(diag);
           if (!diag.ok) allOk = false;
+          // Read-only (ADR-012): the installed Codex preflight runtime. Codex installs at global scope only. Writes nothing and does not change the exit status.
+          if (host === 'codex' && (!scope || scope === 'global')) {
+            try {
+              const report = diagnoseCodexPreflightRuntime({ home: homedir(), recoveryDirectory: process.env.ADVANCED_HARNESS_RECOVERY_DIR });
+              for (const line of formatPreflightRuntimeReport(report, 'global')) console.log(line);
+            } catch {
+              console.log('Preflight runtime (global): not verified; the receipt target or folder could not be resolved. No writes made.');
+            }
+          }
+          // Read-only (ADR-012 D4): the installed Antigravity preflight runtime of each inspected scope. Writes nothing and does not change the exit status.
+          if (host === 'antigravity') {
+            for (const runtimeScope of (scope ? [scope] : ['global', 'project']) as PreflightRuntimeScope[]) {
+              try {
+                const report = diagnoseAntigravityPreflightRuntime({
+                  home: homedir(),
+                  scope: runtimeScope,
+                  ...(runtimeScope === 'project' ? { project: directory } : {}),
+                  recoveryDirectory: process.env.ADVANCED_HARNESS_RECOVERY_DIR,
+                });
+                for (const line of formatPreflightRuntimeReport(report, runtimeScope)) console.log(line);
+              } catch {
+                console.log(`Preflight runtime (${runtimeScope}): not verified; the receipt target or folder could not be resolved. No writes made.`);
+              }
+            }
+          }
+          // Read-only (ADR-012 D4): the installed Claude Code preflight runtime of each inspected scope. Writes nothing and does not change the exit status.
+          if (host === 'claude-code') {
+            for (const runtimeScope of (scope ? [scope] : ['global', 'project']) as PreflightRuntimeScope[]) {
+              try {
+                const report = diagnoseClaudePreflightRuntime({
+                  home: homedir(),
+                  scope: runtimeScope,
+                  ...(runtimeScope === 'project' ? { project: directory } : {}),
+                });
+                for (const line of formatPreflightRuntimeReport(report, runtimeScope)) console.log(line);
+              } catch {
+                console.log(`Preflight runtime (${runtimeScope}): not verified; the receipt target or folder could not be resolved. No writes made.`);
+              }
+            }
+          }
         }
       }
 

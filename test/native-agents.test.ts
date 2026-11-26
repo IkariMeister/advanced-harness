@@ -168,7 +168,8 @@ test('Operator owns narrow preflight handoff while Reviewer and QA consume evide
   const operator = template('operator').replace(/\s+/g, ' ');
   const reviewer = template('reviewer').replace(/\s+/g, ' ');
   const qa = template('qa').replace(/\s+/g, ' ');
-  assert.match(operator, /npm run harness:preflight -- --worktree <path> --base <confirmed-base> --task <key> --json/);
+  assert.match(operator, /\{\{harness-preflight\}\} --worktree <path> --base <confirmed-base> --task <key> --json/);
+  assert.match(definitions.operator.system, /npm run harness:preflight -- --worktree <path> --base <confirmed-base> --task <key> --json/, 'loaded prompt substitutes the default preflight command');
   assert.match(operator, /confirmed harness checkout, targeting the task worktree/);
   assert.match(operator, /Installed prompts do not ship the docs tree/);
   assert.match(operator, /https:\/\/github\.com\/IkariMeister\/advanced-harness\/blob\/main\/docs\/preflight\.md#operator-evidence-handoff/);

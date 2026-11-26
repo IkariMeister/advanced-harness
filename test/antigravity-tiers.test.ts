@@ -4,13 +4,17 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempRoot } from './temp-directory.ts';
-import { diagnoseAntigravity, installAntigravity } from '../src/antigravity-adapter.ts';
+import { diagnoseAntigravity, installAntigravity as installAntigravityWithoutStamp } from '../src/antigravity-adapter.ts';
 import { parseAntigravityLeadRuleTiers } from '../src/antigravity-compiler.ts';
 import { runUpdateFlow } from '../src/update-cli-flow.ts';
+import { readSourceVersion, toVersionStamp } from '../src/harness-version.ts';
 import type { Ask } from '../src/native-installer.ts';
 
 const rolesDir = fileURLToPath(new URL('../agents/', import.meta.url));
 const commandsDir = fileURLToPath(new URL('../commands/', import.meta.url));
+// Direct installs carry the stamp that the install and update flows compute from this checkout (ADR-012 D3).
+const testHarnessVersion = toVersionStamp(readSourceVersion(fileURLToPath(new URL('..', import.meta.url))));
+const installAntigravity = (options: Parameters<typeof installAntigravityWithoutStamp>[0]) => installAntigravityWithoutStamp({ harnessVersion: testHarnessVersion, ...options });
 
 const tierPrompt = (question: string) => /^(\w+): Antigravity model tier \(/.exec(question)?.[1];
 

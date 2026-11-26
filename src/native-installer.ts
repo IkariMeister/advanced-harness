@@ -1,13 +1,14 @@
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, join, parse as pathParse, resolve } from 'node:path';
-import { applyEdits, modify, parse, parseTree, type Node, type ParseError } from 'jsonc-parser';
+import { applyEdits, modify } from 'jsonc-parser';
 import { reconcilePermissions, type PermissionRule, type ReconciliationResult, type AttributedRule } from './permission-reconciliation.ts';
 import { compileOpenCodeRoles } from './opencode-role-compiler.ts';
 import { loadRoleDefinitions } from './role-definitions.ts';
 import { modelReference, nativeRoles, type NativeRole } from './native-role-types.ts';
+import { parseConfiguration } from './jsonc-config.ts';
 
-export { modelReference, nativeRoles };
+export { modelReference, nativeRoles, parseConfiguration };
 export type { NativeRole };
 export type ConfigSource = { path: string; text: string; value: Record<string, unknown> };
 export type NativeDefinition = { description: string; mode: string; model: string; permissions: unknown[]; system: string };
@@ -24,29 +25,6 @@ export class RoleCapabilityCompilationError extends Error {
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-export function parseConfiguration(text: string, path: string): Record<string, unknown> {
-  if (text.startsWith('\uFEFF')) text = text.slice(1);
-  const errors: ParseError[] = [];
-  const options = { allowTrailingComma: true, disallowComments: false };
-  const value: unknown = parse(text, errors, options);
-  if (errors.length || !object(value)) throw new Error(`Invalid JSON/JSONC object: ${path}. No changes made.`);
-  const check = (node: Node): void => {
-    if (node.type === 'object') {
-      const seen = new Set<string>();
-      for (const property of node.children ?? []) {
-        const key = String(property.children?.[0]?.value);
-        if (seen.has(key)) throw new Error(`Duplicate configuration key: ${path}. Resolve it before installing.`);
-        seen.add(key);
-      }
-    }
-    for (const child of node.children ?? []) check(child);
-  };
-  const tree = parseTree(text, [], options);
-  if (tree) check(tree);
-  if (value.agents !== undefined && !object(value.agents)) throw new Error(`Expected a V2 agents object: ${path}`);
-  return value;
 }
 
 export function configurationFiles(directory: string): string[] {
@@ -122,8 +100,10 @@ export function suggestedModel(role: NativeRole, sources: readonly ConfigSource[
   return current ?? defaultModel ?? fallback;
 }
 
-export function loadNativeDefinitions(directory: string): Record<NativeRole, NativeDefinition> {
-  const result = compileOpenCodeRoles(loadRoleDefinitions(directory));
+/** `preflightCommand` is the installed command for Operator (ADR-012); omitted, the npm default is used. */
+export function loadNativeDefinitions(directory: string, preflightCommand?: string): Record<NativeRole, NativeDefinition> {
+  const definitions = loadRoleDefinitions(directory, preflightCommand);
+  const result = compileOpenCodeRoles(definitions, preflightCommand === undefined ? {} : { installedPreflightCommand: preflightCommand });
   if (!result.definitions) throw new RoleCapabilityCompilationError(result.diagnostics);
   return result.definitions;
 }

@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { copyFileSync, cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
+import { test } from 'node:test';
+import { PREFLIGHT_RUNTIME_DOC, planPreflightRuntime } from '../src/preflight-runtime.ts';
+import { runCli, unsupportedNodeMessage } from '../scripts/preflight.ts';
+import { makeTempRoot } from './temp-directory.ts';
+
+const repoRoot = resolve(import.meta.dirname, '..');
+const stamp = { version: '9.9.9-test', commit: '0123456789abcdef0123456789abcdef01234567' };
+const nodeSkip = Number(process.versions.node.split('.')[0]) === 24 ? false : `requires Node.js 24; running ${process.versions.node}`;
+/** jsonc-parser 3.3.1 files that its `main` entry (lib/umd/main.js) loads through require(), plus package.json. */
+const JSONC_PARSER_PLANNED_FILES = [
+  'node_modules/jsonc-parser/lib/umd/impl/edit.js',
+  'node_modules/jsonc-parser/lib/umd/impl/format.js',
+  'node_modules/jsonc-parser/lib/umd/impl/parser.js',
+  'node_modules/jsonc-parser/lib/umd/impl/scanner.js',
+  'node_modules/jsonc-parser/lib/umd/impl/string-intern.js',
+  'node_modules/jsonc-parser/lib/umd/main.js',
+  'node_modules/jsonc-parser/package.json',
+];
+
+/** Independent tracer for the test: runtime import edges only (`import type` is erased), relative edges followed. */
+function traceClosure(root: string, entry = 'scripts/preflight.ts'): { files: string[]; bare: Set<string> } {
+  const files = new Set<string>();
+  const bare = new Set<string>();
+  const visit = (relativePath: string): void => {
+    if (files.has(relativePath)) return;
+    files.add(relativePath);
+    const text = readFileSync(join(root, relativePath), 'utf8');
+    const specifiers: string[] = [];
+    for (const match of text.matchAll(/^\s*(import|export)\s+([^;]*?)\bfrom\s*['"]([^'"]+)['"]/gm)) {
+      if (/^type\s/.test(match[2]!.trimStart())) continue;
+      specifiers.push(match[3]!);
+    }
+    for (const match of text.matchAll(/^\s*import\s+['"]([^'"]+)['"]/gm)) specifiers.push(match[1]!);
+    for (const specifier of specifiers) {
+      if (!specifier.startsWith('.')) {
+        bare.add(specifier);
+        continue;
+      }
+      visit(relative(root, resolve(root, dirname(relativePath), specifier)).split('\\').join('/'));
+    }
+  };
+  visit(entry);
+  return { files: [...files].sort(), bare };
+}
+
+function listUnder(root: string, directory: string): string[] {
+  return readdirSync(join(root, directory), { withFileTypes: true }).flatMap(entry =>
+    entry.isDirectory() ? listUnder(root, `${directory}/${entry.name}`) : [`${directory}/${entry.name}`]);
+}
+
+test('the static import closure of scripts/preflight.ts equals the planner file list', () => {
+  const plan = planPreflightRuntime(repoRoot, stamp);
+  const closure = traceClosure(repoRoot);
+  assert.ok(closure.files.includes('scripts/preflight.ts'));
+  const expected = [...new Set([...closure.files, PREFLIGHT_RUNTIME_DOC, ...listUnder(repoRoot, 'src/preflight'), 'package.json', ...JSONC_PARSER_PLANNED_FILES])].sort();
+  assert.deepEqual(plan.files.map(file => file.relativePath), expected);
+});
+
+test('the planner includes the jsonc-parser package files it loads, with planner digests and sizes', () => {
+  const plan = planPreflightRuntime(repoRoot, stamp);
+  const planned = plan.files.filter(file => file.relativePath.startsWith('node_modules/'));
+  assert.deepEqual(planned.map(file => file.relativePath), JSONC_PARSER_PLANNED_FILES);
+  for (const file of planned) {
+    const bytes = readFileSync(join(repoRoot, ...file.relativePath.split('/')));
+    assert.deepEqual(file, { relativePath: file.relativePath, digest: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length });
+  }
+});
+
+test('a checkout without node_modules/jsonc-parser fails planning with a clear error', () => {
+  const checkout = makeTempRoot('preflight-no-jsonc-');
+  try {
+    cpSync(repoRoot, checkout, {
+      recursive: true,
+      filter: source => source !== join(repoRoot, 'node_modules') && source !== join(repoRoot, '.git'),
+    });
+    assert.throws(() => planPreflightRuntime(checkout, stamp), /jsonc-parser is not installed in this checkout; run npm install/);
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+  }
+});
+
+test('no static import closure file uses a dynamic import() or require() call', () => {
+  const closure = traceClosure(repoRoot);
+  const offenders = closure.files.filter(file => /\bimport\s*\(|\brequire\s*\(/.test(readFileSync(join(repoRoot, file), 'utf8')));
+  assert.deepEqual(offenders, []);
+});
+
+test('the static import closure imports only jsonc-parser and Node built-ins, and no installer modules', () => {
+  const closure = traceClosure(repoRoot);
+  for (const specifier of closure.bare) assert.ok(specifier === 'jsonc-parser' || specifier.startsWith('node:'), specifier);
+  assert.ok(closure.bare.has('jsonc-parser'));
+  for (const excluded of ['src/project-setup.ts', 'src/native-installer.ts', 'src/receipt-lineage.ts', 'src/installation-receipt.ts', 'src/role-definitions.ts']) {
+    assert.ok(!closure.files.includes(excluded), excluded);
+  }
+});
+
+test('planner digests and sizes are stable for unchanged inputs and match the file bytes', () => {
+  const first = planPreflightRuntime(repoRoot, stamp);
+  const second = planPreflightRuntime(repoRoot, stamp);
+  assert.deepEqual(second, first);
+  const entry = first.files.find(file => file.relativePath === 'scripts/preflight.ts');
+  const bytes = readFileSync(join(repoRoot, 'scripts', 'preflight.ts'));
+  assert.deepEqual(entry, { relativePath: 'scripts/preflight.ts', digest: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length });
+});
+
+test('the runtime manifest records the stamp, file list with digests, the package pin, and the generated package.json', () => {
+  const plan = planPreflightRuntime(repoRoot, stamp);
+  const installed = JSON.parse(readFileSync(join(repoRoot, 'node_modules', 'jsonc-parser', 'package.json'), 'utf8')) as { version: string };
+  assert.deepEqual(plan.manifest.stamp, stamp);
+  assert.deepEqual(plan.manifest.dependencies, { 'jsonc-parser': installed.version });
+  assert.deepEqual(plan.manifest.files, plan.files);
+  assert.deepEqual(JSON.parse(plan.runtimeJson), plan.manifest);
+  assert.equal(plan.packageJson, '{"private":true,"type":"module"}');
+  assert.ok(plan.files.some(file => file.relativePath === 'src/preflight/gitleaks.toml'));
+  assert.ok(plan.files.some(file => file.relativePath === PREFLIGHT_RUNTIME_DOC));
+  assert.ok(!plan.files.some(file => file.relativePath === 'runtime.json'));
+});
+
+test('a copied runtime answers --version and --help from a folder outside any repository', { skip: nodeSkip }, () => {
+  const runtime = makeTempRoot('preflight-runtime-copy-');
+  try {
+    const plan = planPreflightRuntime(repoRoot, stamp);
+    for (const file of plan.files) {
+      const target = join(runtime, ...file.relativePath.split('/'));
+      mkdirSync(dirname(target), { recursive: true });
+      if (file.relativePath === 'package.json') writeFileSync(target, plan.packageJson);
+      else copyFileSync(join(repoRoot, ...file.relativePath.split('/')), target);
+    }
+    writeFileSync(join(runtime, 'runtime.json'), plan.runtimeJson);
+    const copiedScript = join(runtime, 'scripts', 'preflight.ts');
+
+    const version = spawnSync(process.execPath, [copiedScript, '--version'], { cwd: runtime, encoding: 'utf8' });
+    assert.equal(version.status, 0, version.stderr);
+    assert.equal(version.stdout.trim(), `${stamp.version} (${stamp.commit})`);
+
+    const help = spawnSync(process.execPath, [copiedScript, '--help'], { cwd: runtime, encoding: 'utf8' });
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /<preflight command> --version/);
+  } finally {
+    rmSync(runtime, { recursive: true, force: true });
+  }
+});
+
+test('--version prints the deps-provided stamp and runs no preflight', async () => {
+  const output: string[] = [];
+  const error: string[] = [];
+  const code = await runCli(['--version'], {
+    runPreflight: (async () => { throw new Error('preflight must not run for --version'); }) as never,
+    output: message => output.push(message),
+    error: message => error.push(message),
+    version: () => 'stamp-line',
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(output, ['stamp-line']);
+  assert.deepEqual(error, []);
+});
+
+test('the Node.js major version check requires 24 and names the running version otherwise', () => {
+  assert.equal(unsupportedNodeMessage('24.2.0'), undefined);
+  assert.match(unsupportedNodeMessage('22.11.0') ?? '', /Unsupported Node\.js 22\.11\.0: preflight requires Node\.js 24/);
+  assert.match(unsupportedNodeMessage('25.0.0') ?? '', /Unsupported Node\.js 25\.0\.0/);
+});

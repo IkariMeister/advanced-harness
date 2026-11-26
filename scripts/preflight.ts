@@ -1,11 +1,16 @@
-import { realpathSync } from 'node:fs';
-import { basename, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { formatVersionStamp, readSourceVersion, toVersionStamp } from '../src/harness-version.ts';
 import { readAcceptanceCriteria } from '../src/preflight/criteria.ts';
 import { exitCodeFor, formatHuman, runPreflight } from '../src/preflight/runner.ts';
+import type { HarnessVersionStamp } from '../src/receipt-lineage.ts';
 
-const usage = `Usage: npm run harness:preflight -- --worktree <path> [--base <ref>] [--task <key>] [--criteria <file>] [--justify-no-tests "<text>"] [--json]
-       npm run harness:preflight -- -h | --help
+const entryPath = fileURLToPath(import.meta.url);
+
+const usage = `Usage: <preflight command> --worktree <path> [--base <ref>] [--task <key>] [--criteria <file>] [--justify-no-tests "<text>"] [--json]
+       <preflight command> --version
+       <preflight command> -h | --help
 
 Reports pre-publish evidence for a task worktree. It never records approval.
   --worktree <path>            Task worktree to inspect (required)
@@ -18,9 +23,10 @@ Reports pre-publish evidence for a task worktree. It never records approval.
   --justify-no-tests "<text>"  Justified bypass: turns a test-change block into a warning and
                                records the text in the output. It is not approval.
   --json                       Print the result contract as JSON
+  --version                    Print the version stamp and exit
   -h, --help                   Show this help message
 
-Exit codes: 0 pass (or --help), 1 blocked, 2 inconclusive or usage error.`;
+Exit codes: 0 pass (or --help or --version), 1 blocked, 2 inconclusive or usage error.`;
 
 export type CliExitCode = 0 | 1 | 2;
 
@@ -28,6 +34,8 @@ export type CliDeps = {
   runPreflight: typeof runPreflight;
   output(message: string): void;
   error(message: string): void;
+  /** Formatted runtime version stamp for --version. Defaults to the stamp of the runtime that contains this script. */
+  version?: () => string;
 };
 
 const defaultDeps: CliDeps = {
@@ -35,6 +43,28 @@ const defaultDeps: CliDeps = {
   output: (message) => console.log(message),
   error: (message) => console.error(message),
 };
+
+/** Preflight requires Node.js 24 (engines >=24 <25). Returns a message when the running major version is not supported. */
+export function unsupportedNodeMessage(version: string): string | undefined {
+  const major = Number(version.split('.')[0]);
+  return major === 24 ? undefined : `Unsupported Node.js ${version}: preflight requires Node.js 24 (>=24 <25). Run it with a Node.js 24 release.`;
+}
+
+/** runtime.json beside the runtime's scripts/ and src/ folders records the stamp of an installed runtime. */
+function installedStamp(root: string): HarnessVersionStamp | undefined {
+  const path = join(root, 'runtime.json');
+  if (!existsSync(path)) return undefined;
+  const manifest = JSON.parse(readFileSync(path, 'utf8')) as { stamp?: { version?: unknown; commit?: unknown; dirty?: unknown } };
+  const stamp = manifest.stamp;
+  if (!stamp || typeof stamp.version !== 'string' || typeof stamp.commit !== 'string') throw new Error(`Invalid runtime.json stamp: ${path}`);
+  return { version: stamp.version, commit: stamp.commit, ...(stamp.dirty === true ? { dirty: true } : {}) };
+}
+
+/** Formatted stamp for the runtime that contains this script: installed runtime.json first, else the checkout. */
+export function runtimeVersionText(scriptPath: string): string {
+  const root = resolve(dirname(scriptPath), '..');
+  return formatVersionStamp(installedStamp(root) ?? toVersionStamp(readSourceVersion(root)));
+}
 
 /** Runs the preflight CLI and returns its exit code. Unexpected failures are reported and exit 2. */
 export async function runCli(args: string[], deps: CliDeps = defaultDeps): Promise<CliExitCode> {
@@ -44,6 +74,7 @@ export async function runCli(args: string[], deps: CliDeps = defaultDeps): Promi
   };
   try {
     if (args.includes('--help') || args.includes('-h')) { deps.output(usage); return 0; }
+    if (args.includes('--version')) { deps.output((deps.version ?? (() => runtimeVersionText(entryPath)))()); return 0; }
     const options: Record<string, string> = {};
     const valueFlags = ['--worktree', '--base', '--task', '--criteria', '--justify-no-tests'];
     let json = false;
@@ -112,10 +143,16 @@ export function entryDecision(
   return names.some((name) => name !== undefined && sameUrl(name, moduleName)) ? 'ambiguous' : 'skip';
 }
 
-// Run only when executed as the script (npm run harness:preflight), not when imported by tests.
+// Run only when executed as the script, either through the npm script (npm run harness:preflight) or directly as `node "<path>"`, not when imported by tests.
 const decision = entryDecision(process.argv[1], import.meta.url, (import.meta as { main?: boolean }).main === true);
 if (decision === 'run') {
-  process.exitCode = await runCli(process.argv.slice(2));
+  const nodeProblem = unsupportedNodeMessage(process.versions.node);
+  if (nodeProblem) {
+    console.error(nodeProblem);
+    process.exitCode = 2;
+  } else {
+    process.exitCode = await runCli(process.argv.slice(2));
+  }
 } else if (decision === 'ambiguous') {
   console.error(`Unexpected preflight error: could not confirm entry point (${process.argv[1]})`);
   process.exitCode = 2;

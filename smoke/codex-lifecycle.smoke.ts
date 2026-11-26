@@ -64,6 +64,7 @@ describe('SMK-CX Codex global role-process lifecycle (non-TTY piped answers)', (
     assert.deepEqual(result.unansweredSteps, []);
     for (const role of childRoles) assert.match(readFileSync(join(codexHome(), `harness-${role}.config.toml`), 'utf8'), /model = "gpt-smoke"/, role);
     assert.ok(existsSync(join(codexHome(), 'advanced-harness', 'codex-role.mjs')));
+    assert.ok(existsSync(join(box.home, '.advanced-harness', 'preflight', 'codex-global')), 'codex-global preflight runtime folder');
     assert.equal(existsSync(join(box.home, '.agents', 'skills', 'harness-procedure-documentation-impact', 'SKILL.md')), false, 'Codex procedure artifacts are not deployed by the global lifecycle');
     assert.match(readFileSync(join(codexHome(), 'AGENTS.md'), 'utf8'), /Advanced Harness Lead \(Codex, one process per role\)/);
     assert.match(readFileSync(join(codexHome(), 'config.toml'), 'utf8'), /multi_agent = false/);
@@ -85,6 +86,7 @@ describe('SMK-CX Codex global role-process lifecycle (non-TTY piped answers)', (
     assert.equal(readFileSync(join(codexHome(), 'config.toml'), 'utf8'), userConfig);
     for (const role of childRoles) assert.equal(existsSync(join(codexHome(), `harness-${role}.config.toml`)), false, role);
     for (const path of ['AGENTS.md', 'advanced-harness', '.advanced-harness-state.json']) assert.equal(existsSync(join(codexHome(), path)), false, path);
+    assert.equal(existsSync(join(box.home, '.advanced-harness', 'preflight', 'codex-global')), false, 'codex-global preflight runtime folder');
     assert.deepEqual(tree(box.project), pristineProject);
     assert.deepEqual(realHomeFingerprintOf(watched), realHomeBefore, 'real-home harness paths remain unchanged');
   });

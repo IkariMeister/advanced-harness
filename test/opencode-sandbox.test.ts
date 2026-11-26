@@ -463,6 +463,22 @@ function killOwnPid(pid: number): void {
   }
 }
 
+/**
+ * Removes a scratch directory, retrying EPERM a few times. Callers use it only after the process that may hold the
+ * directory as its cwd is confirmed gone: on Windows a handle can be released a moment after the process exits.
+ */
+async function removeDirectoryWithRetries(path: string): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      rmSync(path, { recursive: true, force: true, maxRetries: 5 });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EPERM' || attempt >= 5) throw error;
+      await new Promise(done => setTimeout(done, 200));
+    }
+  }
+}
+
 function sleepingNode(): ChildProcess {
   const child = spawn(process.execPath, ['-e', SLEEP_SCRIPT], { stdio: 'ignore', windowsHide: true, shell: false });
   child.on('error', () => undefined);
@@ -502,8 +518,27 @@ test('a grandchild of the timed-out child is also gone (Windows: taskkill /T by 
   timeout: 60_000,
 }, async t => {
   const root = makeTempRoot('harness-e2e-grandchild-');
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
   const pidFile = join(root, 'grandchild.pid');
+  // One cleanup hook: kill the grandchild (if its PID was written) before removing the directory it may hold as cwd.
+  t.after(async () => {
+    let grandchild = Number.NaN;
+    try {
+      grandchild = Number(readFileSync(pidFile, 'utf8'));
+    } catch {
+      // The child never wrote its PID, so there is no grandchild to kill.
+    }
+    if (Number.isInteger(grandchild) && grandchild > 0) {
+      // Re-kill and re-check for a short bounded time. A grandchild still alive at the end may hold the directory as its
+      // cwd, so the directory is kept and the grandchild-gone assertion reports the failure instead of this hook.
+      const deadline = Date.now() + 3000;
+      while (alive(grandchild) && Date.now() < deadline) {
+        killOwnPid(grandchild);
+        await new Promise(done => setTimeout(done, 100));
+      }
+      if (alive(grandchild)) return;
+    }
+    await removeDirectoryWithRetries(root);
+  });
   const script = [
     "const { spawn } = require('node:child_process');",
     "const { writeFileSync } = require('node:fs');",
@@ -520,7 +555,6 @@ test('a grandchild of the timed-out child is also gone (Windows: taskkill /T by 
   assert.equal(result.status, 'timed-out');
   const grandchild = Number(readFileSync(pidFile, 'utf8'));
   assert.ok(Number.isInteger(grandchild) && grandchild > 0, `the child must have written its grandchild PID; stderr: ${result.stderr.slice(0, 200)}`);
-  t.after(() => killOwnPid(grandchild));
   const deadline = Date.now() + 5000;
   while (alive(grandchild) && Date.now() < deadline) await new Promise(done => setTimeout(done, 100));
   assert.equal(alive(grandchild), false, 'the grandchild must be gone after the child was terminated');

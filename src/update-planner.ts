@@ -1,5 +1,5 @@
 import { nativeRoles, type NativeDefinition, type NativeRole } from './native-installer.ts';
-import { reconcilePermissions, type ReconciliationResult } from './permission-reconciliation.ts';
+import { reconcilePermissions, type PermissionRule, type ReconciliationResult } from './permission-reconciliation.ts';
 import type { ReceiptSnapshot } from './receipt-lineage.ts';
 
 export type RolePromptDiff = {
@@ -50,10 +50,15 @@ export function computeUnifiedDiff(oldText: string, newText: string): string[] {
   return lines;
 }
 
+/**
+ * `removeObsolete` names obsolete owned rules the caller has decided to remove (ADR-012 D7 automatic replacement).
+ * Every other obsolete rule is retained.
+ */
 export function planUpdate(
   currentConfig: Record<string, unknown>,
   definitions: Record<NativeRole, NativeDefinition>,
-  snapshot: ReceiptSnapshot
+  snapshot: ReceiptSnapshot,
+  removeObsolete: Partial<Record<NativeRole, readonly PermissionRule[]>> = {}
 ): UpdatePlan {
   const agents = (currentConfig.agents ?? {}) as Record<string, Record<string, unknown>>;
   const roles = {} as Record<NativeRole, RolePromptDiff>;
@@ -148,7 +153,8 @@ export function planUpdate(
       prior: priorOwned,
       desired: desiredRules,
       retiringSources: [`native:${role}`],
-      ...(previousOrder ? { previousOrder } : {})
+      ...(previousOrder ? { previousOrder } : {}),
+      ...(removeObsolete[role] ? { removeObsolete: removeObsolete[role] } : {})
     });
 
     plans[role] = reconciliation;

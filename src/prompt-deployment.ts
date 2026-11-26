@@ -98,6 +98,8 @@ export function deployPrompts(
   backupParent: string,
   options: {
     definitionsDirectory?: string;
+    /** Installed Operator preflight command (ADR-012); omitted, the npm default is used. */
+    preflightCommand?: string;
     reviewedPlan?: PromptDeploymentPlan;
     deps?: PromptDeployDependencies;
   } = {}
@@ -107,7 +109,7 @@ export function deployPrompts(
   }
   const original = readFileSync(target, 'utf8');
   const loadDefs = options.deps?.loadDefinitions ?? loadNativeDefinitions;
-  const definitions = loadDefs(options.definitionsDirectory ?? 'agents');
+  const definitions = loadDefs(options.definitionsDirectory ?? 'agents', options.preflightCommand);
 
   const plan = options.reviewedPlan;
   if (plan) {

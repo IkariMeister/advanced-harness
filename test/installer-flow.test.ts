@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempRoot } from './temp-directory.ts';
 import { runInstallerFlow } from '../src/installer-flow.ts';
@@ -232,7 +232,12 @@ test('installer obsolete owned rule defaults to keep and can be explicitly remov
       };
       const deps = { ask: askInitial, output: () => {}, error: () => {}, home: root, recoveryDirectory: recovery, verify: async () => ({ ok: true } as never), printReport: () => {} };
       await runInstallerFlow({ scope: 'project', project }, deps);
-      const changed = { ...source, external: { ...source.external, permissions: source.external.permissions.filter(rule => rule !== obsolete) } };
+      // The real flow passes the installed Operator command to the loader (ADR-012); the stub keeps that argument so only
+      // the external obsolete rule differs between the two installs.
+      const changedWithoutObsolete = (directory: string, preflightCommand?: string) => {
+        const loaded = loadNativeDefinitions(directory, preflightCommand);
+        return { ...loaded, external: { ...loaded.external, permissions: loaded.external.permissions.filter(rule => JSON.stringify(rule) !== JSON.stringify(obsolete)) } };
+      };
       const askUpgrade = async (question: string) => {
         if (question.includes(': model ID')) return 'local/model'; if (question.includes(': reasoning variant')) return '-';
         if (question.startsWith('Remove obsolete owned external permission')) return remove ? 'yes' : 'no';
@@ -240,7 +245,7 @@ test('installer obsolete owned rule defaults to keep and can be explicitly remov
         if (/Replace|Make Lead|Also set/.test(question)) return 'no'; if (question.startsWith('Query the live OpenCode')) return 'no'; if (question.startsWith('Type install')) return 'install';
         throw new Error(`Unexpected upgrade prompt: ${question}`);
       };
-      await runInstallerFlow({ scope: 'project', project }, { ...deps, ask: askUpgrade, loadDefinitions: () => changed });
+      await runInstallerFlow({ scope: 'project', project }, { ...deps, ask: askUpgrade, loadDefinitions: changedWithoutObsolete });
       const saved = parseConfiguration(readFileSync(join(project, 'opencode.jsonc'), 'utf8'), 'config');
       const perms = (saved.agents as Record<string, Record<string, unknown>>).external!.permissions as unknown[];
       assert.equal(perms.some(rule => JSON.stringify(rule) === JSON.stringify(obsolete)), !remove);
@@ -318,6 +323,12 @@ test('OpenCode install stamps harnessVersion on the head receipt and prints it b
   const harnessRoot = join(root, 'checkout');
   mkdirSync(harnessRoot);
   writeFileSync(join(harnessRoot, 'package.json'), JSON.stringify({ version: '9.8.7' }));
+  // The OpenCode install plans the installed preflight runtime from the checkout (ADR-012), so the fixture carries its sources.
+  const sourceRoot = fileURLToPath(new URL('..', import.meta.url));
+  for (const entry of ['scripts', 'src', 'docs/preflight.md', 'node_modules/jsonc-parser']) {
+    mkdirSync(dirname(join(harnessRoot, entry)), { recursive: true });
+    cpSync(join(sourceRoot, entry), join(harnessRoot, entry), { recursive: true });
+  }
   const commit = 'c'.repeat(40);
   const run = async (decision: string, dirty = false) => {
     const label = `${decision}${dirty ? '-dirty' : ''}`;

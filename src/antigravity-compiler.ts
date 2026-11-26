@@ -95,7 +95,7 @@ export function compileAntigravitySubagentSpec(
         enableWriteTools: true, // Needs write to manage local worktrees and shared MEMORY.md
         enableMCPTools: false,
         workspace: 'inherit',
-        instructionSummary: 'Owns local Git, worktree lifecycle, and shared MEMORY.md updates. Does not edit app source.',
+        instructionSummary: `Owns local Git, worktree lifecycle, and shared MEMORY.md updates. Does not edit app source. Runs preflight with \`${definition.preflightCommand} --worktree <path> --base <confirmed-base> --task <key> --json\`.`,
       };
     case 'external':
       return {
@@ -106,7 +106,7 @@ export function compileAntigravitySubagentSpec(
         enableWriteTools: true, // Antigravity bundles run_command with write tools; needed for gh and git push
         enableMCPTools: true,  // Exclusively owns MCP and remote services
         workspace: 'inherit',
-        instructionSummary: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs.',
+        instructionSummary: `Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs. Preflight command: \`${definition.preflightCommand}\`.`,
       };
     case 'researcher':
       return {

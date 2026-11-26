@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { installCodex, planCodexUninstall } from '../src/codex-adapter.ts';
+import { preflightRuntimeFolder } from '../src/preflight-runtime-install.ts';
 import { recordThread } from '../src/codex-role-launcher.mjs';
 import { effectiveReceiptHost } from '../src/installation-receipt.ts';
 import { saveInstallation } from '../src/native-installer.ts';
@@ -24,7 +25,7 @@ const install = async (box: Box, mcp = '', tools = '') => {
     : question.startsWith('Exact tool names') ? tools
     : /model ID/.test(question) ? 'gpt-example' : /reasoning effort/.test(question) ? 'medium'
     : question.startsWith('Type install') ? 'install' : '';
-  assert.equal(await installCodex({ scope: 'global', home: box.home, recoveryDirectory: box.recovery, mode: 'role-processes', ask, output: line => box.output.push(line), error: line => box.errors.push(line) }), 0, box.errors.join('\n'));
+  assert.equal(await installCodex({ scope: 'global', home: box.home, recoveryDirectory: box.recovery, mode: 'role-processes', harnessVersion: { version: '9.8.7', commit: 'test-commit' }, ask, output: line => box.output.push(line), error: line => box.errors.push(line) }), 0, box.errors.join('\n'));
 };
 
 // Mirrors scripts/uninstall-native-harness.ts for --host codex after target selection.
@@ -545,4 +546,22 @@ test('a Codex directory swapped for a same-content link is refused, leaving its 
   assert.equal(readFileSync(join(outside, 'config.toml'), 'utf8'), before);
   assert.equal(readFileSync(join(outside, 'AGENTS.md'), 'utf8'), lead);
   assert.ok(existsSync(join(outside, '.advanced-harness-state.json')));
+});
+
+test('Codex uninstall after a role-process install removes the codex-global runtime folder and its receipt entries, leaving no runtime file (ADR-012 D5, #265 U3.4)', async t => {
+  const box = sandbox(t);
+  await install(box);
+  const folder = preflightRuntimeFolder({ host: 'codex', scope: 'global', home: box.home });
+  assert.ok(existsSync(join(folder, 'runtime.json')), 'the runtime is written by the install');
+  const target = selectUninstallTarget({ host: 'codex', scope: 'global', home: box.home, cwd: box.root });
+  const chain = discoverReceiptChain(box.recovery, target, 'codex');
+  const receipt = readFileSync(join(chain.directory, chain.head!.file), 'utf8');
+  const runtimeEntries = (JSON.parse(receipt) as { managedFiles: Array<{ path: string; kind: string }> }).managedFiles.filter(file => file.kind === 'preflight-runtime');
+  assert.ok(runtimeEntries.length > 0, 'the receipt lists the runtime files');
+  assert.ok(runtimeEntries.every(file => resolve(file.path).startsWith(resolve(folder))), 'every runtime receipt entry is inside the runtime folder');
+
+  assert.equal(await uninstall(box), 0, box.errors.join('\n'));
+  assert.equal(existsSync(folder), false, 'the codex-global runtime folder is removed');
+  assert.equal(existsSync(join(folder, 'runtime.json')), false, 'no runtime file is left behind');
+  assert.equal(existsSync(target), false, 'the state manifest holding the runtime receipt entries is removed');
 });

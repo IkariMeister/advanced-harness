@@ -19,7 +19,7 @@ import {
 } from './native-installer.ts';
 import { DiagnosticError, printReport, verifyRuntime } from './native-diagnostics.ts';
 import { chooseModelCatalog, type ModelDiscovery } from './opencode-model-catalog.ts';
-import { assertSafeFilesystemPath } from './installation-receipt.ts';
+import { assertSafeFilesystemPath, canonicalManagedPath } from './installation-receipt.ts';
 import {
   createSuccessorReceipt,
   discoverReceiptChain,
@@ -30,7 +30,8 @@ import {
   writePendingSuccessor
 } from './receipt-lineage.ts';
 import { checkRemoteHead, checkRemoteReleaseTag, compareInstalledAndSource, detectReleaseTag, readSourceVersion, toVersionStamp, type Runner } from './harness-version.ts';
-import { planUpdate } from './update-planner.ts';
+import { planUpdate, type UpdatePlan } from './update-planner.ts';
+import { isPreviousNpmPreflightRule } from './role-definitions.ts';
 import type { PermissionRule, ReconciliationResult } from './permission-reconciliation.ts';
 import { applyLegacyPermissionMigration, planLegacyPermissionMigration } from './legacy-permission-migration.ts';
 import {
@@ -44,8 +45,14 @@ import { parseHostSelection, HOST_CAPABILITIES, describeBlockedHost, describeMod
 import { globalDefaultsNotice, lookupGlobalDefaults, runSharedLocationStep } from './project-setup.ts';
 import { checkAntigravityConfigMerge } from './antigravity-adapter.ts';
 import { canonicalProcedurePath, discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims } from './procedure-deployment.ts';
-
-const canonicalManagedPath = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+import {
+  applyPreflightRuntimeDeployment,
+  formatPreflightRuntimeFileLine,
+  planPreflightRuntimeDeployment,
+  preflightPreflightRuntimeDeployment,
+  prepareOpenCodePreflightRuntime,
+  type PreflightRuntimeFileDeployment
+} from './preflight-runtime-install.ts';
 
 export interface UpdateFlowOptions {
   scope?: string;
@@ -175,6 +182,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       agentsDirectory: deps.agentsDirectory,
       commandsDirectory: deps.workflowCommandsDirectory,
       harnessVersion: toVersionStamp(readSourceVersion(harnessRoot, deps.runCommand)),
+      harnessRoot,
       ask,
       output,
       error: errorOutput,
@@ -192,6 +200,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       agentsDirectory: deps.agentsDirectory,
       commandsDirectory: deps.workflowCommandsDirectory,
       harnessVersion: toVersionStamp(readSourceVersion(harnessRoot, deps.runCommand)),
+      harnessRoot,
       ask,
       output,
       error: errorOutput,
@@ -211,6 +220,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       commandsDirectory: deps.workflowCommandsDirectory,
       context: options.context,
       harnessVersion: toVersionStamp(readSourceVersion(harnessRoot, deps.runCommand)),
+      harnessRoot,
       ask,
       output,
       error: errorOutput,
@@ -294,13 +304,31 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     }
   }
 
+  // ADR-012: Operator's template uses the installed runtime command that the install wrote, so an unchanged template is
+  // not reported as a prompt change. A changed command is shown as a template difference in the preview below.
+  // The runtime plan is computed here, read-only; its files are written only after the final confirmation (ADR-012 D5).
+  const preflightRuntime = prepareOpenCodePreflightRuntime({ home, scope: scope as 'project' | 'global', ...(project ? { project } : {}), harnessRoot, stamp: toVersionStamp(sourceVersion) });
+  const installedPreflight = { folder: preflightRuntime.folder, command: preflightRuntime.command };
   const definitions = (deps.loadDefinitions ?? loadNativeDefinitions)(
-    deps.agentsDirectory ?? fileURLToPath(new URL('../agents/', import.meta.url))
+    deps.agentsDirectory ?? fileURLToPath(new URL('../agents/', import.meta.url)),
+    installedPreflight.command
   );
+
+  // ADR-012 D7: an obsolete owned rule that exactly matches the previous npm preflight form is replaced automatically, as the
+  // install path does. Every other obsolete owned rule is retained, as before.
+  const planWithPreflightReplacements = (config: Record<string, unknown>): { plan: UpdatePlan; replacements: Partial<Record<typeof nativeRoles[number], PermissionRule[]>> } => {
+    const base = planUpdate(config, definitions, history);
+    const replacements: Partial<Record<typeof nativeRoles[number], PermissionRule[]>> = {};
+    for (const role of nativeRoles) {
+      const rules = (base.plans[role]?.preview.retainedObsolete ?? []).map(obsolete => obsolete.rule).filter(isPreviousNpmPreflightRule);
+      if (rules.length) replacements[role] = rules;
+    }
+    return { plan: Object.keys(replacements).length ? planUpdate(config, definitions, history, replacements) : base, replacements };
+  };
 
   let planningText = original;
   let existingConfig = parseConfiguration(original, target);
-  let plan = planUpdate(existingConfig, definitions, history);
+  let { plan, replacements: preflightReplacements } = planWithPreflightReplacements(existingConfig);
 
   // Legacy arrays are opaque evidence; refreshing them always needs the user's consent.
   const legacyMigrations = planLegacyPermissionMigration(history, existingConfig, definitions);
@@ -320,7 +348,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     if (answer.trim() === 'migrate') {
       planningText = applyLegacyPermissionMigration(original, existingConfig, legacyMigrations);
       existingConfig = parseConfiguration(planningText, target);
-      plan = planUpdate(existingConfig, definitions, history);
+      ({ plan, replacements: preflightReplacements } = planWithPreflightReplacements(existingConfig));
       migrated = Object.fromEntries(legacyMigrations.map(m => [m.role, m.replaced]));
     } else {
       output('  Legacy permission migration skipped; legacy evidence is unchanged.');
@@ -395,6 +423,9 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     }
   }
 
+  for (const role of nativeRoles) for (const rule of preflightReplacements[role] ?? []) {
+    output(`Replaced previous npm preflight permission for ${role} (ADR-012 D7): ${JSON.stringify(rule)} is replaced by the installed preflight command rules.`);
+  }
   output('\nFinal permission rule order from the saved-configuration plan:');
   for (const role of nativeRoles) {
     const rules = plan.plans[role]?.rules;
@@ -411,6 +442,9 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     if (updatePrompts.includes(role)) {
       reconciliation.replaceFields[role] = ['system'];
     }
+    const state = reconciliation.permissions?.[role];
+    const replaced = preflightReplacements[role];
+    if (state && replaced) state.removeObsolete = replaced;
   }
 
   const reconciliationPlans: Partial<Record<typeof nativeRoles[number], ReconciliationResult>> = {};
@@ -485,6 +519,23 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     }
   }
 
+  // ADR-012 D5 (#265 H1, H2): the installed preflight runtime is deployed after preview and confirmation. A locally
+  // modified or unowned file is a replacement candidate: it needs an explicit yes (default No). Declining stops the whole
+  // update before any write, so no file is kept while others are replaced.
+  output('\nPreflight runtime update preview:');
+  const runtimeDeployment = planPreflightRuntimeDeployment(preflightRuntime.plan, harnessRoot, preflightRuntime.folder, existingManagedFiles, { mode: 'update' });
+  for (const file of runtimeDeployment.files) output(`  ${formatPreflightRuntimeFileLine(file)}`);
+  const runtimeCandidates = runtimeDeployment.files.filter(file => file.status === 'modified' || file.status === 'foreign');
+  if (runtimeCandidates.length > 0) {
+    const answer = await ask(`Replace ${runtimeCandidates.length} locally modified or unowned preflight runtime file(s) in ${preflightRuntime.folder} with the harness copy? The replaced bytes are not backed up. (Enter/no cancels the whole update)`, 'no');
+    if (!/^(y|yes)$/i.test(answer.trim())) {
+      output('Update cancelled: the locally modified or unowned preflight runtime files were not replaced, so the update was stopped before any change. No files or receipts were modified.');
+      return 0;
+    }
+  }
+  const runtimeChanged = runtimeDeployment.hasWrites;
+  const runtimeReplaceCandidates = runtimeCandidates.length > 0;
+
   output('\nSummary of Planned Updates:');
   output(`  Roles updating prompt: ${updatePrompts.length ? updatePrompts.join(', ') : 'none'}`);
   for (const role of nativeRoles) {
@@ -494,6 +545,12 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   }
   if (!replaceModels.length && nativeRoles.every(role => existingAgents[role]?.model !== undefined)) output('  Role models: preserved');
   output(`  Configuration file: ${target}`);
+  if (runtimeChanged) {
+    const count = (status: PreflightRuntimeFileDeployment['status']) => runtimeDeployment.files.filter(file => file.status === status).length;
+    output(`  Preflight runtime: ${preflightRuntime.folder} (${count('new')} to write, ${count('outdated') + runtimeCandidates.length} to replace, ${count('identical')} unchanged)`);
+  } else {
+    output(`  Preflight runtime: ${preflightRuntime.folder} (unchanged)`);
+  }
   output(`  Private backup will be created under: ${backupParent}`);
   output(`  Recovery: If update fails or is rejected, restore via existing receipt restore chain.`);
 
@@ -513,6 +570,11 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   for (const ev of procedureManagedEvidence(skillPlan, new Set(skillPlan.filter(file => skillSelections.has(canonicalProcedurePath(file.path))).map(file => canonicalProcedurePath(file.path))))) {
     const existing = combinedManagedFiles.find(item => canonicalManagedPath(item.path) === canonicalManagedPath(ev.path));
     if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(ev);
+  }
+  // Runtime entries go into the successor receipt. The earliest before-state is kept; only the latest after-state changes.
+  for (const ev of runtimeDeployment.evidence) {
+    const existing = combinedManagedFiles.find(item => canonicalManagedPath(item.path) === canonicalManagedPath(ev.path));
+    if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(structuredClone(ev));
   }
 
   const successor = createSuccessorReceipt(
@@ -548,6 +610,8 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     }
     preflightProcedureFiles(selectedSkillItems);
     for (const file of skillPlan) assertSafeFilesystemPath(file.path, 'file');
+    // Runtime files are written only after the successor receipt is finalized (below); this check catches a race early.
+    if (runtimeChanged) preflightPreflightRuntimeDeployment(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates });
     if (configChanged) {
       backup = (deps.save ?? saveInstallation)(target, original, updated, backupParent);
     }
@@ -602,6 +666,32 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     output(`Backup created: ${backup}`);
   }
   output(`Successor receipt finalized at: ${receiptPath}`);
+
+  // ADR-012 D7: a kept Operator prompt still names the previous npm command, so it no longer matches the replaced rules.
+  // Checked against the saved configuration, and printed only after the write, so a cancelled update does not show it.
+  const savedOperatorPrompt = (parseConfiguration(finalText, target).agents as Record<string, Record<string, unknown> | undefined> | undefined)?.operator?.system;
+  if (preflightReplacements.operator?.length && !updatePrompts.includes('operator') && typeof savedOperatorPrompt === 'string' && savedOperatorPrompt.includes('npm run harness:preflight')) {
+    output('Warning: the Operator prompt still names the previous npm preflight command (npm run harness:preflight), because the installed prompt was kept. Update it by reinstalling or by accepting the template update (ADR-012 D7).');
+  }
+
+  // ADR-012 D5 (#265 H1): the runtime files the receipt now lists are written after the successor receipt is finalized.
+  // The pre-write check above already ran, so a failure here leaves the receipt listing files that are not all written;
+  // rerunning update plans the missing or differing files again and completes them.
+  if (runtimeChanged) {
+    try {
+      const written = applyPreflightRuntimeDeployment(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths;
+      output(`Preflight runtime written: ${preflightRuntime.folder} (${written.length} file(s)).`);
+    } catch (err) {
+      // A rerun plans a locally modified owned file as a replacement candidate, so it asks again. The receipt already records the new digest.
+      const rerun = runtimeReplaceCandidates
+        ? 'Rerun npm run harness:update: it will ask about replacing the locally modified preflight runtime files again, because the receipt already records the new digest, and answering yes completes the replacement.'
+        : 'Rerun npm run harness:update to complete it.';
+      errorOutput(`Configuration and receipt were saved, but the preflight runtime deployment did not complete. ${rerun} ${err instanceof Error ? err.message : String(err)}`);
+      throw err;
+    }
+  } else {
+    output(`Preflight runtime unchanged: ${preflightRuntime.folder}`);
+  }
 
   // Runtime diagnostic verification
   const directory = project ?? cwd;

@@ -1,7 +1,8 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import type { SetupFile } from './project-setup.ts';
-import { parseConfiguration } from './native-installer.ts';
+import { parseConfiguration } from './jsonc-config.ts';
+export { parseConfiguration };
 
 export type ContextSection = 'project' | 'integrations' | 'model-preferences' | 'paths';
 const marker = (section: ContextSection, edge: string) => `<!-- advanced-harness:${section}:${edge} -->`;

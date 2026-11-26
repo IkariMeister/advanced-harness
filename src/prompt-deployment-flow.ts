@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { chooseConfiguration, discoverConfigurations, loadNativeDefinitions, projectConfiguration } from './native-installer.ts';
 import { deployPrompts, planPromptDeployment, type PromptDeployDependencies, type PromptDeploymentPlan } from './prompt-deployment.ts';
 import type { NativeDefinition } from './native-installer.ts';
+import { resolveOpenCodePreflightCommand } from './preflight-runtime-install.ts';
 
 export interface PromptDeploymentFlowOptions { scope?: string; project?: string; config?: string }
 export interface PromptDeploymentFlowDependencies {
@@ -14,7 +15,7 @@ export interface PromptDeploymentFlowDependencies {
   xdgConfigHome?: string;
   environment?: NodeJS.ProcessEnv;
   definitionsDirectory?: string;
-  loadDefinitions?: (directory: string) => Record<string, NativeDefinition>;
+  loadDefinitions?: (directory: string, preflightCommand?: string) => Record<string, NativeDefinition>;
   deploy?: typeof deployPrompts;
   deployDependencies?: PromptDeployDependencies;
 }
@@ -33,7 +34,9 @@ export async function runPromptDeploymentFlow(options: PromptDeploymentFlowOptio
   const target = options.config ? resolve(cwd, expand(options.config)) : project ? projectConfiguration(project, sources) : chooseConfiguration(globalDirectory);
   if (!existsSync(target)) throw new Error(`Target configuration not found: ${target}`);
   const definitionsDirectory = deps.definitionsDirectory ?? 'agents';
-  const definitions = (deps.loadDefinitions ?? loadNativeDefinitions)(definitionsDirectory) as Parameters<typeof planPromptDeployment>[1];
+  // ADR-012: the reviewed templates use the installed Operator command, so deployment does not rewrite an installed command.
+  const preflightCommand = resolveOpenCodePreflightCommand({ home, scope: scope as 'project' | 'global', ...(project ? { project } : {}) }).command;
+  const definitions = (deps.loadDefinitions ?? loadNativeDefinitions)(definitionsDirectory, preflightCommand) as Parameters<typeof planPromptDeployment>[1];
   const original = readFileSync(target, 'utf8');
   const plan: PromptDeploymentPlan = planPromptDeployment(original, definitions, target);
   deps.output(`\nTarget: ${target}`);
@@ -49,7 +52,7 @@ export async function runPromptDeploymentFlow(options: PromptDeploymentFlowOptio
   const deployDeps = { ...deps.deployDependencies };
   const loadForDeploy = deps.loadDefinitions ?? deployDeps.loadDefinitions;
   if (loadForDeploy) deployDeps.loadDefinitions = loadForDeploy as typeof loadNativeDefinitions;
-  const result = (deps.deploy ?? deployPrompts)(target, backupParent, { definitionsDirectory, reviewedPlan: plan, deps: deployDeps });
+  const result = (deps.deploy ?? deployPrompts)(target, backupParent, { definitionsDirectory, preflightCommand, reviewedPlan: plan, deps: deployDeps });
   if (result.updated) {
     deps.output(`\nPrompts successfully deployed to: ${target}`);
     if (result.backup) deps.output(`Backup: ${result.backup}`);

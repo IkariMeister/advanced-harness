@@ -23,7 +23,7 @@ function sandbox(t: { after(fn: () => void): void }) {
 // One MCP prompt, then a model and effort for each of the seven child roles (Lead is the Desktop session).
 const answers = (model: string, final = 'install') => ['', ...codexChildRoles.flatMap(() => [model, 'medium']), final];
 const run = (home: string, list: string[], output: string[] = []) =>
-  installCodex({ scope: 'global', home, mode: 'role-processes', ask: async () => list.shift() ?? '', output: line => output.push(line), error() {} });
+  installCodex({ scope: 'global', home, mode: 'role-processes', harnessVersion: { version: '9.8.7', commit: 'test-commit' }, ask: async () => list.shift() ?? '', output: line => output.push(line), error() {} });
 
 test('role sandbox, network and MCP are derived from the role sources (#45, #218)', () => {
   assert.deepEqual(policies, {
@@ -509,7 +509,7 @@ test('External launches only with a readable MCP selection from the install (#45
   mkdirSync(box.codex);
   writeFileSync(join(box.codex, 'config.toml'), '[mcp_servers.gh]\ncommand = "gh-mcp"\nenabled = true\n\n[mcp_servers.other]\ncommand = "other-mcp"\nenabled = true\n');
   const output: string[] = [];
-  assert.equal(await installCodex({ scope: 'global', home: box.home, mode: 'role-processes', output: line => output.push(line), error() {}, ask: async question =>
+  assert.equal(await installCodex({ scope: 'global', home: box.home, mode: 'role-processes', harnessVersion: { version: '9.8.7', commit: 'test-commit' }, output: line => output.push(line), error() {}, ask: async question =>
     question.startsWith('Existing Codex MCP server') ? 'gh' : /model ID/.test(question) ? 'gpt-example' : /reasoning effort/.test(question) ? 'medium' : question.startsWith('Type install') ? 'install' : '' }), 0);
   assert.deepEqual(readSelectedMcpServers(box.codex), ['gh']);
   assert.match(output.join('\n'), /External may use only these MCP servers: gh\./);

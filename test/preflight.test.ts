@@ -754,11 +754,11 @@ test('CLI exit codes and JSON contract', () => {
 
   const help = cli('--help');
   assert.equal(help.status, 0);
-  assert.match(help.stdout, /Usage: npm run harness:preflight/);
+  assert.match(help.stdout, /Usage: <preflight command>/);
 
   const shortHelp = cli('-h');
   assert.equal(shortHelp.status, 0);
-  assert.match(shortHelp.stdout, /Usage: npm run harness:preflight/);
+  assert.match(shortHelp.stdout, /Usage: <preflight command>/);
 
   // CLI exit 1 (blocked) when project context is modified without explicit --base
   const blockRepo = makeTempRoot('preflight-block-cli-');
@@ -958,7 +958,7 @@ test('R-01: the CLI runs when spawned through a relative path from another cwd',
   const relativeScript = relative(elsewhere, script);
   const viaRelative = spawnSync(process.execPath, [relativeScript, '--help'], { cwd: elsewhere, encoding: 'utf8' });
   assert.equal(viaRelative.status, 0, viaRelative.stderr);
-  assert.match(viaRelative.stdout, /Usage: npm run harness:preflight/);
+  assert.match(viaRelative.stdout, /Usage: <preflight command>/);
   const missingViaRelative = spawnSync(process.execPath, [relativeScript], { cwd: elsewhere, encoding: 'utf8' });
   assert.equal(missingViaRelative.status, 2, missingViaRelative.stderr);
   assert.match(missingViaRelative.stderr, /Missing required --worktree/);
@@ -971,7 +971,7 @@ test('R-01: the CLI runs when spawned through a renamed symlink (skips only when
   try { symlinkSync(script, link, 'file'); } catch { t.skip('file symlinks unavailable on this machine'); return; }
   const viaLink = spawnSync(process.execPath, [link, '-h'], { encoding: 'utf8' });
   assert.equal(viaLink.status, 0, viaLink.stderr);
-  assert.match(viaLink.stdout, /Usage: npm run harness:preflight/);
+  assert.match(viaLink.stdout, /Usage: <preflight command>/);
   const missingViaLink = spawnSync(process.execPath, [link], { encoding: 'utf8' });
   assert.equal(missingViaLink.status, 2, missingViaLink.stderr);
   assert.match(missingViaLink.stderr, /Missing required --worktree/);

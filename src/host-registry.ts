@@ -355,6 +355,8 @@ export interface HostAdapterInstallOptions {
   commandsDirectory?: string | undefined;
   context?: string | undefined;
   harnessVersion?: HarnessVersionStamp | undefined;
+  /** The harness checkout that supplies installed runtime sources (ADR-012). Used by the Claude Code adapter. */
+  harnessRoot?: string | undefined;
 }
 
 export interface HostAdapterUpdateOptions {
@@ -370,6 +372,8 @@ export interface HostAdapterUpdateOptions {
   commandsDirectory?: string | undefined;
   context?: string | undefined;
   harnessVersion?: HarnessVersionStamp | undefined;
+  /** The harness checkout that supplies installed runtime sources (ADR-012). Used by the Claude Code adapter. */
+  harnessRoot?: string | undefined;
 }
 
 export interface HostAdapterDoctorOptions {
@@ -394,8 +398,8 @@ export function registerHostAdapter(adapter: HostAdapter): void {
   registeredAdapters.set(adapter.host, adapter);
 }
 
-// Install and update share one Claude Code path; HostAdapterUpdateOptions has the same fields.
-async function installClaudeCodeFromOptions(options: HostAdapterInstallOptions): Promise<number> {
+// Install and update share one Claude Code path; the mode only decides when the preflight runtime is written (ADR-012 D5).
+async function installClaudeCodeFromOptions(options: HostAdapterInstallOptions | HostAdapterUpdateOptions, mode: 'install' | 'update'): Promise<number> {
   const ask: Ask = options.ask ?? (async (_q, s) => s ?? '');
   const output = options.output ?? ((msg: string) => console.log(msg));
   const error = options.error ?? ((msg: string) => console.error(msg));
@@ -407,6 +411,8 @@ async function installClaudeCodeFromOptions(options: HostAdapterInstallOptions):
     agentsDirectory: options.agentsDirectory,
     commandsDirectory: options.commandsDirectory,
     harnessVersion: options.harnessVersion,
+    harnessRoot: options.harnessRoot,
+    mode,
     ask,
     output,
     error,
@@ -416,8 +422,8 @@ async function installClaudeCodeFromOptions(options: HostAdapterInstallOptions):
 // Built-in registration for Claude Code host adapter (project or global ~/.claude scope)
 registerHostAdapter({
   host: 'claude-code',
-  install: installClaudeCodeFromOptions,
-  update: installClaudeCodeFromOptions,
+  install: options => installClaudeCodeFromOptions(options, 'install'),
+  update: options => installClaudeCodeFromOptions(options, 'update'),
   async doctor(options) {
     return await diagnoseClaudeCode({
       project: options.project,
@@ -428,45 +434,33 @@ registerHostAdapter({
   },
 });
 
+// Install and update share one Antigravity path; the operation only decides when the preflight runtime is written (ADR-012 D5).
+async function installAntigravityFromOptions(options: HostAdapterInstallOptions | HostAdapterUpdateOptions, operation: 'install' | 'update'): Promise<number> {
+  const ask: Ask = options.ask ?? (async (_q, s) => s ?? '');
+  const output = options.output ?? ((msg: string) => console.log(msg));
+  const error = options.error ?? ((msg: string) => console.error(msg));
+  return await installAntigravity({
+    scope: options.scope,
+    project: options.project,
+    home: options.home,
+    recoveryDirectory: options.recoveryDirectory,
+    agentsDirectory: options.agentsDirectory,
+    commandsDirectory: options.commandsDirectory,
+    context: options.context,
+    harnessVersion: options.harnessVersion,
+    harnessRoot: options.harnessRoot,
+    operation,
+    ask,
+    output,
+    error,
+  });
+}
+
 // Built-in registration for Antigravity host adapter
 registerHostAdapter({
   host: 'antigravity',
-  async install(options) {
-    const ask: Ask = options.ask ?? (async (_q, s) => s ?? '');
-    const output = options.output ?? ((msg: string) => console.log(msg));
-    const error = options.error ?? ((msg: string) => console.error(msg));
-    return await installAntigravity({
-      scope: options.scope,
-      project: options.project,
-      home: options.home,
-      recoveryDirectory: options.recoveryDirectory,
-      agentsDirectory: options.agentsDirectory,
-      commandsDirectory: options.commandsDirectory,
-      context: options.context,
-      harnessVersion: options.harnessVersion,
-      ask,
-      output,
-      error,
-    });
-  },
-  async update(options) {
-    const ask: Ask = options.ask ?? (async (_q, s) => s ?? '');
-    const output = options.output ?? ((msg: string) => console.log(msg));
-    const error = options.error ?? ((msg: string) => console.error(msg));
-    return await installAntigravity({
-      scope: options.scope,
-      project: options.project,
-      home: options.home,
-      recoveryDirectory: options.recoveryDirectory,
-      agentsDirectory: options.agentsDirectory,
-      commandsDirectory: options.commandsDirectory,
-      context: options.context,
-      harnessVersion: options.harnessVersion,
-      ask,
-      output,
-      error,
-    });
-  },
+  install: options => installAntigravityFromOptions(options, 'install'),
+  update: options => installAntigravityFromOptions(options, 'update'),
   async doctor(options) {
     return await diagnoseAntigravity({
       project: options.project,
@@ -477,8 +471,9 @@ registerHostAdapter({
   },
 });
 
-// Install and update share one path: role-process mode, global scope, with live model discovery.
-async function installCodexFromOptions(options: HostAdapterInstallOptions): Promise<number> {
+// Install and update share one path: role-process mode, global scope, with live model discovery. The operation only decides
+// when the preflight runtime is written (ADR-012 D5); the runtime is planned before prompts for both.
+async function installCodexFromOptions(options: HostAdapterInstallOptions | HostAdapterUpdateOptions, operation: 'install' | 'update'): Promise<number> {
   if (options.scope !== 'global') throw new Error('Codex installation is global only: role profiles live in ~/.codex. No files were changed.');
   return await installCodex({
     scope: 'global',
@@ -487,8 +482,10 @@ async function installCodexFromOptions(options: HostAdapterInstallOptions): Prom
     agentsDirectory: options.agentsDirectory,
     commandsDirectory: options.commandsDirectory,
     harnessVersion: options.harnessVersion,
+    harnessRoot: options.harnessRoot,
     discoverModels: discoverCodexModels(),
     mode: 'role-processes',
+    operation,
     ask: options.ask ?? (async (_q, s) => s ?? ''),
     output: options.output ?? (message => console.log(message)),
     error: options.error ?? (message => console.error(message)),
@@ -497,8 +494,8 @@ async function installCodexFromOptions(options: HostAdapterInstallOptions): Prom
 
 registerHostAdapter({
   host: 'codex',
-  install: installCodexFromOptions,
-  update: installCodexFromOptions,
+  install: options => installCodexFromOptions(options, 'install'),
+  update: options => installCodexFromOptions(options, 'update'),
   async doctor(options) { return await diagnoseCodex({ project: options.project, home: options.home ?? homedir(), globalDirectory: options.globalDirectory, scope: options.scope }); },
 });
 

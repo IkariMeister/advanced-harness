@@ -1,6 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { contextData } from '../project-context.ts';
-import { locateProjectContext, validateProfile } from '../project-setup.ts';
+import { locateProjectContext, validateProfile } from '../project-profile.ts';
 import { collectChangeset } from './changeset.ts';
 import { baseContextCheck, changesetCheck, pathPolicyCheck, policyIntegrityCheck, secretScanCheck, TEST_CHANGE_CHECK_ID, testChangeCheck, validateSecretExceptions, worktreeBoundaryCheck, type SecretException } from './checks.ts';
 import { acceptanceCriteriaCheck, displayText } from './criteria.ts';
