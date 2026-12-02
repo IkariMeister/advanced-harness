@@ -53,7 +53,7 @@ export type OpenCodePreflightRuntime = PreflightRuntime;
  * Computes the runtime folder, the installed command, and the planner output for a host without writing anything.
  * A forbidden folder path or an unsafe command throws here. The caller passes `command` to the role loader, which
  * performs the placeholder substitution check, so a failure at any of these steps happens before the first write.
- * Host `opencode` delegates to `prepareOpenCodePreflightRuntime`. No other host has a runtime deployment yet.
+ * Host `opencode` delegates to `prepareOpenCodePreflightRuntime`.
  */
 export function preparePreflightRuntime(input: { host: HostId; home: string; scope: PreflightRuntimeScope; project?: string; harnessRoot: string; stamp: HarnessVersionStamp }): PreflightRuntime {
   if (input.host === 'opencode') return prepareOpenCodePreflightRuntime(input);

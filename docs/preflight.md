@@ -19,6 +19,8 @@ Operator runs the canonical command **from that confirmed harness checkout** whi
 npm run harness:preflight -- --worktree <task-worktree-path> --base <confirmed-base> --task <key> --json
 ```
 
+A host that deploys the installed preflight runtime runs the installed form instead, `node "<runtime folder>/scripts/preflight.ts"` with the same arguments (see "Installed preflight runtime and update" below).
+
 Operator relays the exact command, JSON, exit status, worktree, branch, HEAD, and
 working-change state. Reviewer and QA consume the handoff and do not run the
 Git-backed wrapper. If shell is not offered, the command is denied, or its permission
