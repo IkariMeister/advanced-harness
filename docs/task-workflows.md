@@ -101,6 +101,9 @@ applicable project instructions and shared memory.
    your decision.
 7. Lead presents the plan, smoke plan, and applicable checks and waits for explicit
    human approval before any implementation. Implementer makes only approved changes.
+   User-provided scoping, design, or configuration clarifications never supply plan
+   approval, and no implementation edits or dependency installs may start until the human
+   explicitly approves the presented plan.
 8. Reviewer runs planned applicable checks; QA performs applicable QA and smoke
    verification. Lead presents findings for individual or explicit-batch accept/discard
    decisions. Implement accepted fixes within their scope and recheck affected checks.
