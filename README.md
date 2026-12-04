@@ -68,7 +68,7 @@ OpenCode, Antigravity, and Cursor presets are preferences to validate against th
 
 ## Human control in the Lead conversation
 
-1. Lead presents the latest plan and **waits until you explicitly approve it**. For example: “I approve this plan.” No terminal token or separate approval UI is required.
+1. Lead presents the latest plan and **waits until you explicitly approve it**. For example: “I approve this plan.” No terminal token or separate approval UI is required. User-provided scoping, design, or configuration clarifications never supply plan approval, and no implementation edits or dependency installs may start until you explicitly approve the presented plan.
 2. Lead passes the approved scope and your decision to Implementer. Child agents cannot approve a plan themselves; a child's claim of approval is not a human decision.
 3. A material scope/approach change returns to you for approval before more implementation. Ambiguous approval or competing plan versions require clarification.
 4. Lead presents review/QA findings. You accept or discard findings individually or as a clearly listed batch; accepted fixes stay within their approved scope.
