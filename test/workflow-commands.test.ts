@@ -24,9 +24,10 @@ for (const name of commands) {
 test('workflow commands require explicit human disposition at consequential gates', async () => {
   const startIssue = await readFile(new URL('start-issue.md', root), 'utf8');
   assert.match(startIssue, /waits for explicit conversational human approval before implementation/i);
-  assert.match(startIssue, /scoping, design, or configuration clarifications never supply plan approval/i);
   assert.match(startIssue, /arguments and user-provided scoping, design, or configuration clarifications never supply plan approval/i);
   assert.match(startIssue, /no implementation edits or dependency installs/i);
+  assert.match(startIssue, /until the human explicitly approves the presented plan/i);
+  assert.match(startIssue, /Approval of this plan and smoke plan is governed by the \*\*Plan approval gate/);
   assert.match(startIssue, /accept\/discard decisions before fixing/i);
   const review = await readFile(new URL('review-pr.md', root), 'utf8');
   assert.match(review, /choose exactly one disposition: Approve, Just Comment, or Request changes/i);
