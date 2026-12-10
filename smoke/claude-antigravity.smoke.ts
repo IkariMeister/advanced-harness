@@ -162,6 +162,9 @@ describe('SMK-AG Antigravity project lifecycle (non-TTY piped answers)', () => {
     assert.ok(receiptsFor(box.recoveryDirectory, 'antigravity').some(r => r.harnessVersion?.commit === headCommit()), 'receipt stamped with the checkout commit');
     const agents = join(box.project, '.agents');
     assert.ok(existsSync(join(agents, 'rules', 'advanced-harness-lead.md')));
+    for (const role of ['operator', 'external', 'researcher', 'planner', 'implementer', 'reviewer', 'qa']) {
+      assert.ok(existsSync(join(agents, 'agents', `${role}.md`)), `agent ${role}`);
+    }
     for (const command of commands) assert.ok(existsSync(join(agents, 'skills', command, 'SKILL.md')), command);
     assert.ok(existsSync(join(agents, 'skills', 'harness-procedure-documentation-impact', 'SKILL.md')), 'canonical procedure skill does not replace workflow skills');
     assert.ok(existsSync(join(agents, 'scripts', 'antigravity-merge-guard.mjs')));
@@ -180,6 +183,9 @@ describe('SMK-AG Antigravity project lifecycle (non-TTY piped answers)', () => {
     assert.equal(result.code, 0, result.transcript);
     const agents = join(box.project, '.agents');
     assert.equal(existsSync(join(agents, 'rules', 'advanced-harness-lead.md')), false, 'lead rule');
+    for (const role of ['operator', 'external', 'researcher', 'planner', 'implementer', 'reviewer', 'qa']) {
+      assert.equal(existsSync(join(agents, 'agents', `${role}.md`)), false, `agent ${role}`);
+    }
     for (const command of commands) assert.equal(existsSync(join(agents, 'skills', command, 'SKILL.md')), false, command);
     assert.equal(existsSync(join(agents, 'skills', 'harness-procedure-documentation-impact', 'SKILL.md')), false, 'installer-created procedure skill removed');
     assert.equal(existsSync(join(agents, 'scripts', 'antigravity-merge-guard.mjs')), false, 'merge guard script');

@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempRoot } from './temp-directory.ts';
-import { diagnoseAntigravity, installAntigravity } from '../src/antigravity-adapter.ts';
-import { parseAntigravityLeadRuleTiers } from '../src/antigravity-compiler.ts';
+import { diagnoseAntigravity, installAntigravity, installedAntigravityTiers } from '../src/antigravity-adapter.ts';
+import { antigravityChildRoles, parseAntigravitySubagentFrontmatter } from '../src/antigravity-compiler.ts';
 import { runUpdateFlow } from '../src/update-cli-flow.ts';
 import type { Ask } from '../src/native-installer.ts';
 
@@ -22,7 +22,20 @@ function sandbox(t: { after(fn: () => void): void }) {
   mkdirSync(project);
   mkdirSync(home);
   const recovery = join(root, 'recovery');
-  return { root, project, home, recovery, rule: join(project, '.agents', 'rules', 'advanced-harness-lead.md') };
+  return {
+    root,
+    project,
+    home,
+    recovery,
+    rule: join(project, '.agents', 'rules', 'advanced-harness-lead.md'),
+    agent: (role: string) => join(project, '.agents', 'agents', `${role}.md`),
+  };
+}
+
+function installedTiersFromAgents(box: ReturnType<typeof sandbox>): Record<string, string | undefined> {
+  return Object.fromEntries(
+    antigravityChildRoles.map(role => [role, parseAntigravitySubagentFrontmatter(readFileSync(box.agent(role), 'utf8'))?.model])
+  );
 }
 
 /** Answers tier prompts from `tiers` (Enter otherwise), accepts other suggestions, and confirms with `confirmation`. */
@@ -49,12 +62,12 @@ async function install(box: ReturnType<typeof sandbox>, ask: Ask, output: string
   });
 }
 
-test('child tiers accept a listed number or a tier name, Lead is not prompted, and the rule table records them', async t => {
+test('child tiers accept a listed number or a tier name, Lead is not prompted, and the subagent frontmatter records them', async t => {
   const box = sandbox(t);
   const output: string[] = [];
   const { ask, prompts } = answers({ planner: '3', reviewer: 'inherit', qa: 'pro' });
   assert.equal(await install(box, ask, output), 0);
-  assert.deepEqual(parseAntigravityLeadRuleTiers(readFileSync(box.rule, 'utf8')), {
+  assert.deepEqual(installedTiersFromAgents(box), {
     operator: 'flash_lite', external: 'flash_lite', researcher: 'flash', planner: 'flash', implementer: 'flash', reviewer: 'inherit', qa: 'pro',
   });
   assert.equal(prompts.some(question => tierPrompt(question) === 'lead'), false);
@@ -65,11 +78,12 @@ test('child tiers accept a listed number or a tier name, Lead is not prompted, a
   assert.ok(doctor.notes.some(note => note.includes('planner=flash') && note.includes('qa=pro')), doctor.notes.join('\n'));
 });
 
-test('a rerun suggests installed tiers; Enter keeps them with no writes, and a change rewrites only the Lead rule', async t => {
+test('a rerun suggests installed tiers; Enter keeps them with no writes, and a change rewrites only the changed subagent', async t => {
   const box = sandbox(t);
   assert.equal(await install(box, answers({ planner: 'flash' }).ask), 0);
   const skill = join(box.project, '.agents', 'skills', 'start-issue', 'SKILL.md');
   const skillBefore = readFileSync(skill, 'utf8');
+  const plannerBefore = readFileSync(box.agent('planner'), 'utf8');
 
   const keep = answers();
   const keepOutput: string[] = [];
@@ -77,14 +91,26 @@ test('a rerun suggests installed tiers; Enter keeps them with no writes, and a c
   assert.equal(keep.suggestions.planner, 'flash');
   assert.equal(keep.suggestions.reviewer, 'pro');
   assert.ok(keepOutput.includes('  .agents/rules/advanced-harness-lead.md (current (up to date))'));
+  assert.ok(keepOutput.includes('  .agents/agents/planner.md (current (up to date))'));
 
   const changeOutput: string[] = [];
   assert.equal(await install(box, answers({ implementer: 'pro' }).ask, changeOutput), 0);
-  assert.ok(changeOutput.includes('  .agents/rules/advanced-harness-lead.md (update)'));
-  const tiers = parseAntigravityLeadRuleTiers(readFileSync(box.rule, 'utf8'));
+  assert.ok(changeOutput.includes('  .agents/agents/implementer.md (update)'));
+  assert.ok(changeOutput.includes('  .agents/rules/advanced-harness-lead.md (current (up to date))'));
+  const tiers = installedTiersFromAgents(box);
   assert.equal(tiers.implementer, 'pro');
   assert.equal(tiers.planner, 'flash');
+  assert.equal(readFileSync(box.agent('planner'), 'utf8'), plannerBefore);
   assert.equal(readFileSync(skill, 'utf8'), skillBefore);
+});
+
+test('installedAntigravityTiers falls back to legacy Lead rule table when declarative agents are absent', t => {
+  const box = sandbox(t);
+  mkdirSync(join(box.project, '.agents', 'rules'), { recursive: true });
+  writeFileSync(box.rule, '# Legacy\n| **planner** | `inherit` | false | false | `inherit` | p |\n');
+  const tiers = installedAntigravityTiers('project', box.project, box.home);
+  assert.equal(tiers.planner, 'inherit');
+  assert.equal(tiers.operator, 'flash_lite');
 });
 
 test('three invalid tier answers stop before any file, backup, or receipt', async t => {
@@ -104,7 +130,7 @@ test('an invalid tier is retried, and a closed tier prompt stops without writes'
   let tries = 0;
   const output: string[] = [];
   assert.equal(await install(box, answers({}, 'yes', question => tierPrompt(question) === 'operator' && tries++ === 0 ? '9' : undefined).ask, output), 0);
-  assert.equal(parseAntigravityLeadRuleTiers(readFileSync(box.rule, 'utf8')).operator, 'flash_lite');
+  assert.equal(installedTiersFromAgents(box).operator, 'flash_lite');
   assert.ok(output.some(line => /one of inherit, flash_lite, flash, pro for operator; nothing is substituted/.test(line)));
 
   const closed = sandbox(t);
@@ -124,27 +150,27 @@ test('cancelling after choosing tiers writes nothing', async t => {
   assert.equal(existsSync(box.recovery), false);
 });
 
-test('declining overwrite of a customized Lead rule reports that the entered tiers were not applied', async t => {
+test('declining overwrite of a customized subagent file reports that the entered tier was not applied', async t => {
   const box = sandbox(t);
   assert.equal(await install(box, answers().ask), 0);
-  const customized = `${readFileSync(box.rule, 'utf8')}\nTeam addition.\n`;
-  writeFileSync(box.rule, customized);
+  const customized = `${readFileSync(box.agent('qa'), 'utf8')}\nTeam addition.\n`;
+  writeFileSync(box.agent('qa'), customized);
   const output: string[] = [];
-  const { ask } = answers({ qa: 'pro' }, 'yes', question => question.startsWith('Overwrite customized/unowned file .agents/rules/advanced-harness-lead.md') ? 'no' : undefined);
+  const { ask } = answers({ qa: 'pro' }, 'yes', question => question.startsWith('Overwrite customized/unowned file .agents/agents/qa.md') ? 'no' : undefined);
   assert.equal(await install(box, ask, output), 0);
-  assert.ok(output.includes('  Preserving customized file: .agents/rules/advanced-harness-lead.md; the tiers entered above were not applied'));
-  assert.equal(readFileSync(box.rule, 'utf8'), customized);
+  assert.ok(output.includes('  Preserving customized file: .agents/agents/qa.md; the tier entered above was not applied'));
+  assert.equal(readFileSync(box.agent('qa'), 'utf8'), customized);
 });
 
-test('doctor reports a missing or invalid tier in the installed Lead rule', async t => {
+test('doctor reports a missing or invalid tier in the installed subagent frontmatter', async t => {
   const box = sandbox(t);
   assert.equal(await install(box, answers().ask), 0);
-  const rule = readFileSync(box.rule, 'utf8');
-  writeFileSync(box.rule, rule.replace(/(\| \*\*planner\*\* \| )`pro`/, '$1`ultra`').replace(/^\| \*\*qa\*\*.*\n/m, ''));
+  writeFileSync(box.agent('planner'), readFileSync(box.agent('planner'), 'utf8').replace(/^model:\s*pro$/m, 'model: ultra'));
+  writeFileSync(box.agent('qa'), readFileSync(box.agent('qa'), 'utf8').replace(/^model:\s*flash\r?\n/m, ''));
   const doctor = await diagnoseAntigravity({ project: box.project, home: box.home });
   assert.equal(doctor.ok, false);
-  assert.ok(doctor.issues.includes('Project Lead rule tier for planner "ultra" is invalid; rerun the installer to choose one explicitly.'), doctor.issues.join('\n'));
-  assert.ok(doctor.issues.includes('Project Lead rule tier for qa is missing; rerun the installer to choose one explicitly.'));
+  assert.ok(doctor.issues.includes('Project subagent tier for planner "ultra" is invalid; rerun the installer to choose one explicitly.'), doctor.issues.join('\n'));
+  assert.ok(doctor.issues.includes('Project subagent tier for qa is missing; rerun the installer to choose one explicitly.'), doctor.issues.join('\n'));
 });
 
 test('Antigravity update uses the same per-role tier prompts', async t => {
@@ -158,5 +184,5 @@ test('Antigravity update uses the same per-role tier prompts', async t => {
   });
   assert.equal(status, 0);
   assert.equal(prompts.filter(question => tierPrompt(question)).length, 7);
-  assert.equal(parseAntigravityLeadRuleTiers(readFileSync(box.rule, 'utf8')).researcher, 'pro');
+  assert.equal(installedTiersFromAgents(box).researcher, 'pro');
 });

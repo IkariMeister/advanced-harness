@@ -1,3 +1,4 @@
+import { parseDocument, stringify as stringifyYaml } from 'yaml';
 import { HOST_MODEL_PRESETS, type HostRolePreset } from './host-registry.ts';
 import type { NativeRole } from './native-role-types.ts';
 import type { RoleDefinition } from './role-definitions.ts';
@@ -10,7 +11,33 @@ export const antigravityChildRoles: readonly NativeRole[] = ['operator', 'extern
 
 export const isAntigravityTier = (value: unknown): value is AntigravityTier => (antigravityTiers as readonly unknown[]).includes(value);
 
-/** Child-role tiers recorded in a compiled Lead rule's registration table. */
+const antigravityReadOnlyTools = ['read_file', 'grep_search', 'find_by_name', 'list_dir'] as const;
+const antigravityCommandTools = [...antigravityReadOnlyTools, 'run_command'] as const;
+const antigravityWriteAndCommandTools = [...antigravityReadOnlyTools, 'write_file', 'edit_file', 'run_command'] as const;
+
+/**
+ * Returns the explicit Antigravity `tools` allowlist for a role.
+ * `external`, `reviewer`, and `qa` receive `run_command` without `write_file`/`edit_file`.
+ * `operator` includes `write_file`/`edit_file` to manage shared `MEMORY.md` and instruction consolidation.
+ */
+export function antigravityToolsForRole(role: NativeRole): readonly string[] {
+  switch (role) {
+    case 'researcher':
+    case 'planner':
+      return [...antigravityReadOnlyTools];
+    case 'external':
+    case 'reviewer':
+    case 'qa':
+      return [...antigravityCommandTools];
+    case 'operator':
+    case 'implementer':
+    case 'lead':
+    default:
+      return [...antigravityWriteAndCommandTools];
+  }
+}
+
+/** Child-role tiers recorded in a legacy compiled Lead rule's registration table. */
 export function parseAntigravityLeadRuleTiers(text: string): Partial<Record<NativeRole, string>> {
   const tiers: Partial<Record<NativeRole, string>> = {};
   for (const match of text.matchAll(/^\| \*\*(\w+)\*\* \| `([^`]*)` \|/gm)) {
@@ -18,6 +45,34 @@ export function parseAntigravityLeadRuleTiers(text: string): Partial<Record<Nati
     if ((antigravityChildRoles as readonly string[]).includes(role)) tiers[role] = match[2]!;
   }
   return tiers;
+}
+
+export interface AntigravitySubagentFrontmatter {
+  name?: string;
+  description?: string;
+  subagent?: boolean;
+  model?: string;
+  tools?: string[];
+}
+
+/** Parses YAML frontmatter from a declarative Antigravity `.agents/agents/<role>.md` file. */
+export function parseAntigravitySubagentFrontmatter(text: string): AntigravitySubagentFrontmatter | undefined {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(text);
+  if (!match) return undefined;
+  const document = parseDocument(match[1]!);
+  if (document.errors.length) return undefined;
+  const raw: unknown = document.toJSON();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const data = raw as Record<string, unknown>;
+  const result: AntigravitySubagentFrontmatter = {};
+  if (typeof data.name === 'string') result.name = data.name;
+  if (typeof data.description === 'string') result.description = data.description;
+  if (typeof data.subagent === 'boolean') result.subagent = data.subagent;
+  if (typeof data.model === 'string') result.model = data.model;
+  if (Array.isArray(data.tools) && data.tools.every(tool => typeof tool === 'string')) {
+    result.tools = [...data.tools];
+  }
+  return result;
 }
 
 /** Presets with the chosen child tiers applied; Lead always runs on the session model. */
@@ -33,8 +88,15 @@ export interface AntigravitySubagentSpec {
   roleTitle: string;
   enableWriteTools: boolean;
   enableMCPTools: boolean;
+  tools: readonly string[];
   workspace: 'inherit' | 'branch' | 'share';
   instructionSummary: string;
+}
+
+export interface AntigravitySubagentArtifact {
+  role: NativeRole;
+  relativePath: string;
+  content: string;
 }
 
 export interface AntigravityRuleArtifact {
@@ -76,14 +138,14 @@ export interface AntigravityCompilationResult {
 }
 
 /**
- * Maps child roles to native Antigravity subagent tool groups and workspace isolation.
+ * Maps roles to declarative Antigravity subagent tool allowlists, model tiers, and workspace isolation.
  */
 export function compileAntigravitySubagentSpec(
   role: NativeRole,
   definition: RoleDefinition,
   preset?: HostRolePreset
 ): AntigravitySubagentSpec {
-  const modelTier = (preset?.tier ?? 'flash') as AntigravitySubagentSpec['model'];
+  const tools = antigravityToolsForRole(role);
 
   switch (role) {
     case 'operator':
@@ -92,10 +154,11 @@ export function compileAntigravitySubagentSpec(
         description: definition.description,
         model: (preset?.tier ?? 'flash_lite') as AntigravitySubagentSpec['model'],
         roleTitle: 'Harness Git & Memory Operator',
-        enableWriteTools: true, // Needs write to manage local worktrees and shared MEMORY.md
+        enableWriteTools: true, // Needs write_file/edit_file to manage shared MEMORY.md and AGENTS.md consolidation
         enableMCPTools: false,
+        tools,
         workspace: 'inherit',
-        instructionSummary: 'Owns local Git, worktree lifecycle, and shared MEMORY.md updates. Does not edit app source.',
+        instructionSummary: 'Owns local Git, worktree lifecycle, and shared MEMORY.md updates (plus approved AGENTS.md / AGENTS.personal.md consolidation). Does not edit app source.',
       };
     case 'external':
       return {
@@ -103,10 +166,11 @@ export function compileAntigravitySubagentSpec(
         description: definition.description,
         model: (preset?.tier ?? 'flash_lite') as AntigravitySubagentSpec['model'],
         roleTitle: 'Harness Remote & Service Integrator',
-        enableWriteTools: true, // Antigravity bundles run_command with write tools; needed for gh and git push
+        enableWriteTools: false, // Declarative tools allowlist grants run_command without write_file/edit_file
         enableMCPTools: true,  // Exclusively owns MCP and remote services
+        tools,
         workspace: 'inherit',
-        instructionSummary: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs.',
+        instructionSummary: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source.',
       };
     case 'researcher':
       return {
@@ -116,6 +180,7 @@ export function compileAntigravitySubagentSpec(
         roleTitle: 'Codebase Researcher',
         enableWriteTools: false, // Read-only exploration
         enableMCPTools: false,
+        tools,
         workspace: 'inherit',
         instructionSummary: 'Explores codebase, reads files, and surveys architecture with read-only tools.',
       };
@@ -127,6 +192,7 @@ export function compileAntigravitySubagentSpec(
         roleTitle: 'Solution Architect & Planner',
         enableWriteTools: false, // Architectural planning only
         enableMCPTools: false,
+        tools,
         workspace: 'inherit',
         instructionSummary: 'Develops scoped implementation plans, authors and maintains ADRs and design rationale (an ADR remains Proposed until accepted through the project\'s approval process, and file writes are performed by Implementer after approval), identifies documentation impact (affected artifacts and whether an ADR is needed), and defines test strategies and risk assessments. When project context sets minimumRigor, proposes conversational task rigor and rationale, identifies applicable inherited and mandatory minima, and chooses the narrowest bounded scope satisfying them. A task may raise but never silently lower or remove a minimum. If governance authority for lowering is unspecified, conflicting, or unconfirmed, preserve the minimum and ask Lead; plan approval is not authority to lower it. Does not implement.',
       };
@@ -138,6 +204,7 @@ export function compileAntigravitySubagentSpec(
         roleTitle: 'Software Implementer',
         enableWriteTools: true, // Writes code and unit tests
         enableMCPTools: false,
+        tools,
         workspace: 'inherit',
         instructionSummary: 'Implements approved changes, unit tests, and affected implementation documentation (examples, integration notes, and developer instructions); records an explicit documentation-impact assessment when impact is uncertain or when no documentation changes are needed; escalates material deviations from an approved ADR to Lead instead of silently rewriting an approved ADR or decision. Does not touch remote Git or MCP.',
       };
@@ -147,8 +214,9 @@ export function compileAntigravitySubagentSpec(
         description: definition.description,
         model: (preset?.tier ?? 'pro') as AntigravitySubagentSpec['model'],
         roleTitle: 'Code Reviewer & Quality Gate',
-        enableWriteTools: true, // Antigravity bundles run_command with write tools; needed for lint/build/unit checks
+        enableWriteTools: false, // Declarative tools allowlist grants run_command without write_file/edit_file
         enableMCPTools: false,
+        tools,
         workspace: 'inherit',
         instructionSummary: 'Runs lint/build/unit checks where available, verifies documentation accuracy, and reports risk-tiered findings with re-run versus judged-from-evidence-only status. Does not modify app or documentation source.\n\n## Risk-tiered review\n\n' + extractReviewerRubric(definition.instructions),
       };
@@ -158,10 +226,11 @@ export function compileAntigravitySubagentSpec(
         description: definition.description,
         model: (preset?.tier ?? 'flash') as AntigravitySubagentSpec['model'],
         roleTitle: 'QA & Verification Specialist',
-        enableWriteTools: true, // Antigravity bundles run_command with write tools; needed for runtime/E2E checks
+        enableWriteTools: false, // Declarative tools allowlist grants run_command without write_file/edit_file
         enableMCPTools: false,
+        tools,
         workspace: 'inherit',
-        instructionSummary: 'Runs runtime/E2E verifications, Roborazzi, and device checks. Reports pass/fail findings.',
+        instructionSummary: 'Runs runtime/E2E verifications, Roborazzi, and device checks. Reports pass/fail findings without modifying application source.',
       };
     case 'lead':
     default:
@@ -172,6 +241,7 @@ export function compileAntigravitySubagentSpec(
         roleTitle: 'Lead Orchestrator',
         enableWriteTools: true,
         enableMCPTools: true,
+        tools,
         workspace: 'inherit',
         instructionSummary: 'Coordinates child subagents, tracks documentation requirements, documentation-impact assessments, and ADR/documentation approval states throughout the conversation and resume checklist, routes Reviewer re-run requests when needed, presents plans to human, and gates consequential actions. When project context sets minimumRigor, Lead states conversational task rigor and rationale, including applicable inherited and mandatory minima, and selects the narrowest bounded scope satisfying them. A task may raise but never silently lower or remove a minimum. If governance authority for lowering is unspecified, conflicting, or unconfirmed, preserve the minimum and ask the human; setup confirmation and task-plan approval are not authority to lower it.',
       };
@@ -180,20 +250,56 @@ export function compileAntigravitySubagentSpec(
 
 /**
  * Extracts the body of the `## Risk-tiered review` section from the Reviewer instructions.
- * Antigravity subagents receive only a summary, so the rubric must travel in the Lead rule.
+ * Included in the declarative `reviewer.md` subagent definition.
  */
 export function extractReviewerRubric(instructions: string): string {
   const match = /^## Risk-tiered review\r?\n([\s\S]*?)(?=^## |(?![\s\S]))/m.exec(instructions);
   if (!match) {
-    throw new Error('Reviewer instructions are missing the "## Risk-tiered review" section required by the Antigravity Lead rule.');
+    throw new Error('Reviewer instructions are missing the "## Risk-tiered review" section required by the Antigravity Reviewer subagent.');
   }
   return match[1]!.trim();
 }
 
 /**
+ * Compiles a single declarative Antigravity child subagent Markdown file with YAML frontmatter.
+ */
+export function compileAntigravitySubagentFile(
+  role: NativeRole,
+  definition: RoleDefinition,
+  preset?: HostRolePreset,
+  scope: 'project' | 'global' = 'project'
+): AntigravitySubagentArtifact {
+  const spec = compileAntigravitySubagentSpec(role, definition, preset);
+  const frontmatter = {
+    name: spec.name,
+    description: spec.description.replace(/[\r\n]+/g, ' ').trim(),
+    subagent: true,
+    model: spec.model,
+    tools: [...spec.tools],
+  };
+  const yaml = stringifyYaml(frontmatter, { lineWidth: 0 }).trimEnd();
+  const content = `---\n${yaml}\n---\n\n# ${spec.roleTitle}\n\n${spec.instructionSummary.trim()}\n`;
+  const relativePath = scope === 'project'
+    ? `.agents/agents/${spec.name}.md`
+    : `agents/${spec.name}.md`;
+  return { role: spec.name, relativePath, content };
+}
+
+/**
+ * Compiles declarative Markdown subagent files for all 7 child roles.
+ */
+export function compileAntigravitySubagents(
+  roles: Record<NativeRole, RoleDefinition>,
+  presets: Record<NativeRole, HostRolePreset> = HOST_MODEL_PRESETS.antigravity,
+  scope: 'project' | 'global' = 'project'
+): AntigravitySubagentArtifact[] {
+  return antigravityChildRoles.map(role => compileAntigravitySubagentFile(role, roles[role], presets[role], scope));
+}
+
+/**
  * Compiles the Lead rule (.agents/rules/advanced-harness-lead.md)
- * Contains the orchestration contract, human approval gates, and the table of 7 subagents
- * to be registered via define_subagent.
+ * Contains the orchestration contract, human approval gates, and execution constraints
+ * referencing the declarative child subagent definitions under `.agents/agents/<role>.md`.
  */
 export function compileLeadOrchestrationRule(
   roles: Record<NativeRole, RoleDefinition>,
@@ -209,46 +315,24 @@ export function compileLeadOrchestrationRule(
     '## Human Approval and Workflow Gates',
     '1. **Conversational Approval:** Lead presents plans, findings, and publishing checkpoints to the user and waits for explicit human approval before delegating to Implementer or External.',
     '2. **No Merging:** Merging pull requests is strictly human-only. External may push and open PRs upon final human approval, but never merges.',
-    '3. **Child Subagent Delegation:** Lead coordinates the 7 specialized child roles using Antigravity\'s `define_subagent` and `invoke_subagent` APIs. Lead must configure child subagents with the exact parameters listed in the table below.',
+    '3. **Child Subagent Delegation:** Lead coordinates the 7 declarative child subagents (`.agents/agents/<role>.md` in project scope or `~/.gemini/config/agents/<role>.md` in global scope) via `invoke_subagent`. Do not duplicate or override their instructions or re-define them via `define_subagent`.',
     '4. **Documentation & Verification Tracking:** Lead tracks the documentation requirement, documentation-impact assessment, ADR/documentation approval state, and Reviewer check verification basis (**re-run** versus **judged from evidence only**, routing Reviewer re-run requests to an authorized command-running role when Reviewer cannot execute commands) throughout the conversation and in the resume checklist on interruption or lost context.',
     '5. **Project Minimum Rigor:** When project context sets `minimumRigor`, state conversational task rigor and rationale, identify applicable inherited and mandatory minima, and choose the narrowest bounded scope satisfying them. A task may raise but never silently lower or remove a minimum. If governance authority for lowering is unspecified, conflicting, or unconfirmed, preserve the minimum and ask the human. Setup confirmation and task-plan approval are not authority to lower it.',
     '',
-    '## Subagent Role Registration Table',
-    'When invoking child roles, call `define_subagent` (or use existing definitions) matching these parameters. The role descriptions below are compact labels; pass each role\'s complete instruction content from the compiled spec, not merely its table description.',
+    '## Declarative Child Subagents',
+    'Delegate only to these declarative child roles:',
     '',
-    '| Role | Model Tier | Write Tools (edits + `run_command`) | MCP Tools | Workspace | Role Description |',
-    '| :--- | :--- | :--- | :--- | :--- | :--- |',
   ];
 
   for (const s of specs) {
-    lines.push(`| **${s.name}** | \`${s.model}\` | ${s.enableWriteTools ? 'true' : 'false'} | ${s.enableMCPTools ? 'true' : 'false'} | \`${s.workspace}\` | ${s.description.replace(/[\r\n|]/g, ' ')} |`);
+    lines.push(`- **${s.name}**: ${s.description.replace(/[\r\n]+/g, ' ').trim()}`);
   }
 
   lines.push('');
-  const reviewerSpec = specs.find(spec => spec.name === 'reviewer')!;
-  lines.push('## Complete Child Role Instructions');
-  lines.push('For each role, pass exactly the complete instruction body below as its instruction summary. The fenced body is verbatim; do not interpret headings inside it as Lead-rule sections.');
-  for (const spec of specs) {
-    const completeInstructions = spec.instructionSummary;
-    const delimiter = safeInstructionFence(completeInstructions);
-    lines.push('');
-    lines.push(`### ${spec.name}`);
-    lines.push(`Child role ${spec.name} instruction body starts immediately below; only the matching fence closes this body.`);
-    lines.push(delimiter);
-    lines.push(completeInstructions);
-    lines.push(delimiter);
-    lines.push(`End of child role ${spec.name} instruction body.`);
-  }
-  lines.push('');
-  lines.push('## Subagent Definition Lifecycle');
-  lines.push('- Define each child role at most once per session. Reuse an existing definition only if reliable visible evidence in this same current session proves its complete instructions and runtime settings were successfully defined from an identical compiled spec.');
-  lines.push('- An “already exists” response is not evidence of equivalence. Do not infer/read back hidden definitions, retry or repeat definitions, blindly invoke a child, or repair a definition in place.');
-  lines.push('- If matching evidence is missing, compacted, mismatched, or uncertain, stop and ask the human to start a fresh session.');
-  lines.push('');
   lines.push('## Subagent Execution Constraints');
-  lines.push('- **Write Tools:** In Antigravity, write tools include both file editing and `run_command`. External, Reviewer, and QA have write tools enabled only so they can run commands; they must never use file-edit tools on application, test, or configuration source.');
+  lines.push('- **Tool Allowlists:** Declarative subagent frontmatter scopes `tools` per role: `researcher` and `planner` are read-only; `external`, `reviewer`, and `qa` receive `run_command` without `write_file`/`edit_file`; `operator` and `implementer` receive `write_file`/`edit_file` and `run_command`.');
   lines.push('- **External:** The ONLY subagent permitted to access MCP tools, GitHub CLI (`gh`), or remote Git pushing.');
-  lines.push('- **Operator:** Owns local Git branches, worktrees, and shared `MEMORY.md`. Does not edit application code.');
+  lines.push('- **Operator:** Owns local Git branches, worktrees, and shared `MEMORY.md` (plus approved `AGENTS.md` / `AGENTS.personal.md` consolidation, which requires `write_file`/`edit_file`). Does not edit application code.');
   lines.push('- **Shared locations:** Task worktrees go under `worktreeDirectory` and shared memory is the file at `memoryPath`, both read from the Advanced Harness `project` (or interim `paths`) settings section in `AGENTS.md` or the context file it links. `$HOME/` means the current user\'s home directory on this machine. They are outside the workspace by design: never search the workspace for `MEMORY.md` or create one there. Do not ask about valid configured values. If a location is missing, invalid, or conflicting, stop and ask the human to run `harness:update` or `harness:setup`.');
   lines.push('- **Implementer:** The ONLY subagent permitted to write application, test, and approved documentation source files; records an explicit documentation-impact assessment when impact is uncertain or when no documentation changes are needed, and escalates material deviations from an approved ADR to Lead.');
   lines.push('- **Reviewer / QA:** Execute test and build commands where available to report findings (stating **re-run** versus **judged from evidence only** for each check and verifying documentation accuracy); never modify application or documentation source directly.');
@@ -265,11 +349,6 @@ export function compileLeadOrchestrationRule(
     path: '.agents/rules/advanced-harness-lead.md',
     content,
   };
-}
-
-function safeInstructionFence(instructions: string): string {
-  const longestClosingRun = Math.max(0, ...[...instructions.matchAll(/^ {0,3}(~+)[\t ]*$/gm)].map(match => match[1]!.length));
-  return '~'.repeat(Math.max(4, longestClosingRun + 1));
 }
 
 /**
