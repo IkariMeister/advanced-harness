@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempRoot } from './temp-directory.ts';
 import { planAntigravityDeployment, installAntigravity, diagnoseAntigravity, formatAntigravityConfigMergeError } from '../src/antigravity-adapter.ts';
-import { AntigravityConfigMergeError, mergeAntigravityMcpConfig } from '../src/antigravity-compiler.ts';
+import { AntigravityConfigMergeError, antigravityChildRoles, mergeAntigravityMcpConfig } from '../src/antigravity-compiler.ts';
 import { runInstallerFlow } from '../src/installer-flow.ts';
 import { runUpdateFlow } from '../src/update-cli-flow.ts';
 import { diagnoseHost } from '../src/native-diagnostics.ts';
@@ -21,12 +21,18 @@ test('planAntigravityDeployment produces expected project footprint', () => {
   try {
     const plan = planAntigravityDeployment('project', tempProject, tempHome, rolesDir, commandsDir);
     assert.equal(plan.targetConfig, join(tempProject, '.agents', 'hooks.json'));
-    // 1 lead rule + 7 skills + merge-guard script + hooks.json + mcp_config.json = 11 files
-    assert.equal(plan.filesToDeploy.length, 11);
+    // 1 lead rule + 7 child agents + 7 skills + merge-guard script + hooks.json + mcp_config.json = 18 files
+    assert.equal(plan.filesToDeploy.length, 18);
 
     const leadRule = plan.filesToDeploy.find(f => f.relativePath === '.agents/rules/advanced-harness-lead.md');
     assert.ok(leadRule);
     assert.equal(leadRule.kind, 'rules');
+
+    for (const role of antigravityChildRoles) {
+      const agentFile = plan.filesToDeploy.find(f => f.relativePath === `.agents/agents/${role}.md`);
+      assert.ok(agentFile, `missing planned project agent ${role}`);
+      assert.equal(agentFile.kind, 'rules');
+    }
 
     const script = plan.filesToDeploy.find(f => f.relativePath === '.agents/scripts/antigravity-merge-guard.mjs');
     assert.ok(script);
@@ -48,11 +54,17 @@ test('planAntigravityDeployment produces expected global footprint including wor
   try {
     const plan = planAntigravityDeployment('global', undefined, tempHome, rolesDir, commandsDir);
     assert.equal(plan.targetConfig, join(tempHome, '.gemini', 'config', 'hooks.json'));
-    // 1 lead rule + 7 skills + merge-guard script + hooks.json + mcp_config.json = 11 files
-    assert.equal(plan.filesToDeploy.length, 11);
+    // 1 lead rule + 7 child agents + 7 skills + merge-guard script + hooks.json + mcp_config.json = 18 files
+    assert.equal(plan.filesToDeploy.length, 18);
 
     const leadRule = plan.filesToDeploy.find(f => f.relativePath === 'rules/advanced-harness-lead.md');
     assert.ok(leadRule);
+
+    for (const role of antigravityChildRoles) {
+      const agentFile = plan.filesToDeploy.find(f => f.relativePath === `agents/${role}.md`);
+      assert.ok(agentFile, `missing planned global agent ${role}`);
+      assert.equal(agentFile.kind, 'rules');
+    }
 
     const script = plan.filesToDeploy.find(f => f.relativePath === 'scripts/antigravity-merge-guard.mjs');
     assert.ok(script);
@@ -81,7 +93,7 @@ test('planAntigravityDeployment marks a receipt-owned older Lead rule outdated a
     const outdated = planAntigravityDeployment('project', tempProject, tempHome, rolesDir, commandsDir, prior);
     const outdatedRule = outdated.filesToDeploy.find(f => f.relativePath === '.agents/rules/advanced-harness-lead.md');
     assert.equal(outdatedRule?.status, 'outdated');
-    assert.ok(outdatedRule?.content.includes('## Subagent Definition Lifecycle'));
+    assert.ok(outdatedRule?.content.includes('## Declarative Child Subagents'));
 
     writeFileSync(rulePath, `${olderRule}user edit\n`);
     const customized = planAntigravityDeployment('project', tempProject, tempHome, rolesDir, commandsDir, prior);
@@ -144,6 +156,9 @@ test('installAntigravity performs full installation and preserves existing unrel
 
     // Verify deployed files
     assert.ok(existsSync(join(tempProject, '.agents', 'rules', 'advanced-harness-lead.md')));
+    for (const role of antigravityChildRoles) {
+      assert.ok(existsSync(join(tempProject, '.agents', 'agents', `${role}.md`)), `missing deployed agent ${role}`);
+    }
     assert.ok(existsSync(join(tempProject, '.agents', 'scripts', 'antigravity-merge-guard.mjs')));
     assert.ok(existsSync(join(tempProject, '.agents', 'hooks.json')));
     assert.ok(existsSync(join(tempProject, '.agents', 'mcp_config.json')));
@@ -251,6 +266,14 @@ test('diagnoseAntigravity reports ok: false when uninstalled or when required ar
     const diagEmptyHooks = await diagnoseAntigravity({ project: tempProject, home: tempHome });
     assert.equal(diagEmptyHooks.ok, false);
     assert.ok(diagEmptyHooks.issues.some(i => i.includes('missing an enabled run_command handler')));
+
+    // 8. Missing or invalid declarative child subagent -> doctor must report ok: false
+    rmSync(join(tempProject, '.agents', 'agents', 'reviewer.md'));
+    writeFileSync(join(tempProject, '.agents', 'agents', 'qa.md'), '# no frontmatter\n');
+    const diagAgentIssues = await diagnoseAntigravity({ project: tempProject, home: tempHome });
+    assert.equal(diagAgentIssues.ok, false);
+    assert.ok(diagAgentIssues.issues.some(i => i.includes('child subagent "reviewer" missing')));
+    assert.ok(diagAgentIssues.issues.some(i => i.includes('child subagent "qa" missing valid YAML frontmatter')));
   } finally {
     rmSync(tempProject, { recursive: true, force: true });
     rmSync(tempHome, { recursive: true, force: true });
@@ -366,6 +389,9 @@ test('installAntigravity in global scope deploys skills and script into global c
     assert.equal(code, 0);
     const globalBase = join(tempHome, '.gemini', 'config');
     assert.ok(existsSync(join(globalBase, 'rules', 'advanced-harness-lead.md')));
+    for (const role of antigravityChildRoles) {
+      assert.ok(existsSync(join(globalBase, 'agents', `${role}.md`)), `missing global agent ${role}`);
+    }
     assert.ok(existsSync(join(globalBase, 'scripts', 'antigravity-merge-guard.mjs')));
     assert.ok(existsSync(join(globalBase, 'hooks.json')));
     assert.ok(existsSync(join(globalBase, 'mcp_config.json')));

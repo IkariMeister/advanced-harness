@@ -20,6 +20,7 @@ import { nativeRoles, saveInstallation, type Ask, type NativeRole } from './nati
 import { loadRoleDefinitions } from './role-definitions.ts';
 import {
   compileLeadOrchestrationRule,
+  compileAntigravitySubagents,
   compileAntigravitySkill,
   mergeAntigravityHooksConfig,
   mergeAntigravityMcpConfig,
@@ -30,6 +31,7 @@ import {
   antigravityTiers,
   isAntigravityTier,
   parseAntigravityLeadRuleTiers,
+  parseAntigravitySubagentFrontmatter,
   type AntigravityTier,
 } from './antigravity-compiler.ts';
 import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts';
@@ -79,13 +81,25 @@ function leadRulePathFor(scope: 'project' | 'global', projectRoot: string | unde
   return projectRoot ? join(projectRoot, '.agents', 'rules', 'advanced-harness-lead.md') : undefined;
 }
 
-/** Valid child tiers in the installed Lead rule; a missing or invalid row falls back to the preset. */
+function agentFilePathFor(scope: 'project' | 'global', projectRoot: string | undefined, home: string, role: NativeRole): string | undefined {
+  if (scope === 'global') return join(home, '.gemini', 'config', 'agents', `${role}.md`);
+  return projectRoot ? join(projectRoot, '.agents', 'agents', `${role}.md`) : undefined;
+}
+
+/** Valid child tiers in installed declarative subagent frontmatter (falling back to legacy Lead rule table, then preset). */
 export function installedAntigravityTiers(scope: 'project' | 'global', projectRoot: string | undefined, home: string): Record<NativeRole, AntigravityTier> {
   const tiers = presetTiers();
-  const path = leadRulePathFor(scope, projectRoot, home);
-  if (path && existsSync(path)) {
-    for (const [role, tier] of Object.entries(parseAntigravityLeadRuleTiers(readFileSync(path, 'utf8')))) {
+  const leadPath = leadRulePathFor(scope, projectRoot, home);
+  if (leadPath && existsSync(leadPath)) {
+    for (const [role, tier] of Object.entries(parseAntigravityLeadRuleTiers(readFileSync(leadPath, 'utf8')))) {
       if (isAntigravityTier(tier)) tiers[role as NativeRole] = tier;
+    }
+  }
+  for (const role of antigravityChildRoles) {
+    const agentPath = agentFilePathFor(scope, projectRoot, home, role);
+    if (agentPath && existsSync(agentPath)) {
+      const fm = parseAntigravitySubagentFrontmatter(readFileSync(agentPath, 'utf8'));
+      if (isAntigravityTier(fm?.model)) tiers[role] = fm.model;
     }
   }
   return tiers;
@@ -96,7 +110,7 @@ export function installedAntigravityTiers(scope: 'project' | 'global', projectRo
  * Antigravity binds tiers, not exact models, and exposes no model catalog to this harness.
  */
 export async function askAntigravityTiers(defaults: Record<NativeRole, AntigravityTier>, ask: Ask, output: (message: string) => void): Promise<Record<NativeRole, AntigravityTier>> {
-  output('\nAntigravity child role tiers. Exact per-role model binding and model discovery are unsupported; the tier sets only the define_subagent model tier.');
+  output('\nAntigravity child role tiers. Exact per-role model binding and model discovery are unsupported; the tier sets only the declarative subagent model tier.');
   antigravityTiers.forEach((tier, index) => output(`  ${index + 1}. ${tier}${tier === 'inherit' ? ' (use the session model)' : ''}`));
   output('Enter a listed number or tier name. Enter keeps the shown tier. Lead always runs on the session model (inherit) and is not configurable here.');
   const tiers = { lead: 'inherit' } as Record<NativeRole, AntigravityTier>;
@@ -127,7 +141,9 @@ export function planAntigravityDeployment(
   skills: ProcedureFilePlan[];
 } {
   const roles = loadRoleDefinitions(agentsDir);
-  const leadRule = compileLeadOrchestrationRule(roles, antigravityPresetsWithTiers(tiers));
+  const presetsWithTiers = antigravityPresetsWithTiers(tiers);
+  const leadRule = compileLeadOrchestrationRule(roles, presetsWithTiers);
+  const subagentFiles = compileAntigravitySubagents(roles, presetsWithTiers, scope);
   const commands = loadWorkflowCommands(commandsDir);
 
   const rawFiles: Array<{
@@ -180,6 +196,16 @@ export function planAntigravityDeployment(
       content: leadRule.content,
       kind: 'rules',
     });
+
+    // 2. Declarative child subagents (.agents/agents/<role>.md)
+    for (const agent of subagentFiles) {
+      rawFiles.push({
+        relativePath: agent.relativePath,
+        absolutePath: join(projectRoot, agent.relativePath),
+        content: agent.content,
+        kind: 'rules',
+      });
+    }
 
     // 2. Workflow skills (all 6)
     for (const cmdId of workflowCommandIds) {
@@ -236,6 +262,16 @@ export function planAntigravityDeployment(
       content: leadRule.content,
       kind: 'rules',
     });
+
+    // 2. Declarative child subagents (agents/<role>.md)
+    for (const agent of subagentFiles) {
+      rawFiles.push({
+        relativePath: agent.relativePath,
+        absolutePath: join(baseDir, agent.relativePath),
+        content: agent.content,
+        kind: 'rules',
+      });
+    }
 
     // 2. Workflow skills (all 6) in global skills directory
     for (const cmdId of workflowCommandIds) {
@@ -451,7 +487,8 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
       if (answer === 'yes' || answer === 'y') {
         selectedFilesToWrite.push(f);
       } else {
-        output(`  Preserving customized file: ${f.relativePath}${f.kind === 'rules' ? '; the tiers entered above were not applied' : ''}`);
+        const isAgentFile = f.relativePath.startsWith('.agents/agents/') || f.relativePath.startsWith('agents/');
+        output(`  Preserving customized file: ${f.relativePath}${isAgentFile ? '; the tier entered above was not applied' : ''}`);
       }
     }
   }
@@ -601,10 +638,11 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
 
   output('\nAntigravity harness deployment complete.');
   if (selectedSkills.size) output('• Reusable procedure skills deployed.');
-  output('• Rules deployed for Lead orchestrator with subagent delegation contract.');
+  output('• Rules deployed for Lead orchestrator with declarative subagent delegation contract.');
+  output(`• Declarative child subagents deployed to ${scope === 'project' ? '.agents/agents/' : '~/.gemini/config/agents/'}.`);
   output('• PreToolUse hook installed to block "gh pr merge".');
   output('• Workflow skills and MCP config generated.\n');
-  output('• Child role tiers are written to the Lead rule table; exact models and access are not configured or verified.');
+  output('• Child role tiers are written to each subagent frontmatter; exact models and access are not configured or verified.');
   output('• Per-role desired model labels saved as preferences only; effective models/access are not configured or verified.');
 
   return 0;
@@ -624,6 +662,7 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
   const validateScopeArtifacts = (baseDir: string, isProject: boolean, label: string) => {
     const scopePrefix = isProject ? '.agents' : '';
     const rulesDir = isProject ? join(baseDir, '.agents', 'rules') : join(baseDir, 'rules');
+    const agentsDir = isProject ? join(baseDir, '.agents', 'agents') : join(baseDir, 'agents');
     const skillsDir = isProject ? join(baseDir, '.agents', 'skills') : join(baseDir, 'skills');
     const hookPath = isProject ? join(baseDir, '.agents', 'hooks.json') : join(baseDir, 'hooks.json');
     const mcpPath = isProject ? join(baseDir, '.agents', 'mcp_config.json') : join(baseDir, 'mcp_config.json');
@@ -641,13 +680,42 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
         issues.push(`${label} Lead rule exceeds 24KB limit (${size} bytes).`);
       } else {
         notes.push(`${label} Lead orchestration rule is present (${size} bytes).`);
-        const tiers = parseAntigravityLeadRuleTiers(readFileSync(leadRulePath, 'utf8'));
-        for (const role of antigravityChildRoles) {
-          if (!isAntigravityTier(tiers[role])) issues.push(`${label} Lead rule tier for ${role} ${tiers[role] === undefined ? 'is missing' : `"${tiers[role]}" is invalid`}; rerun the installer to choose one explicitly.`);
-        }
-        notes.push(`${label} child role tiers: ${antigravityChildRoles.map(role => `${role}=${tiers[role] ?? '?'}`).join(', ')} (tiers only; exact models and availability unverified).`);
       }
     }
+
+    // 2. Declarative Child Subagents
+    const detectedTiers: Partial<Record<NativeRole, AntigravityTier>> = {};
+    for (const role of antigravityChildRoles) {
+      const agentPath = join(agentsDir, `${role}.md`);
+      if (!existsSync(agentPath)) {
+        issues.push(`${label} child subagent "${role}" missing: ${agentPath}`);
+      } else {
+        const content = readFileSync(agentPath, 'utf8');
+        const fm = parseAntigravitySubagentFrontmatter(content);
+        if (!fm) {
+          issues.push(`${label} child subagent "${role}" missing valid YAML frontmatter: ${agentPath}`);
+        } else {
+          if (fm.name !== role) {
+            issues.push(`${label} child subagent "${role}" frontmatter missing name: ${role}.`);
+          }
+          if (!fm.description?.trim()) {
+            issues.push(`${label} child subagent "${role}" frontmatter missing valid description.`);
+          }
+          if (fm.subagent !== true) {
+            issues.push(`${label} child subagent "${role}" frontmatter missing subagent: true.`);
+          }
+          if (!isAntigravityTier(fm.model)) {
+            issues.push(`${label} subagent tier for ${role} ${fm.model === undefined ? 'is missing' : `"${fm.model}" is invalid`}; rerun the installer to choose one explicitly.`);
+          } else {
+            detectedTiers[role] = fm.model;
+          }
+          if (!fm.tools || fm.tools.length === 0) {
+            issues.push(`${label} child subagent "${role}" frontmatter missing tools allowlist.`);
+          }
+        }
+      }
+    }
+    notes.push(`${label} child role tiers: ${antigravityChildRoles.map(role => `${role}=${detectedTiers[role] ?? '?'}`).join(', ')} (tiers only; exact models and availability unverified).`);
 
     // 2. All 6 Workflow Skills
     for (const cmdId of workflowCommandIds) {
@@ -763,7 +831,8 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
   if (options.scope !== 'project' && (
     existsSync(join(globalDir, 'hooks.json')) ||
     existsSync(join(globalDir, 'mcp_config.json')) ||
-    existsSync(join(globalDir, 'rules', 'advanced-harness-lead.md'))
+    existsSync(join(globalDir, 'rules', 'advanced-harness-lead.md')) ||
+    existsSync(join(globalDir, 'agents'))
   )) {
     globalInstalled = true;
   }
@@ -779,7 +848,7 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
     }
   }
 
-  notes.push('Role/tool-group boundary enforcement is instruction-level in Antigravity rules.');
+  notes.push('Declarative subagent tool allowlists and role boundaries are unverified until tested live in Antigravity.');
   notes.push('PreToolUse hook guards direct run_command calls; subshells, aliases, or separate processes are not sandboxed.');
   notes.push('Interactive skill execution and hook enforcement are unverified until tested live in TUI.');
 
