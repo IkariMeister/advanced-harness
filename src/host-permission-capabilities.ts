@@ -101,7 +101,7 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
     capabilities: {
       approvalTransition: {
         status: 'advisory',
-        scope: 'Declarative subagents (.agents/agents/*.md) and Lead rules separate read-only and write roles; no independently verified same-role approval boundary is established.',
+        scope: 'Declarative subagents (.agents/agents/*.md) and Lead rules express role tool boundaries, but runtime discovery and allowlist enforcement are unverified and no independently verified same-role approval boundary is established.',
         evidence: [doc('README.md#agents-and-fixed-per-host-model-presets'), regression('test/antigravity-compiler.test.ts')],
       },
       localRemoteIsolation: {
@@ -111,12 +111,12 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
       },
       roleCommands: {
         status: 'advisory',
-        scope: 'Declarative subagent frontmatter grants run_command to external, reviewer, and qa while omitting write_file/edit_file (operator and implementer retain write_file/edit_file); emitted allowlists do not prove runtime command execution or edit restriction.',
+        scope: 'Declarative subagent frontmatter grants run_command to external, reviewer, and qa while omitting write_file/edit_file (operator and implementer retain write_file/edit_file); run_command can still modify files and is not a write boundary, and emitted allowlists are not runtime-verified.',
         evidence: [regression('test/antigravity-compiler.test.ts'), doc('docs/installation.md')],
       },
       roleExposure: {
         status: 'advisory',
-        scope: 'Declarative subagent tools allowlists, MCP ownership, and procedure-skill intended-role discovery are configured without live runtime enforcement evidence.',
+        scope: 'Declarative subagent tools allowlists (built-in tools only; no frontmatter MCP allowlist), MCP ownership, and procedure-skill intended-role discovery are configured without live runtime enforcement evidence.',
         evidence: [doc('skills/README.md'), regression('test/antigravity-compiler.test.ts')],
       },
       modelRouting: {

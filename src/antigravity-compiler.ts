@@ -87,8 +87,10 @@ export interface AntigravitySubagentSpec {
   model: AntigravityTier;
   roleTitle: string;
   enableWriteTools: boolean;
+  /** Role metadata only: Antigravity declarative frontmatter has no verified MCP allowlist key, so this is not emitted. */
   enableMCPTools: boolean;
   tools: readonly string[];
+  /** Role metadata only: Antigravity declarative frontmatter has no emitted workspace key. */
   workspace: 'inherit' | 'branch' | 'share';
   instructionSummary: string;
 }
@@ -330,8 +332,8 @@ export function compileLeadOrchestrationRule(
 
   lines.push('');
   lines.push('## Subagent Execution Constraints');
-  lines.push('- **Tool Allowlists:** Declarative subagent frontmatter scopes `tools` per role: `researcher` and `planner` are read-only; `external`, `reviewer`, and `qa` receive `run_command` without `write_file`/`edit_file`; `operator` and `implementer` receive `write_file`/`edit_file` and `run_command`.');
-  lines.push('- **External:** The ONLY subagent permitted to access MCP tools, GitHub CLI (`gh`), or remote Git pushing.');
+  lines.push('- **Tool Allowlists (Not Verified at Runtime):** Declarative subagent frontmatter configures `tools` per role (`researcher` and `planner`: read-only tools; `external`, `reviewer`, and `qa`: read-only tools plus `run_command` without `write_file`/`edit_file`; `operator` and `implementer`: `write_file`/`edit_file` and `run_command`). Antigravity runtime discovery and `tools` allowlist enforcement are **not verified at runtime**. Furthermore, `run_command` can still modify files (for example via redirects, `sed -i`, or `git checkout`) and is **not a write boundary**; `external`, `reviewer`, and `qa` must never modify application, test, or configuration source.');
+  lines.push('- **External:** The ONLY subagent permitted to access MCP tools, GitHub CLI (`gh`), or remote Git pushing. Declarative subagent frontmatter does not express an MCP server/tool allowlist, so External\'s `tools` list contains built-in tools only and MCP exclusivity remains instruction-only.');
   lines.push('- **Operator:** Owns local Git branches, worktrees, and shared `MEMORY.md` (plus approved `AGENTS.md` / `AGENTS.personal.md` consolidation, which requires `write_file`/`edit_file`). Does not edit application code.');
   lines.push('- **Shared locations:** Task worktrees go under `worktreeDirectory` and shared memory is the file at `memoryPath`, both read from the Advanced Harness `project` (or interim `paths`) settings section in `AGENTS.md` or the context file it links. `$HOME/` means the current user\'s home directory on this machine. They are outside the workspace by design: never search the workspace for `MEMORY.md` or create one there. Do not ask about valid configured values. If a location is missing, invalid, or conflicting, stop and ask the human to run `harness:update` or `harness:setup`.');
   lines.push('- **Implementer:** The ONLY subagent permitted to write application, test, and approved documentation source files; records an explicit documentation-impact assessment when impact is uncertain or when no documentation changes are needed, and escalates material deviations from an approved ADR to Lead.');
