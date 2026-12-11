@@ -102,3 +102,14 @@ from other projects do not apply unless the glossary adopts them.
 - Cover the CLI-used confirmation flow in regression tests, including cancellation
   with no writes or backups, alternate contexts, and shell default-on-Enter/retry
   behavior. Prefer exercising the actual flow over testing isolated prompt helpers.
+
+## Host adapters and diagnostics
+
+- When changing a host's compiled artifact layout, update `src/host-registry.ts`
+  (`configLocations` and `disclosures`), `src/host-permission-capabilities.ts`,
+  `docs/host-permission-capabilities.md`, and `docs/glossary.md` in the same change,
+  and assert in tests that `configLocations` covers every planned deployment path.
+- Detect global harness installs from receipts or harness-named files rather than
+  generic user directories. Validate declarative `tools` allowlists against the exact
+  expected per-role set, and detect legacy Lead rules by structural markers rather than
+  bare command names that may appear in negative prose.
