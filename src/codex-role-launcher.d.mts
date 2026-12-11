@@ -18,7 +18,13 @@ export function buildRoleInvocation(options: {
 export function listMcpServers(role: string, run: (args: string[]) => string): string[];
 export function readSelectedMcpServers(home: string): string[];
 export function threadBindingsPath(home: string): string;
-export function readThreadBindings(dir: string): Record<string, string | { role: string; worktree?: string; gitDir?: string; commonDir?: string }>;
+/** The temp name recordThread writes before linking a binding (`.tmp-<pid>-<16 hex>`); readThreadBindings ignores entries with this name. */
+export const threadTempPattern: RegExp;
+export function threadTempName(): string;
+/** A plain role name (non-Implementer thread) or the Implementer object with its Git identity. */
+export type ThreadBinding = string | { role: string; worktree: string; gitDir: string; commonDir: string };
+export function parseThreadBinding(contents: string): ThreadBinding | undefined;
+export function readThreadBindings(dir: string): Record<string, ThreadBinding>;
 export function assertResumable(bindings: Record<string, string | { role: string }>, threadId: string, role: string): void;
 export function recordThread(dir: string, threadId: string, role: string, identity?: { top: string; gitDir: string; commonDir: string }): void;
 export function boundedStderrTail(text: string | null | undefined): string;

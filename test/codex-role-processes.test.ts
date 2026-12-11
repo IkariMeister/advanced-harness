@@ -1,26 +1,35 @@
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { codexForbiddenPrefixes, compileCodexMergeRule, diagnoseCodex, disableMultiAgent, installCodex, validateCodexToml } from '../src/codex-adapter.ts';
 import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, writePendingSuccessor } from '../src/receipt-lineage.ts';
-import { codexChildRoles, codexRoleLauncherSource, codexRolePolicies, compileCodexRoleProfile, compileCodexRoleStatusSchema, mergeCodexLeadBlock } from '../src/codex-role-processes.ts';
-import { assertResumable, boundedStderrTail, buildRoleInvocation, isEntryPoint, listMcpServers, main as launcherMain, parseProfile, readSelectedMcpServers, readThreadBindings, recordThread, reportRun, securityKeys, threadBindingsPath } from '../src/codex-role-launcher.mjs';
+import { codexChildRoles, codexRoleLauncherSource, codexRolePolicies, compileCodexLeadBlock, compileCodexRoleProfile, compileCodexRoleStatusSchema, mergeCodexLeadBlock } from '../src/codex-role-processes.ts';
+import { assertResumable, boundedStderrTail, buildRoleInvocation, defaultCodexRunner, isEntryPoint, listMcpServers, main as launcherMain, parseProfile, parseThreadBinding, readSelectedMcpServers, readThreadBindings, recordThread, reportRun, securityKeys, threadBindingsPath, threadTempName, threadTempPattern } from '../src/codex-role-launcher.mjs';
 import { loadRoleDefinitions } from '../src/role-definitions.ts';
 
 const definitions = loadRoleDefinitions(fileURLToPath(new URL('../agents/', import.meta.url)));
 const policies = codexRolePolicies(definitions);
 
 function sandbox(t: { after(fn: () => void): void }) {
-  const root = mkdtempSync(join(tmpdir(), 'codex-role-processes-'));
+  // Canonical, as the launcher sees it: on macOS the temp directory is reached through a symlink, so a
+  // path built from it is not a path alias unless a test makes one on purpose.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'codex-role-processes-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, 'home'); mkdirSync(home);
   return { root, home, codex: join(home, '.codex') };
 }
+
+/** A fixture Implementer identity with absolute paths on this platform (a linked worktree: gitDir differs from commonDir). */
+const absoluteIdentity = (base: string) => ({
+  top: join(base, 'task-worktree'),
+  gitDir: join(base, 'task-repo', '.git', 'worktrees', 'wt'),
+  commonDir: join(base, 'task-repo', '.git'),
+});
 
 // One MCP prompt, then a model and effort for each of the seven child roles (Lead is the Desktop session).
 const answers = (model: string, final = 'install') => ['', ...codexChildRoles.flatMap(() => [model, 'medium']), final];
@@ -40,7 +49,7 @@ test('role sandbox, network and MCP are derived from the role sources (#45, #218
 });
 
 test('danger-full-access profiles say network is not restricted, and launch and resume both override the sandbox (#218)', () => {
-  const windowsRoot = resolve(join(tmpdir(), 'work tree'));
+  const workspaceRoot = resolve(join(tmpdir(), 'work tree'));
   const profile = compileCodexRoleProfile('operator', policies.operator, 'gpt-example', 'high', 'Operate.');
   validateCodexToml(profile, 'operator profile');
   assert.match(profile, /^# danger-full-access: network is not restricted under this sandbox mode/m);
@@ -57,12 +66,17 @@ test('danger-full-access profiles say network is not restricted, and launch and 
   assert.ok(resume.includes('sandbox_mode="danger-full-access"'), 'resume overrides the sandbox');
   assert.ok(!resume.includes('sandbox_mode="workspace-write"'));
   const implementerProfile = compileCodexRoleProfile('implementer', policies.implementer, 'm', 'low', 'x');
-  const implLaunch = buildRoleInvocation({ ...base, role: 'implementer', profileText: implementerProfile, workspaceRoot: windowsRoot });
-  const implResume = buildRoleInvocation({ ...base, role: 'implementer', profileText: implementerProfile, workspaceRoot: windowsRoot, resumeId: 'thread-1' });
-  assert.ok(implLaunch.includes(`sandbox_workspace_write.writable_roots=${JSON.stringify([windowsRoot])}`));
-  assert.ok(implResume.includes(`sandbox_workspace_write.writable_roots=${JSON.stringify([windowsRoot])}`));
+  const implLaunch = buildRoleInvocation({ ...base, role: 'implementer', profileText: implementerProfile, workspaceRoot: workspaceRoot });
+  const implResume = buildRoleInvocation({ ...base, role: 'implementer', profileText: implementerProfile, workspaceRoot: workspaceRoot, resumeId: 'thread-1' });
+  assert.ok(implLaunch.includes(`sandbox_workspace_write.writable_roots=${JSON.stringify([workspaceRoot])}`));
+  assert.ok(implResume.includes(`sandbox_workspace_write.writable_roots=${JSON.stringify([workspaceRoot])}`));
+  // A backslash in a path is escaped as TOML/JSON text in the -c value, so the value reads back as the same path.
+  const backslashRoot = '/tmp/ht-root/back\\slash dir';
+  const escaped = buildRoleInvocation({ ...base, role: 'implementer', profileText: implementerProfile, workspaceRoot: backslashRoot });
+  assert.ok(escaped.includes('sandbox_workspace_write.writable_roots=["/tmp/ht-root/back\\\\slash dir"]'), escaped.join(' '));
+  assert.ok(escaped.includes(`sandbox_workspace_write.writable_roots=${JSON.stringify([backslashRoot])}`));
   assert.throws(() => buildRoleInvocation({ ...base, role: 'implementer', profileText: implementerProfile }), /validated absolute workspace root/);
-  assert.throws(() => buildRoleInvocation({ ...base, role: 'implementer', profileText: implementerProfile.replace('writable_roots = []', 'writable_roots = ["C:\\\\outside"]'), workspaceRoot: windowsRoot }), /incompatible writable_roots baseline/);
+  assert.throws(() => buildRoleInvocation({ ...base, role: 'implementer', profileText: implementerProfile.replace('writable_roots = []', 'writable_roots = ["C:\\\\outside"]'), workspaceRoot: workspaceRoot }), /incompatible writable_roots baseline/);
 });
 
 test('role profiles are valid TOML that the launcher can re-apply key by key', () => {
@@ -132,6 +146,14 @@ test('Lead block merge preserves user content and replaces only the managed bloc
   const second = mergeCodexLeadBlock(first, 'block two');
   assert.ok(second.includes('block two') && !second.includes('block one') && second.startsWith('# My notes\n'));
   assert.throws(() => mergeCodexLeadBlock(`${first}${first}`, 'x'), /duplicate advanced-harness Lead markers/);
+});
+
+test('the compiled Lead block gives both launch forms, the generic one with --cd (P270-02)', () => {
+  const block = compileCodexLeadBlock(policies, '/fixture/codex-role.mjs', 'Lead rules.');
+  assert.ok(block.includes('- New task (roles other than Implementer): `node "/fixture/codex-role.mjs" <role> --cd "<worktree or project>" --task "<task>"`'));
+  assert.ok(block.includes('- New Implementer task: `node "/fixture/codex-role.mjs" implementer --cd "<absolute canonical linked worktree root>" --task "<task>"`'));
+  assert.doesNotMatch(block, /main checkout/);
+  assert.ok(block.includes('`--cd` is recommended so the role starts in the task worktree'));
 });
 
 test('role-process install is global only and Enter at confirmation writes nothing', async t => {
@@ -321,7 +343,7 @@ test('resume is bound to the role that started the thread; unknown or other-role
   assert.equal(gitRun(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'initial']).status, 0);
   assert.equal(gitRun(['worktree', 'add', '--detach', worktree]).status, 0);
   const bindings = threadBindingsPath(codex);
-  const identity = { top: 'C:/task/worktree', gitDir: 'C:/task/repo/.git/worktrees/wt', commonDir: 'C:/task/repo/.git' };
+  const identity = absoluteIdentity(root);
   recordThread(bindings, 'thread-impl-1', 'implementer', identity);
   recordThread(bindings, 'thread-review-1', 'reviewer');
   assert.doesNotThrow(() => recordThread(bindings, 'thread-impl-1', 'implementer', identity), 'recording the same binding twice is harmless');
@@ -351,12 +373,6 @@ test('Implementer requires exact linked-worktree root and binds resume to Git wo
   const git = process.platform === 'win32' ? 'git.exe' : 'git';
   const gitEnv = { ...process.env };
   const runGit = (cwd: string, args: string[]) => spawnSync(git, args, { cwd, env: gitEnv, encoding: 'utf8' });
-  const gitIdentity = (cwd: string, args: string[]) => {
-    const result = runGit(cwd, args);
-    assert.equal(result.status, 0, result.stderr);
-    const raw = result.stdout.trim();
-    return raw.match(/^(?:[A-Za-z]:[\\/]|\/)/) ? raw : join(cwd, raw);
-  };
   assert.equal(runGit(mainRepo, ['init']).status, 0);
   writeFileSync(join(mainRepo, 'tracked.txt'), 'x');
   assert.equal(runGit(mainRepo, ['add', 'tracked.txt']).status, 0);
@@ -378,7 +394,7 @@ test('Implementer requires exact linked-worktree root and binds resume to Git wo
 });
 
 test('launcher entry runs fresh and resumed Implementer in the exact space-containing root and refuses wrong identities before Codex', t => {
-  const { root, home, codex } = sandbox(t);
+  const { root, codex } = sandbox(t);
   const mainRepo = join(root, 'repo'); mkdirSync(mainRepo);
   const worktree = join(root, 'linked worktree'); mkdirSync(worktree);
   const other = join(root, 'other worktree'); mkdirSync(other);
@@ -426,21 +442,11 @@ test('launcher entry runs fresh and resumed Implementer in the exact space-conta
     },
     git: (binary: string, args: string[], options: { cwd: string }) => {
       calls.push({ binary, args, cwd: options.cwd });
-      if (args[0] === 'rev-parse') {
-        const identity = options.cwd === other ? otherIdentity : expectedIdentity;
-        const outputs: Record<string, string> = {
-          '--show-toplevel': identity.worktree,
-          '--absolute-git-dir': identity.gitDir,
-          '--git-common-dir': identity.commonDir,
-          '--git-dir': identity.gitDir,
-        };
-        const key = args[1];
-        if (key === undefined || !Object.hasOwn(outputs, key)) throw new Error(`unexpected rev-parse selector: ${String(key)}`);
-        const value = outputs[key];
-        if (value === undefined) throw new Error(`missing rev-parse fixture value: ${key}`);
-        return value;
-      }
-      throw new Error('unexpected git call');
+      // One call answers the three selectors, one per line, in order.
+      const selectors = ['rev-parse', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'];
+      if (args.join(' ') !== selectors.join(' ')) throw new Error(`unexpected git call: ${args.join(' ')}`);
+      const identity = options.cwd === other ? otherIdentity : expectedIdentity;
+      return `${identity.worktree}\n${identity.gitDir}\n${identity.commonDir}\n`;
     },
   };
   const originalLog = console.log;
@@ -483,7 +489,6 @@ test('launcher entry runs fresh and resumed Implementer in the exact space-conta
   writeFileSync(join(bindingRoot, 'thread-malformed'), '{bad');
   assert.throws(() => launcherMain(['implementer', '--cd', worktree, '--task', 'x'], { CODEX_HOME: codex, CODEX_BIN: codexPath }, runner), /Malformed role thread bindings/);
   assert.equal(calls.filter(call => call.binary === codexPath).length, 0);
-  assert.notEqual(home, '');
 });
 
 test('launcher refuses absent, malformed and widened writable-roots profiles before any Codex subprocess', t => {
@@ -491,7 +496,6 @@ test('launcher refuses absent, malformed and widened writable-roots profiles bef
   mkdirSync(codex);
   const project = join(root, 'project'); mkdirSync(project);
   const impl = join(codex, 'harness-implementer.config.toml');
-  const reviewer = join(codex, 'harness-reviewer.config.toml');
   const validImpl = compileCodexRoleProfile('implementer', policies.implementer, 'm', 'low', 'x');
   const codexPath = 'codex-should-not-run';
   const codexCalls: string[] = [];
@@ -584,7 +588,7 @@ test('a finished run whose thread cannot be recorded is reported for a decision,
   const bindings = threadBindingsPath(codex);
   const stdout = ['{"type":"thread.started","thread_id":"thread-new-1"}', '{"type":"turn.completed"}'].join('\n');
   const resultText = JSON.stringify({ status: 'Ready', summary: 'Implemented the change.', details: 'Edited src/a.ts' });
-  const identity = { top: 'C:/work tree', gitDir: 'C:/repo/.git/worktrees/wt', commonDir: 'C:/repo/.git' };
+  const identity = absoluteIdentity(join(codex, 'record'));
 
   const ok = reportRun({ role: 'implementer', bindingsPath: bindings, stdout, exitCode: 0, resultText, identity });
   assert.equal(ok.code, 0);
@@ -865,10 +869,11 @@ test('a successful run keeps its report, whatever its stderr held (#256)', t => 
   const bindings = threadBindingsPath(codex);
   const resultText = JSON.stringify({ status: 'Ready', summary: 'Done.', details: 'Edited one file' });
   const stdout = '{"type":"thread.started","thread_id":"thread-ok-1"}\n{"type":"turn.completed"}\n';
-  const ok = reportRun({ role: 'implementer', bindingsPath: bindings, stdout, exitCode: 0, resultText, stderrTail: 'warning: a harmless note' });
+  const identity = absoluteIdentity(join(codex, 'record'));
+  const ok = reportRun({ role: 'implementer', bindingsPath: bindings, stdout, exitCode: 0, resultText, stderrTail: 'warning: a harmless note', identity });
   assert.equal(ok.code, 0);
   assert.deepEqual(ok.report, { role: 'implementer', threadId: 'thread-ok-1', exitCode: 0, status: 'Ready', summary: 'Done.', details: 'Edited one file' });
-  assert.equal(readThreadBindings(bindings)['thread-ok-1'], 'implementer');
+  assert.deepEqual(readThreadBindings(bindings)['thread-ok-1'], { role: 'implementer', worktree: identity.top, gitDir: identity.gitDir, commonDir: identity.commonDir });
 
   const noReport = reportRun({ role: 'implementer', bindingsPath: bindings, stdout: '', exitCode: 0, resultText: undefined, stderrTail: 'warning: a harmless note' });
   assert.equal(noReport.report.details, '', 'a zero exit never puts stderr in the details');
@@ -906,6 +911,259 @@ test('the installed launcher matches this source, so doctor accepts it, and a st
 
   writeFileSync(launcher, readFileSync(launcher, 'utf8').replace("stdio: ['ignore', 'pipe', 'pipe']", "stdio: ['ignore', 'pipe', 'inherit']"));
   assert.match((await diagnoseCodex({ home })).issues.join('\n'), /Codex role launcher differs from this harness version; rerun update/);
+});
+
+test('non-Implementer threads are recorded as a plain role name; Implementer threads as the exact JSON identity (P270-04)', t => {
+  const { root, codex } = sandbox(t);
+  const bindings = threadBindingsPath(codex);
+  recordThread(bindings, 'thread-plain-1', 'reviewer');
+  assert.equal(readFileSync(join(bindings, 'thread-plain-1'), 'utf8'), 'reviewer\n');
+  const identity = absoluteIdentity(root);
+  recordThread(bindings, 'thread-impl-json', 'implementer', identity);
+  assert.deepEqual(JSON.parse(readFileSync(join(bindings, 'thread-impl-json'), 'utf8')), { role: 'implementer', worktree: identity.top, gitDir: identity.gitDir, commonDir: identity.commonDir });
+});
+
+test('parseThreadBinding accepts only the two record formats (P270-04)', t => {
+  const { root } = sandbox(t);
+  const identity = absoluteIdentity(root);
+  const record = JSON.stringify({ role: 'implementer', worktree: identity.top, gitDir: identity.gitDir, commonDir: identity.commonDir });
+  assert.equal(parseThreadBinding('reviewer\n'), 'reviewer');
+  assert.deepEqual(parseThreadBinding(`${record}\n`), JSON.parse(record));
+  const rejected = [
+    '"reviewer"\n', '{"role":"reviewer"}\n', 'lead\n', '', 'Reviewer\n', '{bad',
+    JSON.stringify({ role: 'implementer', worktree: 'relative/worktree', gitDir: identity.gitDir, commonDir: identity.commonDir }),
+    JSON.stringify({ role: 'implementer', worktree: identity.top, gitDir: identity.commonDir, commonDir: identity.commonDir }),
+    JSON.stringify({ role: 'implementer', worktree: identity.top, gitDir: identity.gitDir, commonDir: identity.commonDir, extra: 1 }),
+  ];
+  for (const contents of rejected) assert.equal(parseThreadBinding(contents), undefined, JSON.stringify(contents));
+});
+
+test('the launcher reads only the two record formats: quoted, object-form and lead records stop launches (P270-04)', t => {
+  const { codex } = sandbox(t);
+  const bindings = threadBindingsPath(codex);
+  mkdirSync(bindings, { recursive: true });
+  for (const [name, contents] of [['thread-quoted', '"reviewer"\n'], ['thread-object', '{"role":"reviewer"}\n'], ['thread-lead', 'lead\n']] as const) {
+    writeFileSync(join(bindings, name), contents);
+    assert.throws(() => readThreadBindings(bindings), /does not name a role binding/, name);
+    rmSync(join(bindings, name));
+  }
+});
+
+test('recordThread refuses an Implementer identity with a relative path or a Git directory equal to the common directory (P270-04)', t => {
+  const { root, codex } = sandbox(t);
+  const bindings = threadBindingsPath(codex);
+  const good = absoluteIdentity(root);
+  for (const bad of [{ ...good, top: 'relative/worktree' }, { ...good, gitDir: good.commonDir }, { ...good, commonDir: '' }]) {
+    assert.throws(() => recordThread(bindings, 'thread-bad', 'implementer', bad), /Cannot record Implementer thread/);
+  }
+  assert.equal(existsSync(join(bindings, 'thread-bad')), false);
+});
+
+test('recording a thread ignores unrelated files, accepts the same binding, and refuses another role or worktree (P270-05)', t => {
+  const { root, codex } = sandbox(t);
+  const bindings = threadBindingsPath(codex);
+  recordThread(bindings, 'thread-seed', 'reviewer');
+  writeFileSync(join(bindings, 'notes.txt'), 'not a binding');
+  writeFileSync(join(bindings, 'thread-broken'), '');
+  recordThread(bindings, 'thread-new-ok', 'reviewer');
+  assert.equal(readFileSync(join(bindings, 'thread-new-ok'), 'utf8'), 'reviewer\n');
+  assert.doesNotThrow(() => recordThread(bindings, 'thread-new-ok', 'reviewer'), 'the same role and thread is accepted');
+  assert.throws(() => recordThread(bindings, 'thread-new-ok', 'qa'), /already bound to reviewer/);
+  const identity = absoluteIdentity(root);
+  recordThread(bindings, 'thread-impl', 'implementer', identity);
+  assert.doesNotThrow(() => recordThread(bindings, 'thread-impl', 'implementer', { ...identity }));
+  assert.throws(() => recordThread(bindings, 'thread-impl', 'implementer', { ...identity, top: join(root, 'other-worktree') }), /different Implementer worktree/);
+  assert.deepEqual(readdirSync(bindings).filter(name => name.startsWith('.tmp-')), [], 'no temporary file is left behind');
+});
+
+test('a binding name that exists but cannot be read is reported clearly, not as a TypeError (P270-05)', t => {
+  const { root, codex } = sandbox(t);
+  const bindings = threadBindingsPath(codex);
+  mkdirSync(bindings, { recursive: true });
+  try { symlinkSync(join(root, 'vanished-target'), join(bindings, 'thread-gone')); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') { t.skip('creating a symlink needs extra privileges here'); return; }
+    throw error;
+  }
+  assert.throws(() => recordThread(bindings, 'thread-gone', 'reviewer'), error => error instanceof Error && !(error instanceof TypeError) && /Thread thread-gone already has a binding file that cannot be read/.test(error.message));
+});
+
+test('recordThread temp names match the launcher temp pattern, and the pattern is exact (R-01)', () => {
+  for (let index = 0; index < 20; index++) assert.match(threadTempName(), threadTempPattern);
+  assert.doesNotMatch('.tmp-x', threadTempPattern);
+  assert.doesNotMatch(`.tmp-4242-${'G'.repeat(16)}`, threadTempPattern);
+  assert.doesNotMatch(`.tmp-4242-${'a'.repeat(15)}`, threadTempPattern);
+  assert.doesNotMatch(`x.tmp-4242-${'a'.repeat(16)}`, threadTempPattern);
+});
+
+test('a launcher temp file does not block readThreadBindings or main; any other dot entry still fails closed (R-01)', t => {
+  const { root, codex } = sandbox(t);
+  const bindings = threadBindingsPath(codex);
+  recordThread(bindings, 'thread-seed', 'reviewer');
+  const leftover = `.tmp-4242-${'ab12cd34ef56ab78'}`;
+  writeFileSync(join(bindings, leftover), 'reviewer\n');
+  assert.deepEqual({ ...readThreadBindings(bindings) }, { 'thread-seed': 'reviewer' });
+
+  writeFileSync(join(codex, 'harness-reviewer.config.toml'), compileCodexRoleProfile('reviewer', policies.reviewer, 'm', 'low', 'x'));
+  const refuse = () => { throw new Error('no subprocess may run for this check'); };
+  const listed = (_binary: string, args: string[]) => { if (args.at(-1) === '--json') return '[]'; return refuse(); };
+  const runner = { list: listed, exec: () => ({ status: 0, stdout: '', stderr: '' }), git: refuse };
+  const originalLog = console.log;
+  console.log = () => {};
+  t.after(() => { console.log = originalLog; });
+  assert.equal(launcherMain(['reviewer', '--cd', root, '--task', 'review'], { CODEX_HOME: codex, CODEX_BIN: 'codex-stub' }, runner), 0);
+
+  writeFileSync(join(bindings, '.tmp-x'), 'reviewer\n');
+  assert.throws(() => readThreadBindings(bindings), /unexpected entry \.tmp-x/);
+  assert.throws(() => launcherMain(['reviewer', '--cd', root, '--task', 'review'], { CODEX_HOME: codex, CODEX_BIN: 'codex-stub' }, runner), /unexpected entry \.tmp-x/);
+});
+
+test('a Git path that cannot be resolved fails with a clear Implementer launcher error before any child runs (R-02)', t => {
+  const { root, codex } = sandbox(t);
+  const worktree = join(root, 'linked worktree'); mkdirSync(worktree);
+  mkdirSync(codex);
+  writeFileSync(join(codex, 'harness-implementer.config.toml'), compileCodexRoleProfile('implementer', policies.implementer, 'm', 'low', 'x'));
+  const refuse = () => { throw new Error('no subprocess may run for an unresolvable Git path'); };
+  const missingGitDir = join(root, 'vanished-git-dir');
+  const runner = { list: refuse, exec: refuse, git: () => `${worktree}\n${missingGitDir}\n${join(root, 'vanished-common')}\n` };
+  assert.throws(
+    () => launcherMain(['implementer', '--cd', worktree, '--task', 'x'], { CODEX_HOME: codex, CODEX_BIN: 'codex-should-not-run' }, runner),
+    error => error instanceof Error && !(error instanceof TypeError) && error.message.startsWith('Implementer Git worktree check failed') && error.message.includes(missingGitDir) && /no child was launched/.test(error.message),
+  );
+});
+
+test('a legacy plain implementer record is read by parseThreadBinding and readThreadBindings (R-03)', t => {
+  const { codex } = sandbox(t);
+  const bindings = threadBindingsPath(codex);
+  mkdirSync(bindings, { recursive: true });
+  writeFileSync(join(bindings, 'thread-legacy-impl'), 'implementer\n');
+  assert.equal(parseThreadBinding('implementer\n'), 'implementer');
+  assert.equal(readThreadBindings(bindings)['thread-legacy-impl'], 'implementer');
+});
+
+test('recordThread on an existing legacy plain implementer record rejects with the different-worktree error (R-03)', t => {
+  const { root, codex } = sandbox(t);
+  const bindings = threadBindingsPath(codex);
+  mkdirSync(bindings, { recursive: true });
+  writeFileSync(join(bindings, 'thread-legacy-impl'), 'implementer\n');
+  assert.throws(() => recordThread(bindings, 'thread-legacy-impl', 'implementer', absoluteIdentity(root)), /already bound to a different Implementer worktree/);
+  assert.equal(readFileSync(join(bindings, 'thread-legacy-impl'), 'utf8'), 'implementer\n', 'the legacy record is kept unchanged');
+});
+
+test('assertResumable with a null owner names the unknown thread instead of a TypeError (R-03)', () => {
+  const bindings = { 'thread-null': null } as unknown as Record<string, string>;
+  assert.throws(
+    () => assertResumable(bindings, 'thread-null', 'implementer'),
+    error => error instanceof Error && !(error instanceof TypeError) && /Unknown thread thread-null/.test(error.message),
+  );
+});
+
+test('an Implementer --cd through a path alias is refused before Git or Codex runs (P270-06)', t => {
+  const { root, codex } = sandbox(t);
+  const worktree = join(root, 'linked worktree'); mkdirSync(worktree);
+  const alias = join(root, 'alias worktree');
+  try { symlinkSync(worktree, alias, process.platform === 'win32' ? 'junction' : 'dir'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EPERM') { t.skip('creating a symlink needs extra privileges here'); return; }
+    throw error;
+  }
+  mkdirSync(codex);
+  writeFileSync(join(codex, 'harness-implementer.config.toml'), compileCodexRoleProfile('implementer', policies.implementer, 'm', 'low', 'x'));
+  const refuse = () => { throw new Error('no subprocess may run for an alias'); };
+  const runner = { list: refuse, exec: refuse, git: refuse };
+  assert.throws(() => launcherMain(['implementer', '--cd', alias, '--task', 'x'], { CODEX_HOME: codex, CODEX_BIN: 'codex-should-not-run' }, runner), /not a path alias/);
+});
+
+test('any --cd must name an existing directory; a missing path or a file stops the launch before Codex (P270-03)', t => {
+  const { root, codex } = sandbox(t);
+  mkdirSync(codex);
+  writeFileSync(join(codex, 'harness-reviewer.config.toml'), compileCodexRoleProfile('reviewer', policies.reviewer, 'm', 'low', 'x'));
+  const file = join(root, 'a-file'); writeFileSync(file, 'x');
+  const refuse = () => { throw new Error('no subprocess may run for a bad --cd'); };
+  const runner = { list: refuse, exec: refuse, git: refuse };
+  const env = { CODEX_HOME: codex, CODEX_BIN: 'codex-should-not-run' };
+  assert.throws(() => launcherMain(['reviewer', '--cd', join(root, 'missing'), '--task', 't'], env, runner), /--cd .* does not exist; no child was launched/);
+  assert.throws(() => launcherMain(['reviewer', '--cd', file, '--task', 't'], env, runner), /is not a directory; no child was launched/);
+});
+
+test('a real Git linked worktree: fresh launch records its identity, resume succeeds there, and another linked worktree is refused (P270-06)', t => {
+  const { root, codex } = sandbox(t);
+  const mainRepo = join(root, 'repo'); mkdirSync(mainRepo);
+  const worktree = join(root, 'linked worktree'); mkdirSync(worktree);
+  const other = join(root, 'other worktree'); mkdirSync(other);
+  const git = process.platform === 'win32' ? 'git.exe' : 'git';
+  const runGit = (cwd: string, args: string[]) => spawnSync(git, args, { cwd, env: process.env, encoding: 'utf8' });
+  assert.equal(runGit(mainRepo, ['init']).status, 0);
+  writeFileSync(join(mainRepo, 'tracked.txt'), 'x');
+  assert.equal(runGit(mainRepo, ['add', 'tracked.txt']).status, 0);
+  assert.equal(runGit(mainRepo, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'initial']).status, 0);
+  assert.equal(runGit(mainRepo, ['worktree', 'add', '--detach', worktree]).status, 0);
+  assert.equal(runGit(mainRepo, ['worktree', 'add', '--detach', other]).status, 0);
+  // Expected values come from Git itself, resolved to real paths; the launcher must record the same.
+  const physical = (path: string) => { const real = realpathSync(path); return process.platform === 'win32' ? real.toLowerCase() : real; };
+  const gitPath = (cwd: string, selector: string) => {
+    const result = runGit(cwd, ['rev-parse', selector]);
+    assert.equal(result.status, 0, result.stderr);
+    const value = result.stdout.trim();
+    return physical(value.match(/^(?:[A-Za-z]:[\\/]|\/)/) ? value : join(cwd, value));
+  };
+  const expected = { worktree: physical(worktree), gitDir: gitPath(worktree, '--absolute-git-dir'), commonDir: gitPath(worktree, '--git-common-dir') };
+  mkdirSync(codex);
+  writeFileSync(join(codex, 'harness-implementer.config.toml'), compileCodexRoleProfile('implementer', policies.implementer, 'm', 'low', 'x'));
+  // Only Codex is stubbed; `git` is the real runner.
+  const calls: Array<{ args: string[]; cwd: string }> = [];
+  let execStdout = '{"type":"thread.started","thread_id":"thread-real-1"}\n';
+  const runner = {
+    list: () => '[]',
+    exec: (_binary: string, args: string[], options: { cwd: string }) => { calls.push({ args, cwd: options.cwd }); return { status: 0, stdout: execStdout, stderr: '' }; },
+    git: defaultCodexRunner.git,
+  };
+  const env = { ...process.env, CODEX_HOME: codex, CODEX_BIN: 'codex-stub' };
+  const originalLog = console.log;
+  console.log = () => {};
+  t.after(() => { console.log = originalLog; });
+
+  assert.equal(launcherMain(['implementer', '--cd', worktree, '--task', 'write marker'], env, runner), 0);
+  const fresh = calls.find(call => call.args.includes('exec'));
+  assert.ok(fresh);
+  assert.equal(physical(fresh.cwd), expected.worktree);
+  assert.ok(fresh.args.includes(`sandbox_workspace_write.writable_roots=${JSON.stringify([realpathSync(worktree)])}`));
+  const saved = readThreadBindings(threadBindingsPath(codex))['thread-real-1'];
+  assert.ok(saved && typeof saved === 'object', 'the fresh thread is recorded as an Implementer binding');
+  assert.equal(physical(saved.worktree), expected.worktree);
+  assert.equal(physical(saved.gitDir), expected.gitDir);
+  assert.equal(physical(saved.commonDir), expected.commonDir);
+
+  calls.length = 0;
+  execStdout = '';
+  assert.equal(launcherMain(['implementer', '--cd', worktree, '--resume', 'thread-real-1', '--task', 'change marker'], env, runner), 0);
+  const resumed = calls.find(call => call.args.includes('resume'));
+  assert.ok(resumed, 'the resume reaches Codex');
+  assert.equal(physical(resumed.cwd), expected.worktree);
+
+  calls.length = 0;
+  assert.throws(() => launcherMain(['implementer', '--cd', other, '--resume', 'thread-real-1', '--task', 'wrong'], env, runner), /different worktree/);
+  assert.equal(calls.length, 0, 'no Codex run starts for the other linked worktree');
+});
+
+test('a failed or unexpected Git identity check names Git\'s stderr and launches nothing; GIT_BIN is not an override (P270-07)', t => {
+  const { root, codex } = sandbox(t);
+  mkdirSync(codex);
+  const worktree = join(root, 'wt'); mkdirSync(worktree);
+  writeFileSync(join(codex, 'harness-implementer.config.toml'), compileCodexRoleProfile('implementer', policies.implementer, 'm', 'low', 'x'));
+  const refuse = () => { throw new Error('exec must not run'); };
+  const seen: string[] = [];
+  const failing = { list: () => '[]', exec: refuse, git: (binary: string) => { seen.push(binary); throw Object.assign(new Error('Command failed'), { stderr: 'fatal: not a git repository\n' }); } };
+  const env = { CODEX_HOME: codex, CODEX_BIN: 'codex-should-not-run', GIT_BIN: '/nonexistent/git' };
+  assert.throws(() => launcherMain(['implementer', '--cd', worktree, '--task', 'x'], env, failing), /Implementer Git worktree check failed; no child was launched\. Git said: fatal: not a git repository$/);
+  assert.deepEqual(seen, [process.platform === 'win32' ? 'git.exe' : 'git']);
+  // Real Git: a plain directory is not a repository, so Git's own stderr is captured into the launcher error.
+  const plain = join(root, 'plain dir'); mkdirSync(plain);
+  const realEnv = { ...process.env, CODEX_HOME: codex, CODEX_BIN: 'codex-should-not-run' };
+  assert.throws(() => launcherMain(['implementer', '--cd', plain, '--task', 'x'], realEnv, { list: refuse, exec: refuse, git: defaultCodexRunner.git }), /Implementer Git worktree check failed; no child was launched\. Git said: fatal: /);
+  for (const answer of ['/a\n/b\n', '/a\n/b\n/c\n/d\n', '\n/b\n/c\n']) {
+    assert.throws(() => launcherMain(['implementer', '--cd', worktree, '--task', 'x'], env, { list: () => '[]', exec: refuse, git: () => answer }), /unexpected answer; no child was launched/, JSON.stringify(answer));
+  }
 });
 
 // The first line printed through the captured console.log; throws a clear message if nothing was printed.

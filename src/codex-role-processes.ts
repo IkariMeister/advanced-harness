@@ -76,7 +76,7 @@ export function compileCodexRoleStatusSchema(): string {
 export const codexLeadMarkers = { start: '<!-- BEGIN advanced-harness Codex Lead -->', end: '<!-- END advanced-harness Codex Lead -->' } as const;
 
 export function compileCodexLeadBlock(policies: Record<CodexChildRole, CodexRolePolicy>, launcherPath: string, leadInstructions: string): string {
-  const launch = `node ${quote(launcherPath)} <role> --task "<task>"`;
+  const launch = `node ${quote(launcherPath)} <role> --cd "<worktree or project>" --task "<task>"`;
   const implementerLaunch = `node ${quote(launcherPath)} implementer --cd "<absolute canonical linked worktree root>" --task "<task>"`;
   const lines = [
     '## Advanced Harness Lead (Codex, one process per role)',
@@ -85,8 +85,9 @@ export function compileCodexLeadBlock(policies: Record<CodexChildRole, CodexRole
     'Delegate each role task by running the role launcher, and ask to run it outside the sandbox: the human grants host permission for every launch at the Codex Desktop prompt, and that prompt is the checkpoint for the role\'s work.',
     '',
     `- New task (roles other than Implementer): \`${launch}\``,
+    '- For roles other than Implementer, `--cd` is recommended so the role starts in the task worktree. If it is omitted, the launcher uses the current directory.',
     `- New Implementer task: \`${implementerLaunch}\``,
-    '- Implementer alone requires an absolute `--cd` naming the exact canonical root of a linked Git worktree. The launcher configures the intended writable scope to that worktree; this is not proof that Codex enforces filesystem confinement. Other roles retain their normal launch requirements. Do not launch Implementer from the main checkout or a subdirectory.',
+    '- Implementer alone requires an absolute `--cd` naming the exact canonical root of a linked Git worktree. The launcher configures the intended writable scope to that worktree; this is not proof that Codex enforces filesystem confinement. Other roles retain their normal launch requirements. Do not launch Implementer from the canonical checkout or a subdirectory.',
     `- Follow-up in the same role thread: add \`--resume <threadId>\` from the previous launch's output.`,
     '- Put the whole task in `--task` so the human sees it in the host permission prompt. One role and one task per launch.',
     '- The launcher prints JSON with `status` (Working, Checking, Ready, Needs your decision), `summary`, `details` and `threadId`. Treat anything else as Needs your decision.',
