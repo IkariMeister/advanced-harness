@@ -9,7 +9,7 @@ import { nativeRoles, type NativeRole } from './native-role-types.ts';
 import { loadRoleDefinitions } from './role-definitions.ts';
 import { codexDestructiveGitPrefixes, type CodexPrefixPattern } from './security-guardrails.ts';
 import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts';
-import { threadIdPattern } from './codex-role-launcher.mjs';
+import { parseThreadBinding, threadIdPattern } from './codex-role-launcher.mjs';
 import { codexChildRoles, codexProfileName, codexRolePolicies, codexRoleLauncherSource, compileCodexLeadBlock, compileCodexRoleProfile, compileCodexRoleStatusSchema, codexLeadBlockRecord, extractCodexLeadBlock, mergeCodexLeadBlock, removeCodexLeadBlock, type CodexLeadBlockRecord } from './codex-role-processes.ts';
 import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, type HarnessVersionStamp, type ManagedFileEvidence } from './receipt-lineage.ts';
 
@@ -1125,14 +1125,10 @@ export function planCodexUninstall(statePath: string, backupParent: string, remo
     else for (const name of readdirSync(threadsPath)) {
       const path = join(threadsPath, name);
       const content = lstatSync(path).isFile() ? readFileSync(path, 'utf8') : undefined;
-      let binding: unknown;
-      try { binding = JSON.parse(content ?? ''); } catch { binding = content?.trim(); }
-      const recognized = typeof binding === 'string'
-        ? (codexChildRoles as readonly string[]).includes(binding)
-        : Boolean(binding && typeof binding === 'object' && !Array.isArray(binding)
-          && (binding as { role?: string }).role === 'implementer'
-          && Object.keys(binding).sort().join(',') === 'commonDir,gitDir,role,worktree'
-          && ['worktree', 'gitDir', 'commonDir'].every(key => typeof (binding as Record<string, unknown>)[key] === 'string' && Boolean((binding as Record<string, string>)[key])));
+      // The launcher's own reader, so uninstall recognizes exactly the records the launcher accepts. A plain role name
+      // is removed only when it is a Codex child role, so a stray name such as `lead` is never treated as ours.
+      const binding = content === undefined ? undefined : parseThreadBinding(content);
+      const recognized = typeof binding === 'string' ? (codexChildRoles as readonly string[]).includes(binding) : binding !== undefined;
       if (content !== undefined && threadIdPattern.test(name) && recognized) bindings.push({ path, content });
       else unexpected.push(path);
     }

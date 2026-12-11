@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { installCodex, planCodexUninstall } from '../src/codex-adapter.ts';
-import { recordThread } from '../src/codex-role-launcher.mjs';
+import { recordThread, threadTempName } from '../src/codex-role-launcher.mjs';
 import { effectiveReceiptHost } from '../src/installation-receipt.ts';
 import { saveInstallation } from '../src/native-installer.ts';
 import { discoverReceiptChain, readReceiptForRestore } from '../src/receipt-lineage.ts';
@@ -18,7 +18,8 @@ function sandbox(t: { after(fn: () => void): void }) {
   return { root, home, codex: join(home, '.codex'), recovery: join(root, 'recovery'), output: [] as string[], errors: [] as string[] };
 }
 type Box = ReturnType<typeof sandbox>;
-const fixtureIdentity = { top: 'C:/fixture/worktree', gitDir: 'C:/fixture/repo/.git/worktrees/wt', commonDir: 'C:/fixture/repo/.git' };
+// Absolute on this platform: the launcher accepts only absolute Implementer paths.
+const fixtureIdentity = { top: join(tmpdir(), 'fixture', 'worktree'), gitDir: join(tmpdir(), 'fixture', 'repo', '.git', 'worktrees', 'wt'), commonDir: join(tmpdir(), 'fixture', 'repo', '.git') };
 
 const install = async (box: Box, mcp = '', tools = '') => {
   const ask = async (question: string) => question.startsWith('Existing Codex MCP server') ? mcp
@@ -80,22 +81,44 @@ test('Codex uninstall backs up recognized legacy/new thread records and preserve
   const threads = join(box.codex, 'advanced-harness', 'role-threads');
   mkdirSync(threads, { recursive: true });
   writeFileSync(join(threads, 'thread-old'), 'reviewer\n');
-  writeFileSync(join(threads, 'thread-new'), JSON.stringify({ role: 'implementer', worktree: 'C:/w', gitDir: 'C:/g/wt', commonDir: 'C:/g' }) + '\n');
+  const implementerRecord = JSON.stringify({ role: 'implementer', worktree: fixtureIdentity.top, gitDir: fixtureIdentity.gitDir, commonDir: fixtureIdentity.commonDir }) + '\n';
+  writeFileSync(join(threads, 'thread-new'), implementerRecord);
   writeFileSync(join(threads, 'thread-ambiguous'), JSON.stringify({ role: 'reviewer', note: 'user data' }) + '\n');
   writeFileSync(join(threads, 'notes.txt'), 'preserve me');
   assert.equal(await uninstall(box), 0, box.errors.join('\n'));
   assert.equal(existsSync(join(threads, 'notes.txt')), true);
   assert.equal(readFileSync(join(threads, 'notes.txt'), 'utf8'), 'preserve me');
   assert.equal(readFileSync(join(threads, 'thread-ambiguous'), 'utf8'), JSON.stringify({ role: 'reviewer', note: 'user data' }) + '\n');
-  const backupRoot = readdirSync(box.recovery).map(name => join(box.recovery, name));
-  const backed = backupRoot.flatMap(path => {
-    try { return readdirSync(path).map(file => join(path, file)); } catch { return []; }
-  });
-  const recordBackups = backed.flatMap(path => {
-    try { return readdirSync(path).map(file => join(path, file)); } catch { return []; }
-  });
-  assert.ok(recordBackups.some(path => readFileSync(path, 'utf8') === 'reviewer\n'));
-  assert.ok(recordBackups.some(path => readFileSync(path, 'utf8').includes('"worktree":"C:/w"')));
+  assert.equal(existsSync(join(threads, 'thread-old')), false, 'thread-old was removed from role-threads');
+  assert.equal(existsSync(join(threads, 'thread-new')), false, 'thread-new was removed from role-threads');
+  const backupLine = box.output.find(line => line.startsWith('Private backup of role thread bindings: '));
+  assert.ok(backupLine, box.output.join('\n'));
+  const backup = backupLine.slice('Private backup of role thread bindings: '.length);
+  assert.equal(readFileSync(join(backup, 'thread-old'), 'utf8'), 'reviewer\n');
+  assert.equal(readFileSync(join(backup, 'thread-new'), 'utf8'), implementerRecord);
+  assert.equal(existsSync(join(backup, 'thread-ambiguous')), false, 'entries that are kept are not backed up as bindings');
+});
+
+test('Codex uninstall keeps thread files the launcher would not accept, and reports each one (P270-04, P270-05)', async t => {
+  const box = sandbox(t);
+  await install(box);
+  const threads = join(box.codex, 'advanced-harness', 'role-threads');
+  recordThread(threads, 'thread-1', 'reviewer');
+  const kept: Record<string, string> = {
+    'thread-quoted': '"reviewer"\n',
+    'thread-object': '{"role":"reviewer"}\n',
+    'thread-lead': 'lead\n',
+    'thread-relative': JSON.stringify({ role: 'implementer', worktree: 'relative', gitDir: 'relative/wt', commonDir: 'relative' }) + '\n',
+    '.tmp-123-abc': 'reviewer\n',
+    [threadTempName()]: 'reviewer\n',
+  };
+  for (const [name, contents] of Object.entries(kept)) writeFileSync(join(threads, name), contents);
+  assert.equal(await uninstall(box), 0, box.errors.join('\n'));
+  assert.equal(existsSync(join(threads, 'thread-1')), false, 'the recognized binding is removed');
+  for (const [name, contents] of Object.entries(kept)) {
+    assert.equal(readFileSync(join(threads, name), 'utf8'), contents, `${name} is left as found`);
+    assert.ok(box.output.some(line => line.startsWith(`Kept ${join(threads, name)}`)), `${name} is reported as kept`);
+  }
 });
 
 test('MCP servers named like Object.prototype members keep their own records through update and uninstall', async t => {
