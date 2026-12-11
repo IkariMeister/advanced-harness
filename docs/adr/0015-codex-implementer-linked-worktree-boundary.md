@@ -1,4 +1,4 @@
-# ADR-013: Bind Codex Implementer to a Linked Worktree
+# ADR-015: Bind Codex Implementer to a Linked Worktree
 
 **Status:** Proposed\
 **Date:** 2026-11-20\
