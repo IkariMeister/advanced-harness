@@ -86,8 +86,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
       },
       roleExposure: {
         status: 'advisory',
-        scope: 'Tools use allowlists. MCP tools are supported for External only through MCP server prefixes the human selects at install (`mcp__<server>__*` in External tools; `mcp__*` denied for every other role, Lead included), with typed read-only allow rules. Wildcard matching and the `mcp__*` deny are unverified at runtime, and MCP service aliases (jira, github, figma, stitch) have no verified Claude identity (#279, [ADR-013](adr/0013-claude-code-external-mcp-exposure.md)). OpenCode skill.load per-role scoping has no verified Claude per-skill binding (unmapped; procedure skills follow Claude Code defaults, unverified), and procedure-skill intended-role guidance does not enforce discovery.',
-        evidence: [regression('test/claude-permission-preflight.test.ts'), regression('test/claude-code-compiler.test.ts'), doc('skills/README.md')],
+        scope: 'Tools use allowlists. MCP tools are supported for External only through MCP server prefixes the human selects at install (`mcp__<server>__*` in External tools; `mcp__*` denied for every other role, Lead included), with typed read-only allow rules. Wildcard matching and the `mcp__*` deny are unverified at runtime, and MCP service aliases (jira, github, figma, stitch) have no verified Claude identity (#279). OpenCode skill.load per-role scoping has no verified Claude per-skill binding (unmapped; procedure skills follow Claude Code defaults, unverified), and procedure-skill intended-role guidance does not enforce discovery.',
+        evidence: [doc('docs/adr/0013-claude-code-external-mcp-exposure.md'), regression('test/claude-permission-preflight.test.ts'), regression('test/claude-code-compiler.test.ts'), doc('skills/README.md')],
       },
       modelRouting: {
         status: 'unverified',

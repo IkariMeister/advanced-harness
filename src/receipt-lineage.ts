@@ -11,7 +11,7 @@ import { validateClaudeMcpSelection, type ClaudeMcpSelection } from './claude-mc
 
 /**
  * Lineage receipt versions. Version 3 is version 2 plus the optional `claudeMcp` selection, written only for
- * Claude Code (#279, ADR-0013). Every reader that accepts version 2 accepts version 3 through these helpers.
+ * Claude Code (#279, ADR-013). Every reader that accepts version 2 accepts version 3 through these helpers.
  * Decision (#279 F2): a version 3 receipt whose host is not `claude-code` is rejected, and `claudeMcp` is rejected
  * for any host other than `claude-code`, because createSuccessorReceipt writes version 3 only for Claude Code.
  */

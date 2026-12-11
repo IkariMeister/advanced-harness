@@ -1,5 +1,5 @@
 /**
- * Claude Code MCP selection (#279, ADR-0013). The installer records the MCP server prefixes a human
+ * Claude Code MCP selection (#279, ADR-013). The installer records the MCP server prefixes a human
  * selected; only External receives `mcp__<server>__*` tools, and only read-only `allow` rules
  * written by the human are added to settings. Nothing here discovers or guesses servers or tools.
  */
@@ -70,10 +70,22 @@ export function validateClaudeMcpAllowRule(rule: string, servers: readonly strin
   const split = rest.indexOf('__');
   if (split < 0) throw new Error(`MCP allow rule "${value}" is server-wide; name an exact tool or prefix glob after mcp__<server>__.`);
   const server = rest.slice(0, split), tool = rest.slice(split + 2);
-  if (!servers.includes(server)) throw new Error(`MCP allow rule "${value}" names a server that is not selected for External.`);
+  if (!servers.includes(server)) throw new Error(`MCP allow rule "${value}" names a server that is not selected for External; selected servers: ${servers.length ? servers.join(', ') : 'none'}.`);
   if (!tool || tool === '*') throw new Error(`MCP allow rule "${value}" is server-wide; name an exact tool or prefix glob.`);
   if (!toolSegment.test(tool) || tool.includes('__')) throw new Error(`MCP allow rule "${value}" has an invalid tool segment; use an exact name or a trailing-"*" prefix glob.`);
   return `mcp__${server}__${tool}`;
+}
+
+/** The reason a stored server name is not acceptable, or undefined when it is. The one server-name check used everywhere. */
+function serverNameProblem(name: string): string | undefined {
+  if (!normalizedServer.test(name) || name.includes('__') || name === 'mcp') return 'Invalid claudeMcp server name.';
+  if (name.startsWith('_') || name.endsWith('_')) return `Invalid claudeMcp server name "${name}": must not start or end with "_".`;
+  return undefined;
+}
+
+/** True when a server name is one the installer accepts: normalized characters, no "__", not a bare "mcp", no leading or trailing "_". */
+export function isValidClaudeMcpServer(name: string): boolean {
+  return serverNameProblem(name) === undefined;
 }
 
 /** Validates a complete selection (for example one read from a receipt). Strict keys and shapes only. */
@@ -83,8 +95,9 @@ export function validateClaudeMcpSelection(value: unknown): ClaudeMcpSelection {
   if (Object.keys(record).sort().join() !== 'allow,servers') throw new Error('Invalid claudeMcp selection: unsupported keys.');
   if (!Array.isArray(record.servers) || !Array.isArray(record.allow)) throw new Error('Invalid claudeMcp selection: servers and allow must be arrays.');
   const servers = record.servers.map(item => {
-    if (typeof item !== 'string' || !normalizedServer.test(item) || item.includes('__') || item === 'mcp') throw new Error('Invalid claudeMcp server name.');
-    if (item.startsWith('_') || item.endsWith('_')) throw new Error(`Invalid claudeMcp server name "${item}": must not start or end with "_".`);
+    if (typeof item !== 'string') throw new Error('Invalid claudeMcp server name.');
+    const problem = serverNameProblem(item);
+    if (problem) throw new Error(problem);
     return item;
   });
   if (new Set(servers).size !== servers.length) throw new Error('Invalid claudeMcp selection: duplicate server.');
@@ -98,12 +111,18 @@ export function validateClaudeMcpSelection(value: unknown): ClaudeMcpSelection {
   return { servers, allow };
 }
 
-/** Server prefixes implied by External's tools list (mcp__<server>__*); malformed entries are ignored here and reported by doctor. */
+/** The server named by an External tool entry written as mcp__<server>__* with a valid server name, or undefined for any other entry. */
+export function claudeMcpServerOfToolEntry(tool: string): string | undefined {
+  const match = /^mcp__(.+)__\*$/.exec(tool);
+  return match && isValidClaudeMcpServer(match[1]!) ? match[1]! : undefined;
+}
+
+/** Server prefixes implied by External's tools list (mcp__<server>__*); entries the validator would reject are ignored here and reported by doctor. */
 export function claudeMcpServersFromTools(tools: readonly string[]): string[] {
   const servers: string[] = [];
   for (const tool of tools) {
-    const match = /^mcp__([a-zA-Z0-9_-]+)__\*$/.exec(tool);
-    if (match && !servers.includes(match[1]!)) servers.push(match[1]!);
+    const server = claudeMcpServerOfToolEntry(tool);
+    if (server !== undefined && !servers.includes(server)) servers.push(server);
   }
   return servers;
 }

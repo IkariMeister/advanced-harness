@@ -4,7 +4,9 @@ import test from 'node:test';
 import { loadRoleDefinitions } from '../src/role-definitions.ts';
 import { nativeRoles } from '../src/native-role-types.ts';
 import {
+  claudeMcpServerOfToolEntry,
   claudeMcpServersFromTools,
+  isValidClaudeMcpServer,
   normalizeClaudeMcpName,
   normalizeClaudeMcpServer,
   normalizeClaudeMcpServers,
@@ -57,7 +59,8 @@ test('allow rules must name a selected server and an exact tool or a trailing-* 
   for (const rule of ['mcp__github', 'mcp__github__', 'mcp__github__*', 'mcp__github__get*x', 'mcp__github__a b', 'mcp__github__a__b']) {
     assert.throws(() => validateClaudeMcpAllowRule(rule, ['github']), Error, rule);
   }
-  assert.throws(() => validateClaudeMcpAllowRule('mcp__jira__search', ['github']), /not selected/);
+  assert.throws(() => validateClaudeMcpAllowRule('mcp__jira__search', ['github']), /not selected for External; selected servers: github\./);
+  assert.throws(() => validateClaudeMcpAllowRule('mcp__jira__search', []), /selected servers: none\./);
   assert.throws(() => validateClaudeMcpAllowRule('Read(./docs/**)', ['github']), /must start with mcp__/);
 });
 
@@ -128,4 +131,26 @@ test('settings merge refuses an allow rule for an unselected server or a server-
 
 test('recorded tool entries imply their server prefixes, and malformed entries are ignored', () => {
   assert.deepEqual(claudeMcpServersFromTools(['Read', 'mcp__github__*', 'mcp__jira__*', 'mcp__github__*', 'mcp__bad', 'mcp__x__y']), ['github', 'jira']);
+});
+
+test('the installed-tools fallback ignores servers the validator rejects: leading or trailing "_", "__" inside, and a bare mcp (#279)', () => {
+  const tools = ['mcp___x__*', 'mcp__x___*', 'mcp__a__b__*', 'mcp__mcp__*', 'mcp__github__*', 'mcp__github__*'];
+  assert.deepEqual(claudeMcpServersFromTools(tools), ['github']);
+  for (const tool of ['mcp___x__*', 'mcp__x___*', 'mcp__a__b__*', 'mcp__mcp__*']) {
+    assert.equal(claudeMcpServerOfToolEntry(tool), undefined, tool);
+    assert.equal(isValidClaudeMcpServer(claudeMcpServerOfToolEntry(tool) ?? tool.slice(5, -3)), false, tool);
+  }
+  assert.equal(claudeMcpServerOfToolEntry('mcp__github__*'), 'github');
+  assert.equal(claudeMcpServerOfToolEntry('mcp__github__get_*'), undefined, 'only the installer-written server entry counts');
+  assert.equal(claudeMcpServerOfToolEntry('mcp__github'), undefined);
+});
+
+test('the shared server check accepts what the selection validator accepts and nothing else', () => {
+  assert.equal(isValidClaudeMcpServer('github'), true);
+  assert.equal(isValidClaudeMcpServer('my_server'), true);
+  assert.equal(isValidClaudeMcpServer('_x'), false);
+  assert.equal(isValidClaudeMcpServer('x_'), false);
+  assert.equal(isValidClaudeMcpServer('a__b'), false);
+  assert.equal(isValidClaudeMcpServer('mcp'), false);
+  assert.equal(isValidClaudeMcpServer('my.server'), false, 'normalization happens before storage, not in the check');
 });
