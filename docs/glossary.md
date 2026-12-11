@@ -24,6 +24,7 @@ To add or change a term, edit this file in the same change that first uses the n
 | --- | --- | --- |
 | **role** | A logical responsibility with a contract in [`agents/`](../agents/README.md): Lead, Operator, External, Researcher, Planner, Implementer, Reviewer, QA. | An installed agent file on a given host. |
 | **agent** | A role compiled and installed for a specific host (for example `.claude/agents/reviewer.md`). | Role. |
+| **declarative subagent** | A compiled host subagent Markdown file with YAML frontmatter (such as Antigravity's `.agents/agents/<role>.md` or `~/.gemini/config/agents/<role>.md`), discovered from disk rather than registered dynamically at runtime via `define_subagent`. | Role (or child role); runtime `define_subagent` registration. |
 | **eight-role setup** | The current default set of the eight roles above. It stays the baseline during the ADR-002 evaluation. | — |
 | **Engineer** | ADR-002's consolidated role combining Researcher and Implementer. During the pilot it is installed alongside them, never instead of them. | Implementer. |
 | **Operations** | ADR-002's consolidated role combining Operator and External. Installed alongside them only where local/external isolation is enforced. | Operator. |

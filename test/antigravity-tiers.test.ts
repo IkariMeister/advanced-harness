@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { makeTempRoot } from './temp-directory.ts';
 import { diagnoseAntigravity, installAntigravity, installedAntigravityTiers } from '../src/antigravity-adapter.ts';
 import { antigravityChildRoles, parseAntigravitySubagentFrontmatter } from '../src/antigravity-compiler.ts';
+import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, writePendingSuccessor } from '../src/receipt-lineage.ts';
 import { runUpdateFlow } from '../src/update-cli-flow.ts';
 import type { Ask } from '../src/native-installer.ts';
 
@@ -185,4 +186,93 @@ test('Antigravity update uses the same per-role tier prompts', async t => {
   assert.equal(status, 0);
   assert.equal(prompts.filter(question => tierPrompt(question)).length, 7);
   assert.equal(installedTiersFromAgents(box).researcher, 'pro');
+});
+
+test('upgrading from a receipt-owned legacy Lead rule creates all 7 agent files and carries over legacy tiers (F7)', async t => {
+  const box = sandbox(t);
+  const legacyRule = [
+    '# Advanced Harness Lead Orchestrator Rule',
+    '',
+    '## Subagent Role Registration Table',
+    '| Role | Model Tier | Write Tools (edits + `run_command`) | MCP Tools | Workspace | Role Description |',
+    '| :--- | :--- | :--- | :--- | :--- | :--- |',
+    '| **operator** | `inherit` | true | false | `inherit` | op |',
+    '| **external** | `pro` | true | true | `inherit` | ext |',
+    '| **researcher** | `flash_lite` | false | false | `inherit` | res |',
+    '| **planner** | `flash` | false | false | `inherit` | pln |',
+    '| **implementer** | `pro` | true | false | `inherit` | imp |',
+    '| **reviewer** | `inherit` | true | false | `inherit` | rev |',
+    '| **qa** | `pro` | true | false | `inherit` | qa |',
+  ].join('\n');
+
+  mkdirSync(join(box.project, '.agents', 'rules'), { recursive: true });
+  writeFileSync(box.rule, legacyRule);
+  const hooksPath = join(box.project, '.agents', 'hooks.json');
+  writeFileSync(hooksPath, '{}\n');
+  const snapshot = discoverReceiptChain(box.recovery, hooksPath, 'antigravity');
+  const pending = writePendingSuccessor(snapshot, createSuccessorReceipt(
+    snapshot,
+    undefined,
+    '{}\n',
+    {},
+    undefined,
+    { host: 'antigravity', managedFiles: [{ path: box.rule, kind: 'rules', before: { absent: true }, after: { content: legacyRule } }] }
+  ));
+  finalizeSuccessor(pending, '{}\n');
+
+  const { ask, suggestions } = answers();
+  const status = await runUpdateFlow({ scope: 'project', project: box.project, host: 'antigravity' }, {
+    ask, output: () => {}, error: () => {}, home: box.home, recoveryDirectory: box.recovery,
+    agentsDirectory: rolesDir, workflowCommandsDirectory: commandsDir,
+    sharedLocations: async () => 'skipped' as const,
+  });
+  assert.equal(status, 0);
+  assert.equal(suggestions.operator, 'inherit');
+  assert.equal(suggestions.external, 'pro');
+  assert.equal(suggestions.researcher, 'flash_lite');
+  assert.deepEqual(installedTiersFromAgents(box), {
+    operator: 'inherit', external: 'pro', researcher: 'flash_lite', planner: 'flash', implementer: 'pro', reviewer: 'inherit', qa: 'pro',
+  });
+  assert.equal(readFileSync(box.rule, 'utf8').includes('## Subagent Role Registration Table'), false);
+  assert.equal((await diagnoseAntigravity({ project: box.project, home: box.home })).ok, true);
+});
+
+test('declining overwrite of a customized legacy Lead rule emits a warning and preserves it (F8)', async t => {
+  const box = sandbox(t);
+  const customLegacyRule = [
+    '# Custom Legacy Lead Rule',
+    '## Subagent Role Registration Table',
+    '| **qa** | `pro` | true | false | `inherit` | qa |',
+  ].join('\n');
+  mkdirSync(join(box.project, '.agents', 'rules'), { recursive: true });
+  writeFileSync(box.rule, customLegacyRule);
+
+  const output: string[] = [];
+  const { ask } = answers({}, 'yes', q => q.startsWith('Overwrite customized/unowned file .agents/rules/advanced-harness-lead.md') ? 'no' : undefined);
+  assert.equal(await install(box, ask, output), 0);
+  assert.ok(
+    output.includes('  Preserving customized file: .agents/rules/advanced-harness-lead.md; warning: legacy define_subagent registration table remains alongside declarative subagents'),
+    output.join('\n')
+  );
+  assert.equal(readFileSync(box.rule, 'utf8'), customLegacyRule);
+  const doctor = await diagnoseAntigravity({ project: box.project, home: box.home });
+  assert.equal(doctor.ok, false);
+  assert.ok(doctor.issues.some(i => i.includes('legacy define_subagent registration table')));
+});
+
+test('agent frontmatter overrides legacy table, and an invalid agent file falls back to preset rather than stale legacy tier (F7, F8)', t => {
+  const box = sandbox(t);
+  mkdirSync(join(box.project, '.agents', 'rules'), { recursive: true });
+  mkdirSync(join(box.project, '.agents', 'agents'), { recursive: true });
+  writeFileSync(box.rule, '# Legacy\n| **planner** | `inherit` | false | false | `inherit` | p |\n| **qa** | `pro` | true | false | `inherit` | q |\n| **operator** | `pro` | true | false | `inherit` | o |\n');
+  // Valid agent file overrides legacy Lead rule tier
+  writeFileSync(box.agent('planner'), '---\nname: planner\ndescription: p\nsubagent: true\nmodel: flash\ntools:\n  - read_file\n---\n');
+  // Invalid agent file on disk must NOT fall back to stale legacy tier (pro); falls back to preset (flash)
+  writeFileSync(box.agent('qa'), '---\nname: qa\ndescription: q\nsubagent: true\nmodel: invalid-tier\ntools:\n  - read_file\n---\n');
+  // Missing operator.md still falls back to legacy table (pro)
+
+  const tiers = installedAntigravityTiers('project', box.project, box.home);
+  assert.equal(tiers.planner, 'flash');
+  assert.equal(tiers.qa, 'flash');
+  assert.equal(tiers.operator, 'pro');
 });

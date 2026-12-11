@@ -29,6 +29,7 @@ import {
   antigravityChildRoles,
   antigravityPresetsWithTiers,
   antigravityTiers,
+  antigravityToolsForRole,
   isAntigravityTier,
   parseAntigravityLeadRuleTiers,
   parseAntigravitySubagentFrontmatter,
@@ -69,6 +70,7 @@ export interface AntigravityDeploymentItem {
   currentContent: string | undefined;
   status: 'new' | 'current' | 'outdated' | 'customized';
   kind: 'rules' | 'commands' | 'config' | 'instructions';
+  agentRole?: NativeRole | undefined;
 }
 
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -86,20 +88,31 @@ function agentFilePathFor(scope: 'project' | 'global', projectRoot: string | und
   return projectRoot ? join(projectRoot, '.agents', 'agents', `${role}.md`) : undefined;
 }
 
-/** Valid child tiers in installed declarative subagent frontmatter (falling back to legacy Lead rule table, then preset). */
+function hasLegacyLeadRuleTable(text: string): boolean {
+  return text.includes('## Subagent Role Registration Table')
+    || text.includes('## Subagent Definition Lifecycle')
+    || text.includes('## Complete Child Role Instructions')
+    || Object.keys(parseAntigravityLeadRuleTiers(text)).length > 0;
+}
+
+/**
+ * Valid child tiers in installed declarative subagent frontmatter; when an agent file is absent,
+ * falls back to a legacy Lead rule table (for upgrades), otherwise the preset.
+ * An existing agent file with invalid/missing frontmatter falls back to the preset, not a stale legacy table.
+ */
 export function installedAntigravityTiers(scope: 'project' | 'global', projectRoot: string | undefined, home: string): Record<NativeRole, AntigravityTier> {
   const tiers = presetTiers();
   const leadPath = leadRulePathFor(scope, projectRoot, home);
-  if (leadPath && existsSync(leadPath)) {
-    for (const [role, tier] of Object.entries(parseAntigravityLeadRuleTiers(readFileSync(leadPath, 'utf8')))) {
-      if (isAntigravityTier(tier)) tiers[role as NativeRole] = tier;
-    }
-  }
+  const legacyLeadTiers = leadPath && existsSync(leadPath)
+    ? parseAntigravityLeadRuleTiers(readFileSync(leadPath, 'utf8'))
+    : {};
   for (const role of antigravityChildRoles) {
     const agentPath = agentFilePathFor(scope, projectRoot, home, role);
     if (agentPath && existsSync(agentPath)) {
       const fm = parseAntigravitySubagentFrontmatter(readFileSync(agentPath, 'utf8'));
       if (isAntigravityTier(fm?.model)) tiers[role] = fm.model;
+    } else if (isAntigravityTier(legacyLeadTiers[role])) {
+      tiers[role] = legacyLeadTiers[role];
     }
   }
   return tiers;
@@ -151,6 +164,7 @@ export function planAntigravityDeployment(
     absolutePath: string;
     content: string;
     kind: 'rules' | 'commands' | 'config' | 'instructions';
+    agentRole?: NativeRole | undefined;
     isMergedConfig?: boolean;
   }> = [];
 
@@ -204,6 +218,7 @@ export function planAntigravityDeployment(
         absolutePath: join(projectRoot, agent.relativePath),
         content: agent.content,
         kind: 'rules',
+        agentRole: agent.role,
       });
     }
 
@@ -270,6 +285,7 @@ export function planAntigravityDeployment(
         absolutePath: join(baseDir, agent.relativePath),
         content: agent.content,
         kind: 'rules',
+        agentRole: agent.role,
       });
     }
 
@@ -352,6 +368,7 @@ export function planAntigravityDeployment(
       currentContent,
       status,
       kind: f.kind,
+      ...(f.agentRole !== undefined ? { agentRole: f.agentRole } : {}),
     };
   });
 
@@ -486,9 +503,12 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
       const answer = (await ask(`Overwrite customized/unowned file ${f.relativePath}? (yes/no)`, 'no')).trim().toLowerCase();
       if (answer === 'yes' || answer === 'y') {
         selectedFilesToWrite.push(f);
+      } else if (f.agentRole !== undefined) {
+        output(`  Preserving customized file: ${f.relativePath}; the tier entered above was not applied`);
+      } else if (f.kind === 'rules' && f.currentContent && hasLegacyLeadRuleTable(f.currentContent)) {
+        output(`  Preserving customized file: ${f.relativePath}; warning: legacy define_subagent registration table remains alongside declarative subagents`);
       } else {
-        const isAgentFile = f.relativePath.startsWith('.agents/agents/') || f.relativePath.startsWith('agents/');
-        output(`  Preserving customized file: ${f.relativePath}${isAgentFile ? '; the tier entered above was not applied' : ''}`);
+        output(`  Preserving customized file: ${f.relativePath}`);
       }
     }
   }
@@ -679,7 +699,11 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
       } else if (size > 24000) {
         issues.push(`${label} Lead rule exceeds 24KB limit (${size} bytes).`);
       } else {
+        const leadContent = readFileSync(leadRulePath, 'utf8');
         notes.push(`${label} Lead orchestration rule is present (${size} bytes).`);
+        if (hasLegacyLeadRuleTable(leadContent)) {
+          issues.push(`${label} Lead orchestration rule still contains a legacy define_subagent registration table; run harness:update to migrate to declarative subagents.`);
+        }
       }
     }
 
@@ -711,6 +735,14 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
           }
           if (!fm.tools || fm.tools.length === 0) {
             issues.push(`${label} child subagent "${role}" frontmatter missing tools allowlist.`);
+          } else {
+            const expectedTools = antigravityToolsForRole(role);
+            const toolsMatch = fm.tools.length === expectedTools.length
+              && expectedTools.every(tool => fm.tools!.includes(tool))
+              && new Set(fm.tools).size === expectedTools.length;
+            if (!toolsMatch) {
+              issues.push(`${label} child subagent "${role}" frontmatter tools allowlist (${fm.tools.join(', ')}) does not match expected tools (${expectedTools.join(', ')}).`);
+            }
           }
         }
       }
@@ -832,7 +864,7 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
     existsSync(join(globalDir, 'hooks.json')) ||
     existsSync(join(globalDir, 'mcp_config.json')) ||
     existsSync(join(globalDir, 'rules', 'advanced-harness-lead.md')) ||
-    existsSync(join(globalDir, 'agents'))
+    antigravityChildRoles.some(role => existsSync(join(globalDir, 'agents', `${role}.md`)))
   )) {
     globalInstalled = true;
   }

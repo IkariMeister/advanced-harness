@@ -209,8 +209,8 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
     isolationModel: 'lead-driven-subagents',
     permissionModel: 'hooks-and-subagent-tool-groups',
     configLocations: {
-      project: ['.agents/rules', '.agents/skills', '.agents/scripts/antigravity-merge-guard.mjs', '.agents/hooks.json', '.agents/mcp_config.json'],
-      global: ['~/.gemini/config/rules', '~/.gemini/config/skills', '~/.gemini/config/scripts/antigravity-merge-guard.mjs', '~/.gemini/config/hooks.json', '~/.gemini/config/mcp_config.json'],
+      project: ['.agents/rules', '.agents/agents', '.agents/skills', '.agents/scripts/antigravity-merge-guard.mjs', '.agents/hooks.json', '.agents/mcp_config.json'],
+      global: ['~/.gemini/config/rules', '~/.gemini/config/agents', '~/.gemini/config/skills', '~/.gemini/config/scripts/antigravity-merge-guard.mjs', '~/.gemini/config/hooks.json', '~/.gemini/config/mcp_config.json'],
     },
     ghPrMergeGuard: 'PreToolUse lifecycle hook (scripts/antigravity-merge-guard.mjs) inspects run_command calls and blocks gh pr merge / gh.exe pr merge with deny',
     modelSupport: {
@@ -219,8 +219,8 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
       limitation: 'Each child role takes an explicit runtime tier (inherit/flash_lite/flash/pro); Lead uses the session model. Exact per-role model binding and model discovery are unsupported. Desired-model preferences are non-enforcing labels.',
     },
     disclosures: [
-      'Lead orchestrates 7 child roles dynamically via define_subagent/invoke_subagent rules.',
-      'Role/tool-group ownership (External MCP, Implementer writes) is instruction-level enforced via Lead rules.',
+      'Lead orchestrates 7 declarative child subagents (.agents/agents/<role>.md or ~/.gemini/config/agents/<role>.md) via invoke_subagent; runtime discovery and tools allowlist enforcement are unverified.',
+      'Declarative frontmatter has no MCP allowlist, and run_command is not a write boundary; External MCP exclusivity and source-edit restrictions remain instruction-only.',
       'PreToolUse hook guards direct run_command calls; command patterns are workflow conventions, not a sandbox against indirect scripts, aliases, or separate processes.',
       'The same hook denies destructive Git (reset --hard, clean, force pushes). Sensitive-path read/edit denial is instruction-level only: Antigravity file-tool hook payloads are unverified.',
     ],

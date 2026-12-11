@@ -233,7 +233,8 @@ managed-file before-state in the existing receipt lifecycle; malformed preferenc
 data, concurrent changes, or uninstall conflicts stop rather than overwrite.
 
 These preferences do not automate switching the Lead or child model. Child runtime
-tiers are selected explicitly at install/update and written into each declarative
-child subagent file (`.agents/agents/<role>.md` in project scope or
-`~/.gemini/config/agents/<role>.md` in global scope); exact per-role model binding and
-catalog discovery are unsupported on Antigravity, and entitlement remains unverified.
+tiers are selected explicitly at install/update and written into each [declarative
+subagent](glossary.md#roles-and-agents) file (`.agents/agents/<role>.md` in project
+scope or `~/.gemini/config/agents/<role>.md` in global scope); exact per-role model
+binding and catalog discovery are unsupported on Antigravity, and runtime discovery,
+`tools` allowlist enforcement, and account entitlement remain unverified.
