@@ -24,6 +24,7 @@ import {
   createSuccessorReceipt,
   discoverReceiptChain,
   finalizeSuccessor,
+  isLineageReceipt,
   receiptReconciliationOptions,
   recoverFailedSuccessor,
   revalidatePendingSuccessor,
@@ -274,7 +275,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   }
 
   const sourceVersion = readSourceVersion(harnessRoot, deps.runCommand);
-  const installedStamp = history.head?.receipt.version === 2 ? history.head.receipt.harnessVersion : undefined;
+  const installedStamp = history.head && isLineageReceipt(history.head.receipt) ? history.head.receipt.harnessVersion : undefined;
   const versionComparison = compareInstalledAndSource(installedStamp, sourceVersion);
 
   output('Harness Version Discovery:');
@@ -483,7 +484,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     reconciliation
   );
 
-  const existingManagedFiles = history.head?.receipt.version === 2 && history.head.receipt.managedFiles
+  const existingManagedFiles = history.head && isLineageReceipt(history.head.receipt) && history.head.receipt.managedFiles
     ? history.head.receipt.managedFiles
     : [];
 

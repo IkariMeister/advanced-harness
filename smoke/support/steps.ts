@@ -19,12 +19,20 @@ export const openCodeInstall = (confirmation: string, project?: string, canonica
   ask('Type install to apply', confirmation),
 ];
 
-/** Claude Code install/update: Enter keeps each role model, then confirm or cancel. */
-export const claudeCodeInstall = (confirmation: string, canonicalHook = 'no'): Step[] => [
-  ...roles.map(role => ask(`${role}: Claude Code model`)),
-  ...(canonicalHook === '' ? [] : [ask('Install opt-in local Git hook', canonicalHook)]),
-  ask('Type yes to install the Claude Code harness', confirmation),
-];
+/**
+ * Claude Code install/update: Enter keeps each role model, then answers the External MCP prompts (#279), then confirms or cancels.
+ * The default MCP answers are Enter (none, when nothing was selected before). A selection also answers the allow-rule prompt.
+ */
+export const claudeCodeInstall = (confirmation: string, canonicalHook = 'no', mcp: { servers?: string; allow?: string } = {}): Step[] => {
+  const selecting = mcp.servers !== undefined && !['', '-', 'none'].includes(mcp.servers.trim());
+  return [
+    ...roles.map(role => ask(`${role}: Claude Code model`)),
+    ask('External MCP server names', mcp.servers ?? ''),
+    ...(selecting ? [ask('Read-only MCP allow rules', mcp.allow ?? '')] : []),
+    ...(canonicalHook === '' ? [] : [ask('Install opt-in local Git hook', canonicalHook)]),
+    ask('Type yes to install the Claude Code harness', confirmation),
+  ];
+};
 
 /** Codex global install/update (#45): no MCP selection, no live catalog, one model and effort per child role. */
 export const codexInstall = (confirmation: string, model = 'gpt-smoke'): Step[] => [

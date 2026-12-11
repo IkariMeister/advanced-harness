@@ -12,6 +12,7 @@ import {
   recoverFailedSuccessor,
   revalidatePendingSuccessor,
   writePendingSuccessor,
+  isLineageReceipt,
   type HarnessVersionStamp,
   type ManagedFileEvidence,
 } from './receipt-lineage.ts';
@@ -371,7 +372,7 @@ function resolveAntigravityLocations(options: AntigravityPlanLocations) {
 export function checkAntigravityConfigMerge(options: AntigravityPlanLocations): string | undefined {
   const { home, agentsDir, commandsDir, backupParent, initialTarget } = resolveAntigravityLocations(options);
   const head = discoverReceiptChain(backupParent, initialTarget, 'antigravity').head;
-  const priorManagedFiles = head?.receipt.version === 2 && head.receipt.managedFiles ? head.receipt.managedFiles : [];
+  const priorManagedFiles = head && isLineageReceipt(head.receipt) && head.receipt.managedFiles ? head.receipt.managedFiles : [];
   try {
     planAntigravityDeployment(options.scope, options.project, home, agentsDir, commandsDir, priorManagedFiles);
     return undefined;
@@ -389,13 +390,13 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   if (project) output(`Project: ${project}`);
 
   const snapshot = discoverReceiptChain(backupParent, initialTarget, 'antigravity');
-  const priorManagedFiles = snapshot.head?.receipt.version === 2 && snapshot.head.receipt.managedFiles
+  const priorManagedFiles = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.managedFiles
     ? snapshot.head.receipt.managedFiles
     : [];
 
   const globalTarget = join(home, '.gemini', 'config', 'hooks.json');
   const globalSnapshot = scope === 'global' ? snapshot : discoverReceiptChain(backupParent, globalTarget, 'antigravity');
-  const globalManagedFiles = globalSnapshot.head?.receipt.version === 2 && globalSnapshot.head.receipt.managedFiles
+  const globalManagedFiles = globalSnapshot.head && isLineageReceipt(globalSnapshot.head.receipt) && globalSnapshot.head.receipt.managedFiles
     ? globalSnapshot.head.receipt.managedFiles
     : [];
   const canonicalPath = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);

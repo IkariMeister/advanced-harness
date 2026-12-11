@@ -212,4 +212,4 @@ This project is licensed under the Apache License, Version 2.0. See the [LICENSE
 
 ## Host permission evidence
 
-The [host permission capability matrix](docs/host-permission-capabilities.md) records evidence for same-role approval transitions, local/remote isolation, per-role commands, skills/MCP exposure, and model routing. `harness:doctor` prints the selected host’s row separately from installation health. Static configuration and passing catalog checks do not establish runtime enforcement.
+The [host permission capability matrix](docs/host-permission-capabilities.md) records evidence for same-role approval transitions, local/remote isolation, per-role commands, skills/MCP exposure, and model routing. `harness:doctor` prints the selected host’s row separately from installation health. Static configuration and passing catalog checks do not establish runtime enforcement. On Claude Code (#279, [ADR-013](docs/adr/0013-claude-code-external-mcp-exposure.md), Proposed), the installer lets you select MCP server prefixes for External only; other roles deny MCP, and the wildcard and deny matching are unverified.

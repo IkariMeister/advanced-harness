@@ -6,7 +6,7 @@ import { agentDirectories, askAssignments, chooseConfiguration, discoverConfigur
 import { DiagnosticError, printReport, verifyRuntime } from './native-diagnostics.ts';
 import { chooseModelCatalog, type ModelDiscovery } from './opencode-model-catalog.ts';
 import { assertSafeFilesystemPath } from './installation-receipt.ts';
-import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, receiptReconciliationOptions, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor } from './receipt-lineage.ts';
+import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, receiptReconciliationOptions, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor } from './receipt-lineage.ts';
 import type { ReconciliationResult } from './permission-reconciliation.ts';
 import { finishGitExclude, previewGitExclude } from './git-exclude.ts';
 import { finishCanonicalHook, promptCanonicalHook } from './canonical-git-hook.ts';
@@ -197,7 +197,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   const deployCommandsAnswer = (await ask('Install workflow slash commands (/start-issue, /review-pr, etc.)?', 'yes')).trim();
   const shouldDeployCommands = deployCommandsAnswer === '' || /^(y|yes)$/i.test(deployCommandsAnswer);
 
-  const existingManagedFiles = history.head?.receipt.version === 2 && history.head.receipt.managedFiles ? history.head.receipt.managedFiles : [];
+  const existingManagedFiles = history.head && isLineageReceipt(history.head.receipt) && history.head.receipt.managedFiles ? history.head.receipt.managedFiles : [];
 
   let commandFilesToWrite: CommandFilePlan[] = [];
   let commandEvidence: ReturnType<typeof filterCommandPlanForExecution>['managedEvidence'] = [];
@@ -238,7 +238,8 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   }
   mergeProcedureManagedEvidence(combinedManagedFiles, procedureManagedEvidence(skillPlan, skillSelections));
 
-  const provenanceChanged = history.head?.receipt.version === 2 && nativeRoles.some(role => JSON.stringify(plans[role]?.provenance ?? []) !== JSON.stringify(history.head!.receipt.version === 2 ? history.head!.receipt.permissions.find(p => p.path[1] === role)?.owned ?? [] : []));
+  const headLineage = history.head && isLineageReceipt(history.head.receipt) ? history.head.receipt : undefined;
+  const provenanceChanged = headLineage !== undefined && nativeRoles.some(role => JSON.stringify(plans[role]?.provenance ?? []) !== JSON.stringify(headLineage.permissions.find(p => p.path[1] === role)?.owned ?? []));
   const configChanged = updated !== (original ?? '{}\n');
   const commandsChanged = commandFilesToWrite.length > 0;
   const skillsChanged = [...skillSelections].some(path => skillPlan.some(file => canonicalProcedurePath(file.path) === path && file.status !== 'current'));
