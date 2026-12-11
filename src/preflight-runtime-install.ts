@@ -6,14 +6,14 @@ import { checkPreflightCommand, installedPreflightCommand } from './role-definit
 import { PREFLIGHT_RUNTIME_MANIFEST_PATH, PREFLIGHT_RUNTIME_PACKAGE_JSON_PATH, planPreflightRuntime, sha256Hex, type PreflightRuntimePlan } from './preflight-runtime.ts';
 import { projectId } from './shared-locations.ts';
 import type { HostId } from './host-registry.ts';
-import { discoverReceiptChain, type HarnessVersionStamp, type ManagedFileEvidence } from './receipt-lineage.ts';
+import { discoverReceiptChain, isLineageReceipt, type HarnessVersionStamp, type ManagedFileEvidence } from './receipt-lineage.ts';
 
 /**
- * Installed preflight runtime writes (ADR-012). The planner in preflight-runtime.ts only reads the checkout; this
+ * Installed preflight runtime writes (ADR-014). The planner in preflight-runtime.ts only reads the checkout; this
  * module computes the per-install folder and writes the planned files into it after the install is confirmed.
  */
 
-/** Install scope used in the runtime folder name (ADR-012 D2). */
+/** Install scope used in the runtime folder name (ADR-014 D2). */
 export type PreflightRuntimeScope = 'project' | 'global';
 
 const absolutePosixPath = /^(?:\/|[A-Za-z]:\/)/;
@@ -21,7 +21,7 @@ const hostToken = /^[a-z][a-z0-9-]*$/;
 const projectIdToken = /^[A-Za-z0-9_-]+$/;
 
 /**
- * Per-install runtime folder outside any repository (ADR-012 D2):
+ * Per-install runtime folder outside any repository (ADR-014 D2):
  * `<home>/.advanced-harness/preflight/<host>-<scope>[-<project ID>]`.
  * Pure string computation. The home directory is an input so tests can use a temporary home, and the result uses
  * forward slashes with the same layout on macOS, Linux, and Windows. Backslashes in `home` are converted.
@@ -57,7 +57,7 @@ export type OpenCodePreflightRuntime = PreflightRuntime;
  */
 export function preparePreflightRuntime(input: { host: HostId; home: string; scope: PreflightRuntimeScope; project?: string; harnessRoot: string; stamp: HarnessVersionStamp }): PreflightRuntime {
   if (input.host === 'opencode') return prepareOpenCodePreflightRuntime(input);
-  // ADR-012 D3 (#265 H6): a non-OpenCode runtime is stamped with the harness version. A missing stamp stops before any write.
+  // ADR-014 D3 (#265 H6): a non-OpenCode runtime is stamped with the harness version. A missing stamp stops before any write.
   const stamp = input.stamp as Partial<HarnessVersionStamp> | undefined;
   if (!stamp || typeof stamp.version !== 'string' || !stamp.version.trim() || typeof stamp.commit !== 'string' || !stamp.commit.trim()) {
     throw new Error(`Preflight runtime for ${String(input.host)} requires a harness version stamp (version and commit). The stamp is missing; nothing was written.`);
@@ -100,7 +100,7 @@ export function resolvePreflightCommand(input: { host: HostId; home: string; sco
 /**
  * The OpenCode runtime folder and installed Operator command for a scope. Pure: reads and writes nothing and does not
  * read the checkout. Install, update, and deploy-prompts all use it, so the command in the prompt text and in the
- * permission patterns is the one the install wrote (ADR-012 D2, D7).
+ * permission patterns is the one the install wrote (ADR-014 D2, D7).
  */
 export function resolveOpenCodePreflightCommand(input: { home: string; scope: PreflightRuntimeScope; project?: string }): { folder: string; command: string } {
   const folder = runtimeFolderFor('opencode', input);
@@ -136,14 +136,74 @@ export type PreflightRuntimeDeployment = {
 };
 
 /**
- * install (default): a locally modified or foreign file throws before any write (ADR-012 D5 install rule).
+ * install (default): a locally modified or foreign file throws before any write (ADR-014 D5 install rule).
  * update: such a file is reported as a replacement candidate (`modified` or `foreign`) and nothing throws.
  */
-export type PreflightRuntimePlanOptions = { mode?: 'install' | 'update' };
+export type PreflightRuntimePlanOptions = { mode?: 'install' | 'update'; platform?: NodeJS.Platform };
 
 const replacementCandidate = (file: PreflightRuntimeFileDeployment): boolean => file.status === 'modified' || file.status === 'foreign';
 
-/** One preview line for a planned preflight runtime file (ADR-012 D5, #265 H1). Pure formatting, shared by every host. */
+export interface ConfirmPreflightRuntimeInput {
+  runtime: PreflightRuntime;
+  deployment: PreflightRuntimeDeployment;
+  mode: 'install' | 'update';
+  ask: (question: string, defaultValue?: string) => Promise<string>;
+  output: (message: string) => void;
+}
+
+export interface ConfirmPreflightRuntimeResult {
+  proceed: boolean;
+  replaceCandidates: boolean;
+  hasWrites: boolean;
+}
+
+/**
+ * Prints the shared preflight runtime preview and, on update with replacement candidates (`modified` or `foreign`),
+ * asks once with default No (ADR-014 D5, #265 H2). Any answer other than y/yes cancels the whole update with no writes.
+ */
+export async function confirmPreflightRuntimeUpdate(input: ConfirmPreflightRuntimeInput): Promise<ConfirmPreflightRuntimeResult> {
+  const { runtime, deployment, mode, ask, output } = input;
+  output(`\nPreflight runtime: ${runtime.folder}`);
+  output(`  Operator command: ${runtime.command}`);
+  for (const file of deployment.files) output(`  ${formatPreflightRuntimeFileLine(file)}`);
+  const candidates = deployment.files.filter(replacementCandidate);
+  const replaceCandidates = candidates.length > 0;
+  if (mode === 'update' && replaceCandidates) {
+    let answer: string;
+    try {
+      answer = await ask(
+        `Replace ${candidates.length} locally modified or unowned preflight runtime file(s) in ${runtime.folder} with the harness copy? The replaced bytes are not backed up. (Enter/no cancels the whole update)`,
+        'no'
+      );
+    } catch {
+      throw new Error('Preflight runtime update cancelled because an interactive prompt was rejected or closed; no changes made.');
+    }
+    if (!/^(y|yes)$/i.test(answer.trim())) {
+      output('Update cancelled: the locally modified or unowned preflight runtime files were not replaced, so the update was stopped before any change. No files, backups, or receipts were modified.');
+      return { proceed: false, replaceCandidates: false, hasWrites: deployment.hasWrites };
+    }
+  }
+  return { proceed: true, replaceCandidates, hasWrites: deployment.hasWrites };
+}
+
+/**
+ * True when every file the deployment planned to write is still in its exact pre-write state on disk.
+ * Used on write failure to distinguish an untouched runtime folder from a partial write.
+ */
+export function preflightRuntimeFilesUnchanged(deployment: PreflightRuntimeDeployment): boolean {
+  for (const file of deployment.files) {
+    if (file.status === 'identical') continue;
+    const exists = existsSync(file.path);
+    if (file.status === 'new') {
+      if (exists) return false;
+      continue;
+    }
+    if (!exists || sha256Hex(readFileSync(file.path)) !== file.currentDigest) return false;
+  }
+  return true;
+}
+
+/** One preview line for a planned preflight runtime file (ADR-014 D5, #265 H1). Pure formatting, shared by every host. */
 export function formatPreflightRuntimeFileLine(file: PreflightRuntimeFileDeployment): string {
   switch (file.status) {
     case 'new': return `write (new): ${file.path}`;
@@ -176,13 +236,14 @@ function runtimeSources(plan: PreflightRuntimePlan, harnessRoot: string): { rela
 export function planPreflightRuntimeDeployment(plan: PreflightRuntimePlan, harnessRoot: string, folder: string, priorManagedFiles: readonly ManagedFileEvidence[] = [], options: PreflightRuntimePlanOptions = {}): PreflightRuntimeDeployment {
   const safeFolder = assertSafeFilesystemPath(folder, 'directory');
   const updating = options.mode === 'update';
+  const platform = options.platform ?? process.platform;
   const owned = new Map<string, ManagedFileEvidence>();
-  for (const entry of priorManagedFiles) if (entry.kind === 'preflight-runtime') owned.set(canonicalManagedPath(entry.path), entry);
+  for (const entry of priorManagedFiles) if (entry.kind === 'preflight-runtime') owned.set(canonicalManagedPath(entry.path, platform), entry);
   const files = runtimeSources(plan, harnessRoot).map((source): PreflightRuntimeFileDeployment => {
     const path = assertSafeFilesystemPath(join(safeFolder, ...source.relativePath.split('/')), 'file');
     const base = { relativePath: source.relativePath, path, digest: source.digest, content: source.content };
     if (!existsSync(path)) return { ...base, status: 'new' };
-    const prior = owned.get(canonicalManagedPath(path));
+    const prior = owned.get(canonicalManagedPath(path, platform));
     const priorDigest = prior && !('absent' in prior.after) ? prior.after.digest : undefined;
     const currentDigest = sha256Hex(readFileSync(path));
     if (priorDigest === undefined || currentDigest !== priorDigest) {
@@ -194,7 +255,7 @@ export function planPreflightRuntimeDeployment(plan: PreflightRuntimePlan, harne
     return { ...base, status: source.digest === priorDigest ? 'identical' : 'outdated', currentDigest };
   });
   const evidence: ManagedFileEvidence[] = files.map((file): ManagedFileEvidence => {
-    const prior = owned.get(canonicalManagedPath(file.path));
+    const prior = owned.get(canonicalManagedPath(file.path, platform));
     let before: ManagedFileEvidence['before'];
     if (file.status === 'new') before = { absent: true };
     else if (file.status === 'foreign' && (prior === undefined || 'absent' in prior.before)) {
@@ -270,17 +331,17 @@ export function applyPreflightRuntimeDeployment(deployment: PreflightRuntimeDepl
  * `missing`: the folder has no runtime manifest. `unmatched`: the receipt has no preflight-runtime entry for the manifest,
  * or an owned runtime file under the folder is absent or differs from its recorded digest. `present`: every owned runtime
  * file under the folder matches. Reads only. Doctor reports it; update plans its runtime writes with
- * `planPreflightRuntimeDeployment` and writes them only after preview and confirmation (ADR-012 D5, #265 H1).
+ * `planPreflightRuntimeDeployment` and writes them only after preview and confirmation (ADR-014 D5, #265 H1).
  */
 export type PreflightRuntimeStatus = 'present' | 'missing' | 'unmatched';
 
-export function preflightRuntimeStatus(folder: string, priorManagedFiles: readonly ManagedFileEvidence[]): PreflightRuntimeStatus {
+export function preflightRuntimeStatus(folder: string, priorManagedFiles: readonly ManagedFileEvidence[], platform: NodeJS.Platform = process.platform): PreflightRuntimeStatus {
   const manifest = join(folder, ...PREFLIGHT_RUNTIME_MANIFEST_PATH.split('/'));
   if (!existsSync(manifest)) return 'missing';
-  const root = `${canonicalManagedPath(folder)}${sep}`;
-  const owned = priorManagedFiles.filter(entry => entry.kind === 'preflight-runtime' && canonicalManagedPath(entry.path).startsWith(root));
-  const manifestPath = canonicalManagedPath(manifest);
-  if (!owned.some(entry => canonicalManagedPath(entry.path) === manifestPath)) return 'unmatched';
+  const root = `${canonicalManagedPath(folder, platform)}${sep}`;
+  const owned = priorManagedFiles.filter(entry => entry.kind === 'preflight-runtime' && canonicalManagedPath(entry.path, platform).startsWith(root));
+  const manifestPath = canonicalManagedPath(manifest, platform);
+  if (!owned.some(entry => canonicalManagedPath(entry.path, platform) === manifestPath)) return 'unmatched';
   for (const entry of owned) {
     if ('absent' in entry.after) return 'unmatched';
     try {
@@ -312,7 +373,7 @@ export type PreflightRuntimeUninstallPlan = {
   remove: { path: string; digest: string }[];
   /** Files left in place, each with its reason. Includes files in a runtime folder that the receipt does not own. */
   kept: PreflightRuntimeKeep[];
-  /** Installed runtime folders (ADR-012 D2) that are removed only when empty after the owned files are removed. */
+  /** Installed runtime folders (ADR-014 D2) that are removed only when empty after the owned files are removed. */
   folders: string[];
   /** Planned-action lines shown before confirmation. Reads only. */
   actions: string[];
@@ -342,8 +403,8 @@ function listRuntimeTree(directory: string): string[] {
 }
 
 /** Whether a path lies strictly inside a folder (never the folder itself). Compares canonical paths. */
-function isStrictlyInside(path: string, folder: string): boolean {
-  return canonicalManagedPath(path).startsWith(`${canonicalManagedPath(folder)}${sep}`);
+function isStrictlyInside(path: string, folder: string, platform: NodeJS.Platform = process.platform): boolean {
+  return canonicalManagedPath(path, platform).startsWith(`${canonicalManagedPath(folder, platform)}${sep}`);
 }
 
 /**
@@ -368,7 +429,7 @@ function runtimeRemovalPathIsSafe(path: string, leaf: 'file' | 'directory', fold
  * folder. Any other file in an installed runtime folder, including a locally modified owned file, is kept and reported
  * with its reason. A symlink or directory at an owned path is kept with reason `unsafe path` and never followed.
  */
-export function planPreflightRuntimeUninstall(managedFiles: readonly ManagedFileEvidence[]): PreflightRuntimeUninstallPlan {
+export function planPreflightRuntimeUninstall(managedFiles: readonly ManagedFileEvidence[], platform: NodeJS.Platform = process.platform): PreflightRuntimeUninstallPlan {
   const owned = managedFiles.filter(entry => entry.kind === 'preflight-runtime');
   const derived = runtimeFoldersOf(owned);
   const folders = derived.filter(isInstalledRuntimeFolder);
@@ -377,7 +438,7 @@ export function planPreflightRuntimeUninstall(managedFiles: readonly ManagedFile
   const decided = new Set<string>();
   const keep = (path: string, reason: PreflightRuntimeKeepReason): void => {
     kept.push({ path, reason });
-    decided.add(canonicalManagedPath(path));
+    decided.add(canonicalManagedPath(path, platform));
   };
   for (const entry of owned) {
     let present: Stats | undefined;
@@ -386,7 +447,7 @@ export function planPreflightRuntimeUninstall(managedFiles: readonly ManagedFile
       assertSafeFilesystemPath(entry.path, 'file');
     } catch {
       if (present) keep(entry.path, 'unsafe path');
-      else decided.add(canonicalManagedPath(entry.path));
+      else decided.add(canonicalManagedPath(entry.path, platform));
       continue;
     }
     if ('absent' in entry.after) {
@@ -394,7 +455,7 @@ export function planPreflightRuntimeUninstall(managedFiles: readonly ManagedFile
       continue;
     }
     if (!present) continue;
-    if (!folders.some(folder => isStrictlyInside(entry.path, folder))) { keep(entry.path, 'not under the runtime folder layout'); continue; }
+    if (!folders.some(folder => isStrictlyInside(entry.path, folder, platform))) { keep(entry.path, 'not under the runtime folder layout'); continue; }
     if (!present.isFile() || present.isSymbolicLink()) { keep(entry.path, 'not a regular file'); continue; }
     if (!('absent' in entry.before)) { keep(entry.path, 'prior content recorded'); continue; }
     if (entry.after.digest === undefined) { keep(entry.path, 'no recorded digest'); continue; }
@@ -404,10 +465,10 @@ export function planPreflightRuntimeUninstall(managedFiles: readonly ManagedFile
     if (current !== entry.after.digest) { keep(entry.path, 'locally modified'); continue; }
     remove.push({ path: entry.path, digest: entry.after.digest });
   }
-  const removable = new Set(remove.map(file => canonicalManagedPath(file.path)));
+  const removable = new Set(remove.map(file => canonicalManagedPath(file.path, platform)));
   for (const folder of derived) {
     for (const path of listRuntimeTree(folder)) {
-      const id = canonicalManagedPath(path);
+      const id = canonicalManagedPath(path, platform);
       if (decided.has(id) || removable.has(id)) continue;
       keep(path, 'not receipt-owned');
     }
@@ -484,13 +545,13 @@ export type PreflightRuntimeReport = { folder: string; status: PreflightRuntimeS
  * The owned runtime files that explain an `unmatched` status: absent, changed by digest, unreadable, or without an
  * active digest. Also reports runtime.json when the receipt does not own it. Reads only.
  */
-export function preflightRuntimeDrift(folder: string, priorManagedFiles: readonly ManagedFileEvidence[]): PreflightRuntimeDrift[] {
+export function preflightRuntimeDrift(folder: string, priorManagedFiles: readonly ManagedFileEvidence[], platform: NodeJS.Platform = process.platform): PreflightRuntimeDrift[] {
   const manifest = join(folder, ...PREFLIGHT_RUNTIME_MANIFEST_PATH.split('/'));
   if (!existsSync(manifest)) return [];
-  const root = `${canonicalManagedPath(folder)}${sep}`;
-  const owned = priorManagedFiles.filter(entry => entry.kind === 'preflight-runtime' && canonicalManagedPath(entry.path).startsWith(root));
+  const root = `${canonicalManagedPath(folder, platform)}${sep}`;
+  const owned = priorManagedFiles.filter(entry => entry.kind === 'preflight-runtime' && canonicalManagedPath(entry.path, platform).startsWith(root));
   const drift: PreflightRuntimeDrift[] = [];
-  if (!owned.some(entry => canonicalManagedPath(entry.path) === canonicalManagedPath(manifest))) drift.push({ path: manifest, reason: 'not recorded' });
+  if (!owned.some(entry => canonicalManagedPath(entry.path, platform) === canonicalManagedPath(manifest, platform))) drift.push({ path: manifest, reason: 'not recorded' });
   for (const entry of owned) {
     if ('absent' in entry.after) { drift.push({ path: entry.path, reason: 'not active ownership' }); continue; }
     if (!existsSync(entry.path)) { drift.push({ path: entry.path, reason: 'absent' }); continue; }
@@ -515,7 +576,7 @@ export function diagnosePreflightRuntime(input: PreflightRuntimeDiagnoseInput & 
   let receiptReadable = true;
   try {
     const head = discoverReceiptChain(input.backupParent, input.receiptTarget, input.host).head;
-    if (head?.receipt.version === 2) managed = head.receipt.managedFiles ?? [];
+    if (head && isLineageReceipt(head.receipt)) managed = head.receipt.managedFiles ?? [];
   } catch {
     receiptReadable = false;
   }

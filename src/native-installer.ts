@@ -100,7 +100,7 @@ export function suggestedModel(role: NativeRole, sources: readonly ConfigSource[
   return current ?? defaultModel ?? fallback;
 }
 
-/** `preflightCommand` is the installed command for Operator (ADR-012); omitted, the npm default is used. */
+/** `preflightCommand` is the installed command for Operator (ADR-014); omitted, the npm default is used. */
 export function loadNativeDefinitions(directory: string, preflightCommand?: string): Record<NativeRole, NativeDefinition> {
   const definitions = loadRoleDefinitions(directory, preflightCommand);
   const result = compileOpenCodeRoles(definitions, preflightCommand === undefined ? {} : { installedPreflightCommand: preflightCommand });

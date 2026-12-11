@@ -68,8 +68,8 @@ async function update(fixture: ReturnType<typeof legacyInstall>, answers: { migr
     ask: async question => {
       questions.push(question);
       if (question.startsWith('Type migrate')) return answers.migrate;
-      // ADR-012 D7 changed the installed Operator preflight command, so the Operator template prompt is asked once.
-      if (question.startsWith('Update operator system prompt')) {
+      // ADR-014 D7 changed installed preflight command/guide references in role prompts, so template prompts are asked once.
+      if (/^Update (?:lead|operator|reviewer|qa|external) system prompt/.test(question)) {
         if (answers.template === undefined) throw new Error(`Unscripted prompt: ${question}`);
         return answers.template;
       }

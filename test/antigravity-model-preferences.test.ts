@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url';
 
 const rolesDir = fileURLToPath(new URL('../agents/', import.meta.url));
 const commandsDir = fileURLToPath(new URL('../commands/', import.meta.url));
-// Direct installs carry the stamp that the install and update flows compute from this checkout (ADR-012 D3).
+// Direct installs carry the stamp that the install and update flows compute from this checkout (ADR-014 D3).
 const testHarnessVersion = toVersionStamp(readSourceVersion(fileURLToPath(new URL('..', import.meta.url))));
 const installAntigravity = (options: Parameters<typeof installAntigravityWithoutStamp>[0]) => installAntigravityWithoutStamp({ harnessVersion: testHarnessVersion, ...options });
 const prefsPath = (home: string) => join(home, '.gemini', 'config', 'harness.model-preferences.json');

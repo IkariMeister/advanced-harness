@@ -34,10 +34,11 @@ import { discoverProcedureSkills, planProcedureDeployment, procedureManagedEvide
 import { defaultPreflightCommand, loadRoleDefinitions } from './role-definitions.ts';
 import {
   applyPreflightRuntimeDeployment,
+  confirmPreflightRuntimeUpdate,
   diagnosePreflightRuntime,
-  formatPreflightRuntimeFileLine,
   planPreflightRuntimeDeployment,
   preflightPreflightRuntimeDeployment,
+  preflightRuntimeFilesUnchanged,
   preparePreflightRuntime,
   resolvePreflightCommand,
   type PreflightRuntime,
@@ -77,11 +78,11 @@ export interface ClaudeCodeInstallOptions {
   /** The harness checkout that supplies the preflight runtime sources. Defaults to this repository. */
   harnessRoot?: string | undefined;
   /**
-   * install (default): the runtime is written before the receipt is finalized; a locally modified or unowned file stops it.
-   * update: the runtime is written before the successor receipt is finalized (ADR-014 D5, #265 H1); a locally modified or
-   * unowned file is replaced only after an explicit yes (#265 H2).
+   * install (default) vs update: both write the runtime before finalizing the successor receipt (ADR-014 D5, #265);
+   * update asks before replacing locally modified or unowned runtime files.
    */
   mode?: 'install' | 'update' | undefined;
+  applyPreflightRuntime?: typeof applyPreflightRuntimeDeployment | undefined;
   hasPendingSharedLocations?: boolean | undefined;
   onBeforeApply?: (() => void) | undefined;
   onConfirmed?: (() => boolean | void) | undefined;
@@ -373,7 +374,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
 
   output(`\nTarget Host: Claude Code\nScope: ${scope}\n${scope === 'global' ? `User directory: ${target.claudeDirectory}` : `Project: ${project}`}`);
 
-  // ADR-012 (#265 H6): the installed runtime is stamped with the harness version. A missing stamp throws here, before any write.
+  // ADR-014 (#265 H6): the installed runtime is stamped with the harness version. A missing stamp throws here, before any write.
   let preflightRuntime: PreflightRuntime;
   try {
     preflightRuntime = preparePreflightRuntime({
@@ -493,21 +494,24 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     else if (f.status === 'customized' && /^(yes|y)$/i.test((await ask(`Overwrite customized/unowned procedure skill ${f.path}? (yes/no)`, 'no')).trim())) selectedSkills.add(canonical(f.path));
   }
 
-  // ADR-012 (#265 H1, H2): the installed Operator runtime is listed before the final confirmation. Replacing a locally
+  // ADR-014 (#265): the installed Operator runtime is listed before the final confirmation. Replacing a locally
   // modified or unowned runtime file needs an explicit yes (default No); declining stops the whole update, with no writes.
-  output(`\nPreflight runtime: ${preflightRuntime.folder}`);
-  output(`  Operator command: ${preflightRuntime.command}`);
-  for (const file of runtimeDeployment.files) output(`  ${formatPreflightRuntimeFileLine(file)}`);
-  const runtimeChanged = runtimeDeployment.hasWrites;
-  const runtimeCandidates = runtimeDeployment.files.filter(file => file.status === 'modified' || file.status === 'foreign');
-  const runtimeReplaceCandidates = runtimeCandidates.length > 0;
-  if (runtimeReplaceCandidates) {
-    const answer = await ask(`Replace ${runtimeCandidates.length} locally modified or unowned preflight runtime file(s) in ${preflightRuntime.folder} with the harness copy? The replaced bytes are not backed up. (Enter/no cancels the whole update)`, 'no');
-    if (!/^(y|yes)$/i.test(answer.trim())) {
-      output('Update cancelled: the locally modified or unowned preflight runtime files were not replaced, so the update was stopped before any change. No files, backups, or receipts were modified.');
-      return 0;
-    }
+  let runtimeConfirm: Awaited<ReturnType<typeof confirmPreflightRuntimeUpdate>>;
+  try {
+    runtimeConfirm = await confirmPreflightRuntimeUpdate({
+      runtime: preflightRuntime,
+      deployment: runtimeDeployment,
+      mode: updating ? 'update' : 'install',
+      ask,
+      output,
+    });
+  } catch (err) {
+    error(err instanceof Error ? err.message : String(err));
+    return 2;
   }
+  if (!runtimeConfirm.proceed) return 0;
+  const runtimeChanged = runtimeConfirm.hasWrites;
+  const runtimeReplaceCandidates = runtimeConfirm.replaceCandidates;
 
   const targetInitial = readIfExists(plan.settingsPath);
   const targetFinal = plan.files.find(f => f.absolutePath === plan.settingsPath)?.content ?? (targetInitial ?? '');
@@ -587,7 +591,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
       combinedManagedFiles.push(ev);
     }
   }
-  // Runtime entries keep the earliest before-state; only the latest after-state changes (ADR-012 D3).
+  // Runtime entries keep the earliest before-state; only the latest after-state changes (ADR-014 D3).
   for (const ev of runtimeDeployment.evidence) {
     const existing = combinedManagedFiles.find(m => canonical(m.path) === canonical(ev.path));
     if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(structuredClone(ev));
@@ -604,6 +608,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const pending = writePendingSuccessor(snapshot, successor);
   const receiptPath = pending.path;
   let runtimeWriteStarted = false;
+  let runtimeWrittenCount = 0;
 
   try {
     revalidatePendingSuccessor(pending);
@@ -615,40 +620,30 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
       saveInstallation(f.absolutePath, f.currentContent, f.content, backupParent);
     }
     if (selectedSkills.size) applyProcedureFiles(plan.skills, selectedSkills, backupParent, path => output(`Procedure skill backup: ${path}`));
-    // Install writes the runtime before finalizing; update writes it after finalizing (ADR-012 D5, #265 H1).
-    if (runtimeChanged && !updating) {
+    // Both install and update write runtime files before finalizing the successor receipt (ADR-014 D5).
+    if (runtimeChanged) {
       runtimeWriteStarted = true;
-      applyPreflightRuntimeDeployment(runtimeDeployment);
+      runtimeWrittenCount = (options.applyPreflightRuntime ?? applyPreflightRuntimeDeployment)(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths.length;
     }
   } catch (err) {
-    const allUnchanged = !runtimeWriteStarted && plan.files.every(f => readIfExists(f.absolutePath) === f.currentContent || !selectedFilesToWrite.includes(f)) && plan.skills.every(file => {
+    const runtimeFilesUnchanged = !runtimeWriteStarted || preflightRuntimeFilesUnchanged(runtimeDeployment);
+    const allUnchanged = runtimeFilesUnchanged && plan.files.every(f => readIfExists(f.absolutePath) === f.currentContent || !selectedFilesToWrite.includes(f)) && plan.skills.every(file => {
       const now = existsSync(file.path) ? readFileSync(file.path) : undefined;
       return !selectedSkills.has(canonical(file.path)) || (now === undefined ? file.current === undefined : file.current !== undefined && now.equals(file.current));
     });
     if (allUnchanged && !(err instanceof Error && err.message.includes('Procedure skill deployment may be partial'))) {
       recoverFailedSuccessor(pending, targetInitial);
     } else {
-      error(`Configuration or artifact writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}.`);
+      error(`Configuration, artifact, or preflight runtime writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}.`);
     }
     throw err;
   }
   finalizeSuccessor(pending, targetFinal);
   finishGitExclude(exclude, output, error);
-  if (updating && runtimeChanged) {
-    // ADR-014 (#265 H1): the receipt already lists the runtime files, so a failure here leaves a rerun to complete them.
-    try {
-      const written = applyPreflightRuntimeDeployment(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths;
-      output(`Preflight runtime written: ${preflightRuntime.folder} (${written.length} file(s)).`);
-    } catch (err) {
-      // A rerun plans a locally modified owned file as a replacement candidate, so it asks again. The receipt already records the new digest (F1).
-      const rerun = runtimeReplaceCandidates
-        ? 'Rerun npm run harness:update: it will ask about replacing the locally modified preflight runtime files again, because the receipt already records the new digest, and answering yes completes the replacement.'
-        : 'Rerun npm run harness:update to complete it.';
-      error(`Configuration and receipt were saved, but the preflight runtime deployment did not complete. ${rerun} ${err instanceof Error ? err.message : String(err)}`);
-      throw err;
-    }
-  } else if (runtimeChanged) {
-    output(`Preflight runtime written: ${preflightRuntime.folder}`);
+  if (runtimeChanged) {
+    output(updating
+      ? `Preflight runtime written: ${preflightRuntime.folder} (${runtimeWrittenCount} file(s)).`
+      : `Preflight runtime written: ${preflightRuntime.folder}`);
   }
   if (!finishCanonicalHook(canonicalHook, output, error)) return 1;
   if (options.onConfirmed?.() === false) return 1;
@@ -820,7 +815,7 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
 }
 
 /**
- * Read-only report for the installed Claude Code preflight runtime of one scope (ADR-012 D4). The receipt is read from the
+ * Read-only report for the installed Claude Code preflight runtime of one scope (ADR-014 D4). The receipt is read from the
  * active head of that scope's Claude Code settings target. Writes nothing. The doctor prints it; it does not change the
  * exit status, which matches the OpenCode runtime report.
  */

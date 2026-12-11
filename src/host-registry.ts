@@ -404,7 +404,7 @@ export function registerHostAdapter(adapter: HostAdapter): void {
   registeredAdapters.set(adapter.host, adapter);
 }
 
-// Install and update share one Claude Code path; the mode only decides when the preflight runtime is written (ADR-012 D5).
+// Install and update share one Claude Code path; the mode only decides whether runtime candidates may be replaced (ADR-014 D5).
 async function installClaudeCodeFromOptions(options: HostAdapterInstallOptions | HostAdapterUpdateOptions, mode: 'install' | 'update'): Promise<number> {
   const ask: Ask = options.ask ?? (async (_q, s) => s ?? '');
   const output = options.output ?? ((msg: string) => console.log(msg));
@@ -443,8 +443,8 @@ registerHostAdapter({
   },
 });
 
-// Install and update share one Antigravity path; the operation only decides when the preflight runtime is written (ADR-012 D5).
-async function installAntigravityFromOptions(options: HostAdapterInstallOptions | HostAdapterUpdateOptions, operation: 'install' | 'update'): Promise<number> {
+// Install and update share one Antigravity path; the mode only decides whether runtime candidates may be replaced (ADR-014 D5).
+async function installAntigravityFromOptions(options: HostAdapterInstallOptions | HostAdapterUpdateOptions, mode: 'install' | 'update'): Promise<number> {
   const ask: Ask = options.ask ?? (async (_q, s) => s ?? '');
   const output = options.output ?? ((msg: string) => console.log(msg));
   const error = options.error ?? ((msg: string) => console.error(msg));
@@ -458,7 +458,7 @@ async function installAntigravityFromOptions(options: HostAdapterInstallOptions 
     context: options.context,
     harnessVersion: options.harnessVersion,
     harnessRoot: options.harnessRoot,
-    operation,
+    mode,
     hasPendingSharedLocations: options.hasPendingSharedLocations,
     onBeforeApply: options.onBeforeApply,
     onConfirmed: options.onConfirmed,
@@ -483,9 +483,9 @@ registerHostAdapter({
   },
 });
 
-// Install and update share one path: role-process mode, global scope, with live model discovery. The operation only decides
-// when the preflight runtime is written (ADR-012 D5); the runtime is planned before prompts for both.
-async function installCodexFromOptions(options: HostAdapterInstallOptions | HostAdapterUpdateOptions, operation: 'install' | 'update'): Promise<number> {
+// Install and update share one path: role-process mode, global scope, with live model discovery (ADR-014 D5);
+// the runtime is planned before prompts for both.
+async function installCodexFromOptions(options: HostAdapterInstallOptions | HostAdapterUpdateOptions, mode: 'install' | 'update'): Promise<number> {
   if (options.scope !== 'global') throw new Error('Codex installation is global only: role profiles live in ~/.codex. No files were changed.');
   return await installCodex({
     scope: 'global',
@@ -497,7 +497,7 @@ async function installCodexFromOptions(options: HostAdapterInstallOptions | Host
     harnessRoot: options.harnessRoot,
     discoverModels: discoverCodexModels(),
     mode: 'role-processes',
-    operation,
+    operation: mode,
     ask: options.ask ?? (async (_q, s) => s ?? ''),
     output: options.output ?? (message => console.log(message)),
     error: options.error ?? (message => console.error(message)),

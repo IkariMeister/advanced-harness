@@ -3,7 +3,7 @@ import { join, relative, resolve } from 'node:path';
 import { contextData, contextPath, readContext } from './project-context.ts';
 import { isAbsoluteOnAnyPlatform, resolveLocationSettings, validateLocations, validateLocationShape, validatePathsSettings, type LocationResolution, type SharedLocations } from './shared-locations.ts';
 
-// Leaf module: project profile validation and location resolution. It must not import installer modules (ADR-012 D1).
+// Leaf module: project profile validation and location resolution. It must not import installer modules (ADR-014 D1).
 
 export const checkNames = ['build', 'lint', 'unit', 'roborazzi', 'runtime', 'e2e'] as const;
 export type CheckName = typeof checkNames[number];

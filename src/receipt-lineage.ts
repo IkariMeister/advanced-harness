@@ -353,7 +353,7 @@ export function planV2Restore(receipt: V2Receipt, text: string): { updated: stri
       const identity = canonicalTarget(safePath);
       if ([...managedTargets].some(existing => existing === identity || existing.startsWith(identity + (process.platform === 'win32' ? '\\' : '/')) || identity.startsWith(existing + (process.platform === 'win32' ? '\\' : '/')))) conflicts.push(`${f.path} (duplicate or overlapping managed target)`);
       managedTargets.add(identity);
-      // Installed preflight runtime files are planned and removed by planPreflightRuntimeUninstall (ADR-012); they never block here.
+      // Installed preflight runtime files are planned and removed by planPreflightRuntimeUninstall (ADR-014); they never block here.
       if (f.kind === 'preflight-runtime') continue;
       const exists = existsSync(f.path);
       const current = exists ? readFileSync(f.path) : undefined;

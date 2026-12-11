@@ -3,23 +3,29 @@
 ## Publication handoff and manual smoke
 
 This is the single authoritative publication handoff contract. It is workflow
-guidance, not an enforced code gate. Installed prompts do not ship the documentation
-tree: navigate to repository-qualified [`docs/preflight.md`](#publication-handoff-and-manual-smoke) in
-the matching confirmed harness checkout. If the checkout/version or guide cannot be
-confirmed, stop and ask Lead; do not silently fetch another version. The link is
-repository navigation for the source tree; installed-role lookup must use the local
-confirmed checkout rather than this link target as a version-selection mechanism.
+guidance, not an enforced code gate. Installed preflight runtimes include a copy of
+[`docs/preflight.md`](#publication-handoff-and-manual-smoke) (`<runtime folder>/docs/preflight.md`),
+so installed role prompts read that installed guide and check the runtime version with
+`<preflight command> --version` without needing a harness checkout. When running from
+the harness checkout instead, use `docs/preflight.md` in the matching confirmed harness
+checkout. If the guide or version cannot be confirmed, stop and ask Lead; do not
+silently fetch another version. The link is repository navigation for the source tree;
+installed-role lookup must use the installed guide (or local confirmed checkout when
+running from a checkout) rather than this link target as a version-selection mechanism.
 
 ### Operator evidence handoff
 
-Operator runs the canonical command **from that confirmed harness checkout** while
-`--worktree` targets the task worktree:
+When running from the harness checkout, Operator runs the canonical command from that
+confirmed checkout while `--worktree` targets the task worktree:
 
 ```text
 npm run harness:preflight -- --worktree <task-worktree-path> --base <confirmed-base> --task <key> --json
 ```
 
-A host that deploys the installed preflight runtime runs the installed form instead, `node "<runtime folder>/scripts/preflight.ts"` with the same arguments (see "Installed preflight runtime and update" below).
+A host that deploys the installed preflight runtime runs the installed form instead,
+`node "<runtime folder>/scripts/preflight.ts"` with the same arguments, and confirms its
+version with `node "<runtime folder>/scripts/preflight.ts" --version` without needing
+the harness checkout (see "Installed preflight runtime and update" below).
 
 Operator relays the exact command, JSON, exit status, worktree, branch, HEAD, and
 working-change state. Reviewer and QA consume the handoff and do not run the
@@ -30,15 +36,22 @@ attributed result. Alternatively, a scoped exception must be an explicit human
 message in the conversation, quoted in the handoff, naming the current result/state
 and exact checks waived. Missing execution is never a fabricated result.
 
-Operator's OpenCode permission allows the preflight command's ordinary optional flags
-and argument order, while later ordered literal-pattern ASK guards cover identified
-command separators (`&`, `;`, `|`), substitutions (any `$`, including `$(` and `${`,
-and backticks), LF/CR, and redirections (`<`, `>`). The broad `$` guard can also prompt
-for benign quoted dollar signs or paths containing `$`; ordinary quoted paths without
-these guarded characters remain allowed. Matching is conservative: quoted literal
-characters can also prompt. These patterns are not a shell parser or sandbox, and static parsing,
-compilation, and matching tests establish only tested configuration behavior, not
-installed-host enforcement.
+Guard behavior differs by host:
+
+- **OpenCode:** Operator's OpenCode permission allows the preflight command's ordinary
+  optional flags and argument order, while later ordered literal-pattern ASK guards
+  cover identified command separators (`&`, `;`, `|`), substitutions (any `$`, including
+  `$(` and `${`, and backticks), LF/CR, and redirections (`<`, `>`). The broad `$`
+  guard can also prompt for benign quoted dollar signs or paths containing `$`; ordinary
+  quoted paths without these guarded characters remain allowed. Matching is conservative:
+  quoted literal characters can also prompt. These patterns are not a shell parser or
+  sandbox, and static parsing, compilation, and matching tests establish only tested
+  configuration behavior, not installed-host enforcement.
+- **Claude Code:** The installed preflight command has no preflight allow rule and runs
+  at Claude Code's default Bash prompt.
+- **Codex:** Operator runs with `danger-full-access` and no preflight-specific guard.
+- **Antigravity:** The `PreToolUse` hook guards destructive Git and `gh pr merge`
+  commands, with no per-command preflight allowlist.
 
 The quoting and ASK-guard assumptions above hold only for bash, the project's shell
 (`shell: bash` in project settings). cmd or PowerShell would change the quoting and guard
@@ -119,75 +132,87 @@ Each value flag may appear once and needs a value; a missing or repeated flag is
 ## Installed preflight runtime and update
 
 An [installed preflight runtime](glossary.md#hosts-installation-and-permissions) is the copy an install writes to a harness-owned
-folder, so Operator's installed `node "<path>"` command runs without a harness checkout.
+folder, so Operator's installed `node "<path>"` command runs and reads `<folder>/docs/preflight.md` without a harness checkout.
 
 - **Reinstall deploys the runtime.** Running install writes the runtime files, records them as receipt entries, and
   replaces only files it already owns and that are unmodified. Install refuses a locally modified or unowned runtime file
   and writes nothing.
-- **Update deploys the runtime (ADR-012 D5).** An OpenCode `harness:update` also writes the installed runtime, after the
-  preview and the final `update` confirmation, and records its files as receipt entries. The preview lists each runtime
-  file before the confirmation as `write (new)`, `replace (owned, unmodified, outdated)`, or `keep (owned, unchanged)`.
-  Update replaces an owned file that is outdated without a question. A locally modified owned file, or a file in the
-  runtime folder that the receipt does not own, is listed as `replace only if confirmed`. Update then asks
+- **Update deploys the runtime (ADR-014 D5).** An OpenCode `harness:update` also writes the installed runtime, after the
+  preview and the final `update` confirmation and before the successor receipt is finalized (matching install), and
+  records its files as receipt entries. The preview lists each runtime file before the confirmation as `write (new)`,
+  `replace (owned, unmodified, outdated)`, or `keep (owned, unchanged)`. Update replaces an owned file that is outdated
+  without a question. A locally modified owned file, or a file in the runtime folder that the receipt does not own, is
+  listed as `replace only if confirmed`. Update then asks
   `Replace <n> locally modified or unowned preflight runtime file(s) in <folder> with the harness copy? The replaced bytes
   are not backed up.`, and the default is No. Only `y` or `yes` replaces the files; a replaced runtime file is overwritten
-  and no backup of its previous bytes is kept. If you answer no, or press Enter, the whole update stops before the final
-  confirmation, writes nothing, and exits 0: no configuration, receipt, backup, or runtime file changes, and no file is
-  kept while others are replaced. A second update with an unchanged runtime keeps every file and writes none. The
-  runtime files are written after the successor receipt is finalized; if that write fails, the receipt already lists the
-  runtime files. When a locally modified file was among them, rerunning update asks about its replacement again, because
-  the receipt already records the new digest, and answering yes completes the replacement. Otherwise rerunning update
-  completes the write.
+  and no backup of its previous bytes is kept. If you answer no, or press Enter, or supply any other non-yes answer, the
+  whole update stops before the final confirmation, writes nothing, and exits 0: no configuration, receipt, backup, or
+  runtime file changes, and no file is kept while others are replaced. A second update with an unchanged runtime keeps
+  every file and writes none. Because runtime files are written before finalizing the successor receipt, a write failure
+  never finalizes a receipt claiming unwritten digests: if no files changed on disk before the failure, pending evidence is
+  cleaned up and the prior receipt keeps the previous digests (so rerunning update still sees an owned outdated file as
+  `outdated`, not `locally modified`); if partial writes already occurred, pending recovery evidence is retained at the
+  pending receipt path without finalizing the successor receipt.
 - **Uninstall removes only unmodified owned runtime files.** Uninstall of an OpenCode install removes each runtime file the
   receipt owns whose bytes still match the recorded digest and that lies inside the installed runtime folder. It then
   removes the runtime folder only if this uninstall removed a file from it and the folder is now empty; a folder that was
   already empty is left in place. Each kept file is listed with its reason: `locally modified`, `not receipt-owned` (a file
-  in the folder that the receipt does not own), `not under the runtime folder layout`, or `unsafe path`. A runtime path that
+  in the folder that the receipt does not own), `prior content recorded`, `no recorded digest`, `not active ownership`,
+  `not under the runtime folder layout`, `changed before removal`, or `unsafe path`. A runtime path that
   is a symbolic link or a directory is never followed or removed: it stays in place with reason `unsafe path`, and
   uninstall still completes. Kept files do not block uninstall. Cancelling the confirmation removes nothing.
+  Because `preflight-runtime` managed-file entries are an intentional one-way migration within receipt v2/v3, uninstall
+  or remove the runtime with this harness version before downgrading to an older harness version (which rejects
+  `preflight-runtime` entries with `"Invalid managedFiles evidence item"`).
 - **Doctor reports the runtime state read-only.** `harness:doctor` reports `present`, `missing`, or `unmatched` for the
   runtime folder of each inspected scope. For `unmatched` it lists the owned files that are absent or differ by digest.
   If the install receipt cannot be read, doctor prints the status and that ownership is not verified, and no drift list.
   Doctor writes nothing. Update writes an absent or outdated owned runtime file after its preview and confirmation, and
   asks before it replaces a file that differs from its recorded digest or is not owned by this install.
-- **Claude Code install, update, and doctor (ADR-012, #265 U3.3).** A Claude Code scope's runtime folder is
+- **Claude Code install, update, and doctor (ADR-014, #265 U3.3).** A Claude Code scope's runtime folder is
   `<home>/.advanced-harness/preflight/claude-code-global` or `<home>/.advanced-harness/preflight/claude-code-project-<project ID>`,
   with forward slashes on every OS. The Operator prompt names `node "<folder>/scripts/preflight.ts"` for that folder. Install
-  writes the runtime before its receipt is finalized, and refuses a locally modified or unowned runtime file before any
-  prompt (exit status 2, nothing written). Update shows the same preview as OpenCode and writes the runtime after the
-  successor receipt is finalized. Its prompt for a locally modified or unowned file defaults to No; declining stops the whole
-  update with exit status 0 and writes no configuration, receipt, backup, or runtime file. A second update with an
-  unchanged runtime is a no-op. Uninstall applies the receipt-based rules above to these files. `harness:doctor --host
-  claude-code` prints the runtime status and drift for each inspected scope, read-only; the exit status is unchanged. A host
-  other than OpenCode whose install has no harness version stamp stops before any write. An installation made before this
-  change reports the Operator prompt as customized or unowned, because it names the previous checkout command, and doctor exits 1 until you run the update, which replaces that command with the installed runtime command. Doctor does not compare the version stamp in runtime.json separately; `runtime.json`
+  and update both write the runtime before the successor receipt is finalized; install refuses a locally modified or unowned
+  runtime file before any prompt (exit status 2, nothing written). Update shows the same preview and replacement prompt as
+  OpenCode (default No; declining stops the whole update with exit status 0 and writes nothing). A second update with an
+  unchanged runtime is a no-op. Uninstall applies the receipt-based rules above to these files (covering both v2 and v3
+  Claude Code receipts). `harness:doctor --host claude-code` prints the runtime status and drift for each inspected scope,
+  read-only; the exit status is unchanged. A host other than OpenCode whose install has no harness version stamp stops
+  before any write. An installation made before this change reports the Operator prompt as customized or unowned, because
+  it names the previous checkout command, and doctor exits 1 until you run the update, which replaces that command with
+  the installed runtime command. Doctor does not compare the version stamp in runtime.json separately; `runtime.json`
   records the digest of each runtime file, so a changed stamp appears as a digest mismatch.
-- **Codex install, update, and doctor (ADR-012, #265 U3.4).** The Codex runtime folder is
+- **Codex install, update, and doctor (ADR-014, #265 U3.4).** The Codex runtime folder is
   `<home>/.advanced-harness/preflight/codex-global`, with forward slashes on every OS. Codex installs at global scope only.
   Where a child role profile (`~/.codex/harness-<role>.config.toml`) uses the preflight command, it names
-  `node "<folder>/scripts/preflight.ts"` for that folder, not the checkout command. Install writes the runtime before its receipt is finalized, and refuses a locally
-  modified or unowned runtime file before any prompt. Update lists the runtime files in its preview and writes missing or
-  outdated owned files after the final confirmation. Its prompt for a locally modified or unowned file defaults to No;
-  declining stops the whole update with exit status 0 and writes no configuration, receipt, backup, or runtime file. A
-  project-scope Codex install or update exits 2 before any prompt and creates no project runtime folder. An install without
-  a harness version stamp stops before any write. `harness:doctor --host codex` prints the runtime status and drift for the
-  global scope, read-only; the exit status is unchanged. Uninstall applies the receipt-based rules above to these files.
-- **Antigravity install, update, and doctor (ADR-012, #265 U3.5).** An Antigravity runtime folder is
+  `node "<folder>/scripts/preflight.ts"` for that folder, not the checkout command. Install and update both write the runtime
+  before the successor receipt is finalized; install refuses a locally modified or unowned runtime file before any prompt.
+  Update lists the runtime files in its preview and asks before replacing a locally modified or unowned file (default No;
+  declining stops the whole update with exit status 0 and writes nothing). A project-scope Codex install or update exits 2
+  before any prompt and creates no project runtime folder. An install without a harness version stamp stops before any write.
+  `harness:doctor --host codex` prints the runtime status and drift for the global scope, read-only; the exit status is
+  unchanged. Uninstall applies the receipt-based rules above to these files.
+- **Antigravity install, update, and doctor (ADR-014, #265 U3.5).** An Antigravity runtime folder is
   `<home>/.advanced-harness/preflight/antigravity-project-<project ID>` for a project-scope install, or
   `<home>/.advanced-harness/preflight/antigravity-global` for a global-scope install, with forward slashes on every OS. The
   install preview names the installed command `node "<folder>/scripts/preflight.ts"`. Generated Antigravity instructions now
-  name that command: the Operator and External child summaries in the Lead rule use it, not the checkout command.
-  Install writes the runtime before its receipt is finalized, and refuses a locally modified or unowned
-  runtime file before any prompt (exit status 2, nothing written). Update lists the runtime files in its preview and writes
-  missing or outdated owned files after the final confirmation. Its prompt for a locally modified or unowned file defaults
-  to No; declining stops the whole update with exit status 0 and writes no configuration, receipt, backup, or runtime file.
-  A second update with an unchanged runtime is a no-op for the runtime files. An install without a harness version stamp
-  stops before any prompt or write (exit status 2). `harness:doctor --host antigravity` prints the runtime status and drift
-  for each inspected scope, read-only; the exit status is unchanged. Uninstall applies the receipt-based rules above to these
-  files.
-- **Kept Operator prompts.** If update keeps an installed Operator prompt that still names the previous
-  `npm run harness:preflight` command, update prints a warning. Update the prompt by reinstalling and confirming the
-  template replacement, or by answering yes to the template update prompt on update.
+  name that command: the Operator and External declarative subagent files (`.agents/agents/*.md` or
+  `~/.gemini/config/agents/*.md`) use it, not the checkout command. Install and update both write the runtime before the
+  successor receipt is finalized; install refuses a locally modified or unowned runtime file before any prompt (exit status
+  2, nothing written). Update lists the runtime files in its preview and asks before replacing a locally modified or
+  unowned file (default No; declining stops the whole update with exit status 0 and writes nothing). A second update with an
+  unchanged runtime is a no-op for the runtime files. An install without a harness version stamp stops before any prompt or
+  write (exit status 2). `harness:doctor --host antigravity` prints the runtime status and drift for each inspected scope,
+  read-only; the exit status is unchanged. Uninstall applies the receipt-based rules above to these files.
+- **Kept Operator prompts & `npm run harness:preflight` rules (ADR-014 D7).** On OpenCode `harness:update`, owned previous
+  `npm run harness:preflight` permission rules are replaced only when the new Operator prompt is accepted (or the kept
+  Operator prompt no longer names `npm run harness:preflight`). Keeping an existing Operator prompt that still names
+  `npm run harness:preflight` keeps those matching old rules so the prompt and permissions remain aligned, and the preview
+  shows which will happen.
+- **`harness:deploy-prompts` checks runtime and permissions.** `npm run harness:deploy-prompts` does not deploy the
+  preflight runtime or migrate permissions; if the installed runtime is missing/unmatched or Operator permissions still use
+  the old `npm run harness:preflight` rules (or lack the installed command allow rule), `deploy-prompts` exits 1 without
+  writing anything and directs you to run `npm run harness:update` first.
 
 ## Base ref and trust model
 

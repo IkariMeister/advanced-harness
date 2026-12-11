@@ -548,7 +548,7 @@ test('a Codex directory swapped for a same-content link is refused, leaving its 
   assert.ok(existsSync(join(outside, '.advanced-harness-state.json')));
 });
 
-test('Codex uninstall after a role-process install removes the codex-global runtime folder and its receipt entries, leaving no runtime file (ADR-012 D5, #265 U3.4)', async t => {
+test('Codex uninstall after a role-process install removes the codex-global runtime folder and its receipt entries, leaving no runtime file (ADR-014 D5, #265 U3.4)', async t => {
   const box = sandbox(t);
   await install(box);
   const folder = preflightRuntimeFolder({ host: 'codex', scope: 'global', home: box.home });

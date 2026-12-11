@@ -7,6 +7,7 @@ import { runInstallerFlow } from '../src/installer-flow.ts';
 import { loadNativeDefinitions, parseConfiguration } from '../src/native-installer.ts';
 import { applyPreflightRuntimeDeployment, planPreflightRuntimeDeployment, planPreflightRuntimeUninstall, preflightRuntimeFolder, preflightRuntimeStatus, prepareOpenCodePreflightRuntime, preparePreflightRuntime, resolveOpenCodePreflightCommand, resolvePreflightCommand, type PreflightRuntimeScope } from '../src/preflight-runtime-install.ts';
 import { PREFLIGHT_RUNTIME_DOC, planPreflightRuntime, sha256Hex } from '../src/preflight-runtime.ts';
+import { canonicalManagedPath } from '../src/installation-receipt.ts';
 import { discoverReceiptChain, validateV2Receipt, type ManagedFileEvidence, type V2Receipt } from '../src/receipt-lineage.ts';
 import type { HostId } from '../src/host-registry.ts';
 import { projectId } from '../src/shared-locations.ts';
@@ -65,7 +66,7 @@ test('the runtime folder is computed from host, scope, project ID, and home with
   assert.throws(() => preflightRuntimeFolder({ host: 'Open Code' as never, scope: 'global', home: '/example/home' }), /host/);
 });
 
-test('the runtime folder follows ADR-012 D2 for claude-code, codex, antigravity, and opencode in each scope', () => {
+test('the runtime folder follows ADR-014 D2 for claude-code, codex, antigravity, and opencode in each scope', () => {
   const home = '/example/home';
   const base = `${home}/.advanced-harness/preflight`;
   const cases: { host: HostId; scope: PreflightRuntimeScope; projectId?: string; folder: string }[] = [
@@ -83,7 +84,7 @@ test('the runtime folder follows ADR-012 D2 for claude-code, codex, antigravity,
   }
 });
 
-test('the uninstall folder pattern accepts the ADR-012 D2 folder of every host and scope and rejects other names', () => {
+test('the uninstall folder pattern accepts the ADR-014 D2 folder of every host and scope and rejects other names', () => {
   const home = '/example/home';
   const names = [
     'claude-code-project-harness-0a1b2c3d', 'claude-code-global', 'codex-global',
@@ -331,7 +332,7 @@ test('install mode still refuses a foreign or locally modified runtime file, wit
   assert.deepEqual(listFiles(home), before);
 });
 
-test('a non-OpenCode runtime without a harness version stamp stops before any write (ADR-012 D3, #265 H6)', t => {
+test('a non-OpenCode runtime without a harness version stamp stops before any write (ADR-014 D3, #265 H6)', t => {
   const home = makeTempRoot('preflight-stamp-home-');
   t.after(() => rmSync(home, { recursive: true, force: true }));
   for (const missing of [undefined, { version: '', commit: 'c'.repeat(40) }, { version: '1.0.0', commit: ' ' }]) {
@@ -446,7 +447,7 @@ test('an OpenCode install writes the runtime folder and records digest-only pref
   assert.ok(output.some(line => line.includes(`(0 new, 0 replaced, ${expectedCount} unchanged)`)), output.join('\n'));
 });
 
-test('an owned npm preflight rule from before ADR-012 is replaced without a prompt and shown in the preview (D7)', async t => {
+test('an owned npm preflight rule from before ADR-014 is replaced without a prompt and shown in the preview (D7)', async t => {
   const root = makeTempRoot('preflight-d7-replace-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const project = join(root, 'project');
@@ -472,5 +473,89 @@ test('an owned npm preflight rule from before ADR-012 is replaced without a prom
   const permissions = (config.agents as Record<string, { permissions: { action: string; resource: string; effect: string }[] }>).operator!.permissions;
   assert.ok(!permissions.some(rule => rule.resource.startsWith('npm run harness:preflight')), 'the exact previous npm rules are removed');
   assert.ok(permissions.some(rule => rule.action === 'shell' && rule.resource === `${command} *` && rule.effect === 'allow'));
-  assert.ok(output.some(line => line.startsWith('Replaced previous npm preflight permission for operator (ADR-012 D7)')), output.join('\n'));
+  assert.ok(output.some(line => line.startsWith('Replaced previous npm preflight permission for operator (ADR-014 D7)')), output.join('\n'));
+});
+
+test('after: { absent: true } is not active ownership across plan, install, update, and status (F-04)', t => {
+  const root = makeTempRoot('preflight-absent-after-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folder = preflightRuntimeFolder({ host: 'opencode', scope: 'global', home: root });
+  const plan = planPreflightRuntime(repoRoot, stamp);
+  const manifestPath = resolve(join(folder, 'runtime.json'));
+  const scriptPath = resolve(join(folder, 'scripts', 'preflight.ts'));
+  mkdirSync(dirname(scriptPath), { recursive: true });
+  writeFileSync(manifestPath, plan.runtimeJson);
+  writeFileSync(scriptPath, 'left on disk\n');
+
+  const priorWithAbsentScript: ManagedFileEvidence[] = [
+    { path: manifestPath, kind: 'preflight-runtime', before: { absent: true }, after: { digest: sha256Hex(Buffer.from(plan.runtimeJson, 'utf8')) } },
+    { path: scriptPath, kind: 'preflight-runtime', before: { digest: 'b'.repeat(64) }, after: { absent: true } },
+  ];
+
+  assert.throws(
+    () => planPreflightRuntimeDeployment(plan, repoRoot, folder, priorWithAbsentScript, { mode: 'install' }),
+    /not owned by this install/
+  );
+  const updated = planPreflightRuntimeDeployment(plan, repoRoot, folder, priorWithAbsentScript, { mode: 'update' });
+  const scriptEntry = updated.files.find(file => file.relativePath === 'scripts/preflight.ts')!;
+  assert.equal(scriptEntry.status, 'foreign', 'an absent after-state is treated as foreign, not modified owned');
+  assert.equal(preflightRuntimeStatus(folder, priorWithAbsentScript), 'unmatched');
+});
+
+test('a zero-byte file is distinct from an absent file in deployment planning and status (F-04)', t => {
+  const root = makeTempRoot('preflight-zero-byte-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folder = preflightRuntimeFolder({ host: 'opencode', scope: 'global', home: root });
+  const plan = planPreflightRuntime(repoRoot, stamp);
+  const initial = planPreflightRuntimeDeployment(plan, repoRoot, folder, [], { mode: 'install' });
+  applyPreflightRuntimeDeployment(initial);
+
+  const scriptPath = resolve(join(folder, 'scripts', 'preflight.ts'));
+  const emptyDigest = sha256Hex(Buffer.alloc(0));
+  const priorZeroByte: ManagedFileEvidence[] = initial.evidence.map(entry =>
+    resolve(entry.path) === scriptPath ? { ...entry, before: { digest: emptyDigest } } : entry
+  );
+  // Zero-byte file on disk vs { absent: true } after-state is not treated as missing.
+  writeFileSync(scriptPath, '');
+  assert.equal(preflightRuntimeStatus(folder, initial.evidence), 'unmatched');
+  const updateZero = planPreflightRuntimeDeployment(plan, repoRoot, folder, priorZeroByte, { mode: 'update' });
+  const zeroScript = updateZero.files.find(file => file.relativePath === 'scripts/preflight.ts')!;
+  assert.equal(zeroScript.status, 'modified');
+  assert.equal(zeroScript.currentDigest, emptyDigest);
+
+  // Absent file after deletion is planned as `new` (and { absent: true } before-state is distinct from { digest: emptyDigest }).
+  rmSync(scriptPath);
+  const updateMissing = planPreflightRuntimeDeployment(plan, repoRoot, folder, priorZeroByte, { mode: 'update' });
+  const missingScript = updateMissing.files.find(file => file.relativePath === 'scripts/preflight.ts')!;
+  assert.equal(missingScript.status, 'new');
+  const evidence = updateMissing.evidence.find(item => resolve(item.path) === scriptPath)!;
+  assert.deepEqual(evidence.before, { absent: true });
+});
+
+test('platform-aware canonical path identity treats differently cased runtime entries as owned on win32 and distinct on linux (F-04)', t => {
+  const root = makeTempRoot('preflight-case-id-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folder = preflightRuntimeFolder({ host: 'opencode', scope: 'global', home: root });
+  const plan = planPreflightRuntime(repoRoot, stamp);
+  const initial = planPreflightRuntimeDeployment(plan, repoRoot, folder, [], { mode: 'install' });
+  applyPreflightRuntimeDeployment(initial);
+
+  assert.equal(canonicalManagedPath('/home/Ada/Runtime.JSON', 'win32'), canonicalManagedPath('/home/ada/runtime.json', 'win32'));
+  assert.notEqual(canonicalManagedPath('/home/Ada/Runtime.json', 'linux'), canonicalManagedPath('/home/ada/runtime.json', 'linux'));
+
+  const alternateCaseManaged: ManagedFileEvidence[] = initial.evidence.map(entry =>
+    entry.path.endsWith('preflight.ts')
+      ? { ...entry, path: entry.path.replace(/preflight\.ts$/, 'Preflight.TS') }
+      : entry.path.endsWith('runtime.json')
+        ? { ...entry, path: entry.path.replace(/runtime\.json$/, 'Runtime.JSON') }
+        : entry
+  );
+
+  const winUpdate = planPreflightRuntimeDeployment(plan, repoRoot, folder, alternateCaseManaged, { mode: 'update', platform: 'win32' });
+  assert.equal(winUpdate.files.find(file => file.relativePath === 'scripts/preflight.ts')?.status, 'identical');
+  assert.equal(preflightRuntimeStatus(folder, alternateCaseManaged, 'win32'), 'present');
+
+  const linuxUpdate = planPreflightRuntimeDeployment(plan, repoRoot, folder, alternateCaseManaged, { mode: 'update', platform: 'linux' });
+  assert.equal(linuxUpdate.files.find(file => file.relativePath === 'scripts/preflight.ts')?.status, 'foreign');
+  assert.equal(preflightRuntimeStatus(folder, alternateCaseManaged, 'linux'), 'unmatched');
 });

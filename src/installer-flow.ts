@@ -171,7 +171,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   for (const source of sources) output(`  ${source.path}`);
   if (!sources.length) output('  None; a new configuration will be created.');
   if (env.OPENCODE_CONFIG_CONTENT || env.OPENCODE_CONFIG) output('Warning: environment config overrides may affect runtime behavior; they are not edited by this installer.');
-  // ADR-012: Operator's preflight command points at the per-install runtime folder. The folder, the command, and the
+  // ADR-014: Operator's preflight command points at the per-install runtime folder. The folder, the command, and the
   // planner output are computed here without writing. A forbidden path throws now; an unfilled placeholder throws in the
   // role loader below. Both happen before the first file write.
   const preflightRuntime = prepareOpenCodePreflightRuntime({ home, scope: scope as 'project' | 'global', ...(project ? { project } : {}), harnessRoot, stamp });
@@ -194,7 +194,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   reconciliation.onPermissionPlan = (role, plan) => { plans[role] = plan; };
   const update = deps.updateConfiguration ?? updateNativeConfiguration;
   let updated = update(original ?? '{}\n', definitions, assignments, setDefault, setLeadModel, replaceModels, reconciliation);
-  // ADR-012 D7: an obsolete owned rule that exactly matches the previous npm preflight form is replaced without a prompt
+  // ADR-014 D7: an obsolete owned rule that exactly matches the previous npm preflight form is replaced without a prompt
   // and is listed in the preview. Every other obsolete owned rule keeps the keep-by-default prompt.
   const replacedPreflightRules: { role: typeof nativeRoles[number]; rule: PermissionRule }[] = [];
   for (const role of nativeRoles) for (const obsolete of plans[role]?.preview.retainedObsolete ?? []) {
@@ -264,7 +264,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   const skillsChanged = [...skillSelections].some(path => skillPlan.some(file => canonicalProcedurePath(file.path) === path && file.status !== 'current'));
   const needsReceipt = configChanged || provenanceChanged || commandsChanged || skillsChanged || runtimeChanged;
   const receipt = needsReceipt ? createSuccessorReceipt(history, original, updated, plans, stamp, { host: 'opencode', ...(combinedManagedFiles.length ? { managedFiles: combinedManagedFiles } : {}) }) : undefined;
-  for (const { role, rule } of replacedPreflightRules) output(`Replaced previous npm preflight permission for ${role} (ADR-012 D7): ${JSON.stringify(rule)} is replaced by the installed preflight command rules.`);
+  for (const { role, rule } of replacedPreflightRules) output(`Replaced previous npm preflight permission for ${role} (ADR-014 D7): ${JSON.stringify(rule)} is replaced by the installed preflight command rules.`);
   output('\nAssignments:');
   for (const role of nativeRoles) {
     const saved = parseConfiguration(updated, target).agents as Record<string, Record<string, unknown>>;

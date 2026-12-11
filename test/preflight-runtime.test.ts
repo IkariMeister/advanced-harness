@@ -10,7 +10,26 @@ import { makeTempRoot } from './temp-directory.ts';
 
 const repoRoot = resolve(import.meta.dirname, '..');
 const stamp = { version: '9.9.9-test', commit: '0123456789abcdef0123456789abcdef01234567' };
-const nodeSkip = Number(process.versions.node.split('.')[0]) === 24 ? false : `requires Node.js 24; running ${process.versions.node}`;
+
+function skipUnlessNode24(t: test.TestContext): boolean {
+  if (Number(process.versions.node.split('.')[0]) === 24) return false;
+  const reason = `requires Node.js 24; running ${process.versions.node}`;
+  t.diagnostic(reason);
+  t.skip(reason);
+  return true;
+}
+
+function copyInstalledRuntime(runtime: string): string {
+  const plan = planPreflightRuntime(repoRoot, stamp);
+  for (const file of plan.files) {
+    const target = join(runtime, ...file.relativePath.split('/'));
+    mkdirSync(dirname(target), { recursive: true });
+    if (file.relativePath === 'package.json') writeFileSync(target, plan.packageJson);
+    else copyFileSync(join(repoRoot, ...file.relativePath.split('/')), target);
+  }
+  writeFileSync(join(runtime, 'runtime.json'), plan.runtimeJson);
+  return join(runtime, 'scripts', 'preflight.ts');
+}
 /** jsonc-parser 3.3.1 files that its `main` entry (lib/umd/main.js) loads through require(), plus package.json. */
 const JSONC_PARSER_PLANNED_FILES = [
   'node_modules/jsonc-parser/lib/umd/impl/edit.js',
@@ -121,29 +140,102 @@ test('the runtime manifest records the stamp, file list with digests, the packag
   assert.ok(!plan.files.some(file => file.relativePath === 'runtime.json'));
 });
 
-test('a copied runtime answers --version and --help from a folder outside any repository', { skip: nodeSkip }, () => {
+test('a copied runtime answers --version and --help from a folder outside any repository', t => {
+  if (skipUnlessNode24(t)) return;
   const runtime = makeTempRoot('preflight-runtime-copy-');
-  try {
-    const plan = planPreflightRuntime(repoRoot, stamp);
-    for (const file of plan.files) {
-      const target = join(runtime, ...file.relativePath.split('/'));
-      mkdirSync(dirname(target), { recursive: true });
-      if (file.relativePath === 'package.json') writeFileSync(target, plan.packageJson);
-      else copyFileSync(join(repoRoot, ...file.relativePath.split('/')), target);
-    }
-    writeFileSync(join(runtime, 'runtime.json'), plan.runtimeJson);
-    const copiedScript = join(runtime, 'scripts', 'preflight.ts');
+  t.after(() => rmSync(runtime, { recursive: true, force: true }));
+  const copiedScript = copyInstalledRuntime(runtime);
 
-    const version = spawnSync(process.execPath, [copiedScript, '--version'], { cwd: runtime, encoding: 'utf8' });
-    assert.equal(version.status, 0, version.stderr);
-    assert.equal(version.stdout.trim(), `${stamp.version} (${stamp.commit})`);
+  const version = spawnSync(process.execPath, [copiedScript, '--version'], { cwd: runtime, encoding: 'utf8' });
+  assert.equal(version.status, 0, version.stderr);
+  assert.equal(version.stdout.trim(), `${stamp.version} (${stamp.commit})`);
 
-    const help = spawnSync(process.execPath, [copiedScript, '--help'], { cwd: runtime, encoding: 'utf8' });
-    assert.equal(help.status, 0, help.stderr);
-    assert.match(help.stdout, /<preflight command> --version/);
-  } finally {
+  const help = spawnSync(process.execPath, [copiedScript, '--help'], { cwd: runtime, encoding: 'utf8' });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /<preflight command> --version/);
+});
+
+test('a copied runtime executes a real --worktree preflight against a standalone linked task worktree with no harness checkout (F-11)', t => {
+  if (skipUnlessNode24(t)) return;
+  const runtime = makeTempRoot('preflight-runtime-exec-');
+  const workspace = makeTempRoot('preflight-exec-repo-');
+  t.after(() => {
     rmSync(runtime, { recursive: true, force: true });
-  }
+    rmSync(workspace, { recursive: true, force: true });
+  });
+  const copiedScript = copyInstalledRuntime(runtime);
+  const originBare = join(workspace, 'origin.git');
+  const canonical = join(workspace, 'canonical');
+  const worktrees = join(workspace, 'worktrees');
+  const taskWorktree = join(worktrees, 'task-265');
+  mkdirSync(originBare, { recursive: true });
+  mkdirSync(join(canonical, 'src'), { recursive: true });
+  mkdirSync(join(canonical, 'test'), { recursive: true });
+  mkdirSync(join(workspace, 'memory'), { recursive: true });
+  writeFileSync(join(workspace, 'memory', 'MEMORY.md'), '# Memory\n');
+  mkdirSync(worktrees, { recursive: true });
+
+  const git = (cwd: string, args: string[]) => {
+    const res = spawnSync('git', args, { cwd, encoding: 'utf8' });
+    assert.equal(res.status, 0, `git ${args.join(' ')} failed: ${res.stderr}`);
+    return res.stdout.trim();
+  };
+
+  git(originBare, ['init', '--bare', '-b', 'main']);
+  git(canonical, ['init', '-b', 'main']);
+  git(canonical, ['config', 'user.name', 'Test User']);
+  git(canonical, ['config', 'user.email', 'test@example.com']);
+  git(canonical, ['remote', 'add', 'origin', originBare]);
+  writeFileSync(
+    join(canonical, 'AGENTS.md'),
+    [
+      '<!-- advanced-harness:project:start -->',
+      '```json',
+      JSON.stringify({
+        version: 1,
+        baseBranch: 'main',
+        shell: 'bash',
+        checks: {
+          build: { status: 'unconfigured' },
+          lint: { status: 'unconfigured' },
+          unit: { status: 'unconfigured' },
+          roborazzi: { status: 'unconfigured' },
+          runtime: { status: 'unconfigured' },
+          e2e: { status: 'unconfigured' },
+        },
+        device: { preference: 'ask' },
+        worktreeDirectory: worktrees.replace(/\\/g, '/'),
+        memoryPath: join(workspace, 'memory', 'MEMORY.md').replace(/\\/g, '/'),
+      }),
+      '```',
+      '<!-- advanced-harness:project:end -->',
+      '',
+    ].join('\n')
+  );
+  writeFileSync(join(canonical, 'src', 'app.ts'), 'export const value = 1;\n');
+  writeFileSync(join(canonical, 'test', 'app.test.ts'), 'export const tested = 1;\n');
+  git(canonical, ['add', '.']);
+  git(canonical, ['commit', '-m', 'initial']);
+  git(canonical, ['push', '-u', 'origin', 'main']);
+  git(canonical, ['remote', 'set-head', 'origin', 'main']);
+  git(canonical, ['worktree', 'add', '-b', 'feat/265', taskWorktree, 'main']);
+  git(taskWorktree, ['config', 'user.name', 'Test User']);
+  git(taskWorktree, ['config', 'user.email', 'test@example.com']);
+  writeFileSync(join(taskWorktree, 'src', 'app.ts'), 'export const value = 2;\n');
+  writeFileSync(join(taskWorktree, 'test', 'app.test.ts'), 'export const tested = 2;\n');
+  git(taskWorktree, ['add', '.']);
+  git(taskWorktree, ['commit', '-m', 'task 265 change']);
+
+  const run = spawnSync(
+    process.execPath,
+    [copiedScript, '--worktree', taskWorktree, '--base', 'main', '--task', '265', '--json'],
+    { cwd: runtime, encoding: 'utf8' }
+  );
+  assert.equal(run.status, 0, `stderr:\n${run.stderr}\nstdout:\n${run.stdout}`);
+  const parsed = JSON.parse(run.stdout) as { approved: boolean; blocking: string[]; checks: { id: string; status: string }[] };
+  assert.equal(parsed.approved, true, run.stdout);
+  assert.deepEqual(parsed.blocking, []);
+  assert.ok(parsed.checks.some(check => check.id === 'worktree-boundary' && check.status === 'pass'), run.stdout);
 });
 
 test('--version prints the deps-provided stamp and runs no preflight', async () => {

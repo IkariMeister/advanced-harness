@@ -279,3 +279,82 @@ test('the doctor with an unreadable install receipt prints the status and no dri
   ]);
   assert.deepEqual(snapshot(fixture.root), before, 'nothing is written');
 });
+
+test('uninstall reports prior content recorded, no recorded digest, not active ownership, and changed before removal keep reasons (F-04)', t => {
+  const root = makeTempRoot('preflight-uninstall-reasons-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folder = join(root, '.advanced-harness', 'preflight', 'opencode-project-reasons');
+  const manifest = resolve(join(folder, 'runtime.json'));
+  const priorContent = resolve(join(folder, 'scripts', 'prior.ts'));
+  const noDigest = resolve(join(folder, 'scripts', 'nodigest.ts'));
+  const inactiveOnDisk = resolve(join(folder, 'scripts', 'retired-present.ts'));
+  const inactiveAbsent = resolve(join(folder, 'scripts', 'retired-absent.ts'));
+  const changedLater = resolve(join(folder, 'scripts', 'changed-later.ts'));
+  mkdirSync(dirname(priorContent), { recursive: true });
+  writeFileSync(manifest, '{"v":1}\n');
+  writeFileSync(priorContent, 'prior\n');
+  writeFileSync(noDigest, 'nodigest\n');
+  writeFileSync(inactiveOnDisk, 'foreign-now\n');
+  writeFileSync(changedLater, 'before-plan\n');
+
+  const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+  const managed: ManagedFileEvidence[] = [
+    { path: manifest, kind: 'preflight-runtime', before: { absent: true }, after: { digest: digest('{"v":1}\n') } },
+    { path: priorContent, kind: 'preflight-runtime', before: { digest: digest('original\n') }, after: { digest: digest('prior\n') } },
+    { path: noDigest, kind: 'preflight-runtime', before: { absent: true }, after: {} },
+    { path: inactiveOnDisk, kind: 'preflight-runtime', before: { digest: digest('old\n') }, after: { absent: true } },
+    { path: inactiveAbsent, kind: 'preflight-runtime', before: { digest: digest('old\n') }, after: { absent: true } },
+    { path: changedLater, kind: 'preflight-runtime', before: { absent: true }, after: { digest: digest('before-plan\n') } },
+  ];
+
+  const plan = planPreflightRuntimeUninstall(managed);
+  assert.deepEqual(plan.remove.map(item => item.path).sort(), [changedLater, manifest].sort());
+  assert.deepEqual(plan.kept, [
+    { path: priorContent, reason: 'prior content recorded' },
+    { path: noDigest, reason: 'no recorded digest' },
+    { path: inactiveOnDisk, reason: 'not active ownership' },
+  ]);
+
+  // Mutate an owned removable file after planning and before apply: kept cleanly with `changed before removal`.
+  writeFileSync(changedLater, 'mutated-after-plan\n');
+  const applied = applyPreflightRuntimeUninstall(plan);
+  assert.deepEqual(applied.removed, [manifest]);
+  assert.equal(applied.kept.some(item => item.path === changedLater && item.reason === 'changed before removal'), true);
+  assert.equal(readFileSync(changedLater, 'utf8'), 'mutated-after-plan\n');
+  assert.equal(existsSync(manifest), false);
+});
+
+test('uninstall distinguishes zero-byte owned files from absent after-states and uses platform path identity (F-04)', t => {
+  const root = makeTempRoot('preflight-uninstall-empty-and-case-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const folder = join(root, '.advanced-harness', 'preflight', 'opencode-global');
+  const emptyOwned = resolve(join(folder, 'scripts', 'empty.ts'));
+  const absentAfterEmpty = resolve(join(folder, 'scripts', 'was-empty-now-absent.ts'));
+  const casedFile = resolve(join(folder, 'scripts', 'casecheck.ts'));
+  mkdirSync(dirname(emptyOwned), { recursive: true });
+  writeFileSync(join(folder, 'runtime.json'), '{"v":1}\n');
+  writeFileSync(emptyOwned, '');
+  writeFileSync(absentAfterEmpty, '');
+  writeFileSync(casedFile, 'case\n');
+
+  const emptyDigest = createHash('sha256').update(Buffer.alloc(0)).digest('hex');
+  const runtimeDigest = createHash('sha256').update('{"v":1}\n').digest('hex');
+  const caseDigest = createHash('sha256').update('case\n').digest('hex');
+  const managed: ManagedFileEvidence[] = [
+    { path: resolve(join(folder, 'runtime.json')), kind: 'preflight-runtime', before: { absent: true }, after: { digest: runtimeDigest } },
+    { path: emptyOwned, kind: 'preflight-runtime', before: { absent: true }, after: { digest: emptyDigest } },
+    { path: absentAfterEmpty, kind: 'preflight-runtime', before: { digest: emptyDigest }, after: { absent: true } },
+    { path: casedFile.replace(/casecheck\.ts$/, 'CaseCheck.TS'), kind: 'preflight-runtime', before: { absent: true }, after: { digest: caseDigest } },
+  ];
+
+  // On win32, CaseCheck.TS in receipt matches casecheck.ts on disk; zero-byte absentAfterEmpty is kept as not active ownership.
+  const winPlan = planPreflightRuntimeUninstall(managed, 'win32');
+  assert.equal(winPlan.remove.some(item => item.path === emptyOwned), true, 'owned zero-byte file is removed');
+  assert.deepEqual(winPlan.kept, [{ path: absentAfterEmpty, reason: 'not active ownership' }]);
+  assert.equal(winPlan.kept.some(item => item.reason === 'not receipt-owned'), false, 'CaseCheck.TS owns casecheck.ts on win32');
+  const linuxPlan = planPreflightRuntimeUninstall(managed, 'linux');
+  assert.equal(linuxPlan.kept.some(item => item.reason === 'not active ownership' && item.path === absentAfterEmpty), true);
+  // Note: on a case-insensitive host filesystem (macOS APFS), existsSync('CaseCheck.TS') matches casecheck.ts while
+  // canonicalManagedPath('linux') distinguishes the strings, so linuxPlan reports CaseCheck.TS vs casecheck.ts separately.
+  assert.equal(linuxPlan.kept.some(item => item.reason === 'not receipt-owned'), true);
+});

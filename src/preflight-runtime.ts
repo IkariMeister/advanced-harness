@@ -4,7 +4,7 @@ import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import type { HarnessVersionStamp } from './receipt-lineage.ts';
 
 /**
- * Pure planner for the installed preflight runtime (ADR-012). It reads the harness checkout and returns the
+ * Pure planner for the installed preflight runtime (ADR-014). It reads the harness checkout and returns the
  * files, the generated package.json text, and the runtime.json manifest. It never writes; copying is a separate step.
  */
 export const PREFLIGHT_RUNTIME_ENTRY = 'scripts/preflight.ts';

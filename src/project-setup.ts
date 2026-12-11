@@ -9,7 +9,7 @@ import { createSharedLocations, defaultLocations, describeLocationPlan, emptyLoc
 import { finishGitExclude, previewGitExclude } from './git-exclude.ts';
 import { DEFAULT_PREFLIGHT_CONFIG, validatePreflightConfig } from './preflight/policy.ts';
 
-// Moved to project-profile.ts (ADR-012 D1); re-exported so existing importers keep working.
+// Moved to project-profile.ts (ADR-014 D1); re-exported so existing importers keep working.
 export { checkNames, linkedContextSelection, locateProjectContext, readLocalProjectContext, recordedLocations, resolveProjectLocations, validateProfile } from './project-profile.ts';
 export type { AdditionalCheck, CheckName, LocatedContext, LocalProjectContextResult, ProjectCheck, ProjectProfile } from './project-profile.ts';
 

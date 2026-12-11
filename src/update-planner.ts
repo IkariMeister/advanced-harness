@@ -51,7 +51,7 @@ export function computeUnifiedDiff(oldText: string, newText: string): string[] {
 }
 
 /**
- * `removeObsolete` names obsolete owned rules the caller has decided to remove (ADR-012 D7 automatic replacement).
+ * `removeObsolete` names obsolete owned rules the caller has decided to remove (ADR-014 D7 automatic replacement).
  * Every other obsolete rule is retained.
  */
 export function planUpdate(

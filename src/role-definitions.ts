@@ -18,8 +18,12 @@ export interface RoleDefinition {
 
 /** Template token in role sources standing for the whole preflight command, including its `--` separator. */
 export const preflightPlaceholder = '{{harness-preflight}}';
+/** Template token in role sources standing for the authoritative preflight handoff guide location. */
+export const preflightGuidePlaceholder = '{{harness-preflight-guide}}';
 /** Preflight command used when no installed command is supplied (repository and non-OpenCode output). */
 export const defaultPreflightCommand = 'npm run harness:preflight --';
+/** Handoff guide location used when no installed preflight runtime command is supplied. */
+export const defaultPreflightGuide = '`docs/preflight.md` in the matching confirmed harness checkout';
 /** Characters a supplied preflight path may never contain: quotes, OpenCode glob characters, and shell-control characters. */
 const forbiddenPreflightCharacters = /[*?&`\r\n><$;|{}"]/;
 const absoluteForwardSlashPath = /^(?:\/|[A-Za-z]:\/)/;
@@ -32,11 +36,22 @@ function checkPreflightPath(path: string): void {
 
 /**
  * Installed Operator command for a preflight runtime folder whose script is `<folder>/scripts/preflight.ts`. The node
- * form is the same for every host; only the folder differs (ADR-012 D2).
+ * form is the same for every host; only the folder differs (ADR-014 D2).
  */
 export function installedPreflightCommand(harnessRoot: string): string {
   checkPreflightPath(harnessRoot);
   return `node "${harnessRoot}/scripts/preflight.ts"`;
+}
+
+/**
+ * Installed preflight handoff guide path (`<folder>/docs/preflight.md`) when `command` targets an installed runtime,
+ * or the checkout-relative guide when using the checkout command (ADR-014 D9).
+ */
+export function installedPreflightGuide(command: string): string {
+  checkPreflightCommand(command);
+  const node = /^node "([^"]+)\/scripts\/preflight\.ts"$/.exec(command);
+  if (node) return `\`${node[1]}/docs/preflight.md\``;
+  return defaultPreflightGuide;
 }
 
 /** Previous name of `installedPreflightCommand`, kept so existing callers keep working. Same function object. */
@@ -54,30 +69,32 @@ export function checkPreflightCommand(command: string): void {
   if (forbiddenPreflightCharacters.test(command)) throw new Error('Unsafe preflight command: it contains forbidden characters.');
 }
 
-/** Shell-control guards the previous npm preflight form placed after its base pattern (ADR-012 D7). */
+/** Shell-control guards the previous npm preflight form placed after its base pattern (ADR-014 D7). */
 const previousNpmPreflightGuards = ['&', '`', '\n', '\r', '>', '<', '$', ';', '|'];
-/** The exact owned Operator rules that the previous npm preflight form generated (ADR-012 D7). */
+/** The exact owned Operator rules that the previous npm preflight form generated (ADR-014 D7). */
 const previousNpmPreflightRules: readonly { action: string; resource: string; effect: string }[] = [
   { action: 'shell', resource: 'npm run harness:preflight -- *', effect: 'allow' },
   ...previousNpmPreflightGuards.map(character => ({ action: 'shell', resource: `npm run harness:preflight -- *${character}*`, effect: 'ask' })),
 ];
 
 /**
- * True only for an obsolete owned rule that exactly matches a rule the previous npm preflight form generated (ADR-012 D7).
+ * True only for an obsolete owned rule that exactly matches a rule the previous npm preflight form generated (ADR-014 D7).
  * Anything else, including a similar pattern, is not replaced automatically.
  */
 export function isPreviousNpmPreflightRule(rule: { action: string; resource: string; effect: string }): boolean {
   return previousNpmPreflightRules.some(prior => prior.action === rule.action && prior.resource === rule.resource && prior.effect === rule.effect);
 }
 
-/** Substitutes the placeholder in an already-parsed value; the value is never substituted as raw text. */
+/** Substitutes the command and guide placeholders in an already-parsed value; the value is never substituted as raw text. */
 export function substitutePreflightCommand(value: string, command: string): string {
   checkPreflightCommand(command);
-  return value.split(preflightPlaceholder).join(command);
+  return value
+    .split(preflightPlaceholder).join(command)
+    .split(preflightGuidePlaceholder).join(installedPreflightGuide(command));
 }
 
 function assertFilled(value: string, source: string): string {
-  if (value.includes(preflightPlaceholder)) throw new Error(`Unfilled preflight placeholder in ${source}`);
+  if (value.includes(preflightPlaceholder) || value.includes(preflightGuidePlaceholder)) throw new Error(`Unfilled preflight placeholder in ${source}`);
   return value;
 }
 

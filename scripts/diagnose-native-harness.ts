@@ -114,7 +114,7 @@ if (args.includes('--help')) {
               allOk = false;
             }
           }
-          // Read-only (ADR-012): the installed preflight runtime of each inspected scope. Writes nothing.
+          // Read-only (ADR-014): the installed preflight runtime of each inspected scope. Writes nothing.
           const runtimeBackupParent = process.env.ADVANCED_HARNESS_RECOVERY_DIR || join(homedir(), 'Projects', 'advanced-harness-backups');
           for (const runtimeScope of (scope ? [scope] : ['global', 'project']) as PreflightRuntimeScope[]) {
             try {
@@ -142,7 +142,7 @@ if (args.includes('--help')) {
           const diag = await diagnoseHost(host, { ...(scope === 'global' ? {} : { project: directory }), ...(scope ? { scope } : {}) });
           printHostDiagnosticReport(diag);
           if (!diag.ok) allOk = false;
-          // Read-only (ADR-012): the installed Codex preflight runtime. Codex installs at global scope only. Writes nothing and does not change the exit status.
+          // Read-only (ADR-014): the installed Codex preflight runtime. Codex installs at global scope only. Writes nothing and does not change the exit status.
           if (host === 'codex' && (!scope || scope === 'global')) {
             try {
               const report = diagnoseCodexPreflightRuntime({ home: homedir(), recoveryDirectory: process.env.ADVANCED_HARNESS_RECOVERY_DIR });
@@ -151,7 +151,7 @@ if (args.includes('--help')) {
               console.log('Preflight runtime (global): not verified; the receipt target or folder could not be resolved. No writes made.');
             }
           }
-          // Read-only (ADR-012 D4): the installed Antigravity preflight runtime of each inspected scope. Writes nothing and does not change the exit status.
+          // Read-only (ADR-014 D4): the installed Antigravity preflight runtime of each inspected scope. Writes nothing and does not change the exit status.
           if (host === 'antigravity') {
             for (const runtimeScope of (scope ? [scope] : ['global', 'project']) as PreflightRuntimeScope[]) {
               try {
@@ -167,7 +167,7 @@ if (args.includes('--help')) {
               }
             }
           }
-          // Read-only (ADR-012 D4): the installed Claude Code preflight runtime of each inspected scope. Writes nothing and does not change the exit status.
+          // Read-only (ADR-014 D4): the installed Claude Code preflight runtime of each inspected scope. Writes nothing and does not change the exit status.
           if (host === 'claude-code') {
             for (const runtimeScope of (scope ? [scope] : ['global', 'project']) as PreflightRuntimeScope[]) {
               try {

@@ -1,6 +1,6 @@
 import { parse, parseTree, type Node, type ParseError } from 'jsonc-parser';
 
-// Leaf module: JSONC configuration parsing. It imports only jsonc-parser so the installed preflight runtime can use it (ADR-012 D1).
+// Leaf module: JSONC configuration parsing. It imports only jsonc-parser so the installed preflight runtime can use it (ADR-014 D1).
 
 function object(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value);

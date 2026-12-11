@@ -98,7 +98,7 @@ export function deployPrompts(
   backupParent: string,
   options: {
     definitionsDirectory?: string;
-    /** Installed Operator preflight command (ADR-012); omitted, the npm default is used. */
+    /** Installed Operator preflight command (ADR-014); omitted, the npm default is used. */
     preflightCommand?: string;
     reviewedPlan?: PromptDeploymentPlan;
     deps?: PromptDeployDependencies;

@@ -7,10 +7,13 @@ import { nativeRoles } from '../src/native-role-types.ts';
 import {
   checkPreflightCommand,
   defaultPreflightCommand,
+  defaultPreflightGuide,
   installedPreflightCommand,
+  installedPreflightGuide,
   loadRoleDefinition,
   loadRoleDefinitions,
   openCodePreflightCommand,
+  preflightGuidePlaceholder,
   preflightPlaceholder,
   substitutePreflightCommand
 } from '../src/role-definitions.ts';
@@ -66,10 +69,12 @@ test('default loader output keeps the previous npm preflight patterns and prompt
   const definitions = loadRoleDefinitions(agentsDirectory);
   for (const role of nativeRoles) {
     assert.equal(definitions[role].preflightCommand, defaultPreflightCommand, role);
-    assert.ok(!definitions[role].instructions.includes(preflightPlaceholder), `${role} instructions are substituted`);
+    assert.ok(!definitions[role].instructions.includes(preflightPlaceholder), `${role} instructions command substituted`);
+    assert.ok(!definitions[role].instructions.includes(preflightGuidePlaceholder), `${role} instructions guide substituted`);
   }
   assert.deepEqual(nativePatternValues(definitions.operator.deployment.opencode.policy.rules).filter(value => value.includes('harness:preflight')), previousPreflightPatterns);
-  assert.ok(definitions.operator.instructions.includes('Run `npm run harness:preflight -- --worktree <path> --base <confirmed-base> --task <key> --json` from the confirmed'));
+  assert.ok(definitions.operator.instructions.includes('Run `npm run harness:preflight -- --worktree <path> --base <confirmed-base> --task <key> --json`, targeting'));
+  assert.ok(definitions.operator.instructions.includes(defaultPreflightGuide));
   const compiled = compileOpenCodeRole(definitions.operator);
   assert.deepEqual(compiled.diagnostics, []);
   const permissions = compiled.definition!.permissions as { action: string; resource: string; effect: string }[];
@@ -82,15 +87,21 @@ test('placeholder substitution happens after YAML parse and fills instructions a
   const definition = loadRoleDefinition(operatorSource, 'operator', 'operator.md', installedCommand);
   assert.equal(definition.preflightCommand, installedCommand);
   assert.ok(definition.instructions.includes(`Run \`${installedCommand} --worktree <path>`));
+  assert.ok(definition.instructions.includes(`\`${installedCommand} --version\``));
+  assert.ok(definition.instructions.includes(`\`${installedRoot}/docs/preflight.md\``));
+  assert.ok(!definition.instructions.includes('confirmed harness checkout'));
   assert.ok(nativePatternValues(definition.deployment.opencode.policy.rules).includes(`${installedCommand} *`));
 });
 
 test('an unfilled or empty preflight placeholder fails closed', () => {
   assert.throws(() => loadRoleDefinition(leadSource.replace(/description: .+/, 'description: "Run {{harness-preflight}} first"'), 'lead'), /Unfilled preflight placeholder/);
+  assert.throws(() => loadRoleDefinition(leadSource.replace(/description: .+/, 'description: "Read {{harness-preflight-guide}} first"'), 'lead'), /Unfilled preflight placeholder/);
   assert.throws(() => substitutePreflightCommand(`run ${preflightPlaceholder}`, ''), /must not be empty/);
   assert.throws(() => substitutePreflightCommand(`run ${preflightPlaceholder}`, '   '), /must not be empty/);
   assert.throws(() => loadRoleDefinition(leadSource, 'lead', 'lead.md', ''), /must not be empty/);
   assert.throws(() => substitutePreflightCommand(`run ${preflightPlaceholder}`, preflightPlaceholder), /forbidden characters/);
+  assert.equal(installedPreflightGuide(defaultPreflightCommand), defaultPreflightGuide);
+  assert.equal(installedPreflightGuide(installedCommand), `\`${installedRoot}/docs/preflight.md\``);
 });
 
 test('unsafe preflight paths and commands are rejected and safe ones pass', () => {
@@ -191,15 +202,26 @@ test('an installed OpenCode command whose path contains % or ^ is accepted under
   }
 });
 
-test('roles other than operator are unchanged by an installed preflight command', () => {
+test('handoff roles receive the installed guide and --version while non-handoff roles and non-operator permissions are unchanged', () => {
   const defaults = loadRoleDefinitions(agentsDirectory);
   const installed = loadRoleDefinitions(agentsDirectory, installedCommand);
+  const handoffRoles = new Set(['lead', 'operator', 'external', 'reviewer', 'qa']);
   for (const role of nativeRoles) {
-    if (role === 'operator') continue;
     const source = readFileSync(new URL(`../agents/${role}.md`, import.meta.url), 'utf8');
-    assert.ok(!source.includes(preflightPlaceholder), `${role} source has no preflight placeholder`);
-    assert.equal(installed[role].instructions, defaults[role].instructions, `${role} instructions`);
-    assert.deepEqual(installed[role].deployment, defaults[role].deployment, `${role} deployment and permissions`);
+    if (handoffRoles.has(role)) {
+      assert.ok(source.includes(preflightPlaceholder), `${role} source uses command placeholder for --version or run`);
+      assert.ok(source.includes(preflightGuidePlaceholder), `${role} source uses guide placeholder`);
+      assert.ok(installed[role].instructions.includes(`\`${installedRoot}/docs/preflight.md\``), `${role} installed instructions point to installed guide`);
+      assert.ok(installed[role].instructions.includes(`\`${installedCommand} --version\``), `${role} installed instructions point to installed --version`);
+      assert.ok(!installed[role].instructions.includes('confirmed harness checkout'), `${role} installed instructions drop checkout requirement`);
+    } else {
+      assert.ok(!source.includes(preflightPlaceholder), `${role} source has no preflight placeholder`);
+      assert.ok(!source.includes(preflightGuidePlaceholder), `${role} source has no guide placeholder`);
+      assert.equal(installed[role].instructions, defaults[role].instructions, `${role} instructions`);
+    }
+    if (role !== 'operator') {
+      assert.deepEqual(installed[role].deployment, defaults[role].deployment, `${role} deployment and permissions`);
+    }
   }
-  assert.notDeepEqual(installed.operator.deployment, defaults.operator.deployment, 'operator is the only role that receives the installed command');
+  assert.notDeepEqual(installed.operator.deployment, defaults.operator.deployment, 'operator is the only role whose permissions receive the installed command');
 });

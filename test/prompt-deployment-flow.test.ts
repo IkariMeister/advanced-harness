@@ -1,14 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { makeTempRoot } from './temp-directory.ts';
 import { runPromptDeploymentFlow } from '../src/prompt-deployment-flow.ts';
 import { parsePromptDeploymentArgs } from '../src/prompt-deployment-cli.ts';
 import { nativeRoles, parseConfiguration, type NativeDefinition } from '../src/native-installer.ts';
 import { saveInstallation } from '../src/native-installer.ts';
-import { finalizeSuccessor, writePendingSuccessor } from '../src/receipt-lineage.ts';
+import { applyPreflightRuntimeDeployment, planPreflightRuntimeDeployment, resolveOpenCodePreflightCommand } from '../src/preflight-runtime-install.ts';
+import { planPreflightRuntime } from '../src/preflight-runtime.ts';
+import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, writePendingSuccessor } from '../src/receipt-lineage.ts';
 
+const repoRoot = resolve(import.meta.dirname, '..');
 const definitions = Object.fromEntries(nativeRoles.map(role => [role, { description: `new ${role}`, system: `new system ${role}` }])) as Record<typeof nativeRoles[number], NativeDefinition>;
 
 test('CLI argument adapter maps explicit option flags to production flow fields', () => {
@@ -16,6 +19,13 @@ test('CLI argument adapter maps explicit option flags to production flow fields'
     scope: 'global', project: 'D:/project', config: 'D:/config.json'
   });
 });
+function seedRuntimeForTarget(root: string, scope: 'project' | 'global', project?: string) {
+  const { folder, command } = resolveOpenCodePreflightCommand({ home: root, scope, ...(project ? { project } : {}) });
+  const plan = planPreflightRuntime(repoRoot, { version: '0.5.0-test', commit: '1'.repeat(40) });
+  const deployment = planPreflightRuntimeDeployment(plan, repoRoot, folder);
+  applyPreflightRuntimeDeployment(deployment);
+  return { folder, command, deployment };
+}
 function fixture(t: { after(fn: () => void): void }) {
   const root = makeTempRoot('prompt-flow-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -23,12 +33,21 @@ function fixture(t: { after(fn: () => void): void }) {
   const target = join(project, 'opencode.json');
   const global = join(root, 'global');
   const backup = join(root, 'backups');
-  const agents = Object.fromEntries(nativeRoles.map(role => [role, { description: 'old', system: 'old', model: `custom/${role}#low`, permissions: [{ action: 'shell', resource: '*', effect: 'deny' }] }]));
+  const runtime = seedRuntimeForTarget(root, 'project', project);
+  const preflightCommand = runtime.command;
+  const agents = Object.fromEntries(nativeRoles.map(role => [role, {
+    description: 'old',
+    system: 'old',
+    model: `custom/${role}#low`,
+    permissions: role === 'operator'
+      ? [{ action: 'shell', resource: `${preflightCommand} *`, effect: 'allow' }]
+      : [{ action: 'shell', resource: '*', effect: 'deny' }],
+  }]));
   const original = JSON.stringify({ agents }, null, 2);
   mkdirSync(project, { recursive: true });
   mkdirSync(global, { recursive: true });
   writeFileSync(target, original);
-  return { root, project, target, global, backup, original };
+  return { root, project, target, global, backup, original, preflightCommand, runtime };
 }
 
 test('actual prompt deployment flow cancellation causes no config, backup, or receipt writes', async t => {
@@ -45,8 +64,11 @@ test('actual prompt deployment flow cancellation causes no config, backup, or re
 
 test('actual flow retries invalid scope and uses project default on Enter; alternate global target is selected', async t => {
   const f = fixture(t); const globalTarget = join(f.global, 'opencode', 'opencode.json');
+  const { command: globalCommand } = seedRuntimeForTarget(f.root, 'global');
+  const globalConfig = JSON.parse(f.original);
+  globalConfig.agents.operator.permissions = [{ action: 'shell', resource: `${globalCommand} *`, effect: 'allow' }];
   mkdirSync(join(f.global, 'opencode'), { recursive: true });
-  writeFileSync(globalTarget, f.original);
+  writeFileSync(globalTarget, JSON.stringify(globalConfig, null, 2));
   const prompts: Array<[string, string | undefined]> = [];
   const answers = ['bogus', 'global', 'deploy'];
   await runPromptDeploymentFlow({ config: globalTarget }, {
@@ -117,4 +139,66 @@ test('actual flow keeps pending/save/finalization failures explicit', async t =>
       assert.ok(readdirSync(join(f.backup, backupDirectories[0]!.name)).includes('opencode.json'));
     }
   }
+});
+
+test('deploy-prompts stops and redirects to harness:update when the runtime is missing or unmatched, or when old npm rules remain', async t => {
+  // 1. Missing preflight runtime
+  const missing = fixture(t);
+  const missingFolder = resolveOpenCodePreflightCommand({ home: missing.root, scope: 'project', project: missing.project }).folder;
+  rmSync(missingFolder, { recursive: true, force: true });
+  const missingErrors: string[] = [];
+  const missingCode = await runPromptDeploymentFlow({ scope: 'project', project: missing.project, config: missing.target }, {
+    cwd: missing.root, home: missing.root, xdgConfigHome: missing.global, environment: { ADVANCED_HARNESS_RECOVERY_DIR: missing.backup },
+    loadDefinitions: () => definitions,
+    ask: async () => { throw new Error('must not prompt when runtime is missing'); },
+    output: () => {},
+    error: msg => missingErrors.push(msg),
+  });
+  assert.equal(missingCode, 1);
+  assert.ok(missingErrors.some(msg => msg.includes('Preflight runtime is missing or does not match')), missingErrors.join('\n'));
+  assert.ok(missingErrors.some(msg => msg.includes('npm run harness:update')), missingErrors.join('\n'));
+  assert.equal(readFileSync(missing.target, 'utf8'), missing.original);
+  assert.equal(existsSync(missing.backup), false);
+
+  // 2. Old npm run harness:preflight rules still present
+  const oldRules = fixture(t);
+  const oldParsed = JSON.parse(oldRules.original);
+  oldParsed.agents.operator.permissions = [{ action: 'shell', resource: 'npm run harness:preflight -- *', effect: 'allow' }];
+  const oldText = JSON.stringify(oldParsed, null, 2);
+  writeFileSync(oldRules.target, oldText);
+  const oldErrors: string[] = [];
+  const oldCode = await runPromptDeploymentFlow({ scope: 'project', project: oldRules.project, config: oldRules.target }, {
+    cwd: oldRules.root, home: oldRules.root, xdgConfigHome: oldRules.global, environment: { ADVANCED_HARNESS_RECOVERY_DIR: oldRules.backup },
+    loadDefinitions: () => definitions,
+    ask: async () => { throw new Error('must not prompt when Operator permissions are unmigrated'); },
+    output: () => {},
+    error: msg => oldErrors.push(msg),
+  });
+  assert.equal(oldCode, 1);
+  assert.ok(oldErrors.some(msg => msg.includes('not migrated to the installed preflight command')), oldErrors.join('\n'));
+  assert.ok(oldErrors.some(msg => msg.includes('npm run harness:update')), oldErrors.join('\n'));
+  assert.equal(readFileSync(oldRules.target, 'utf8'), oldText);
+  assert.equal(existsSync(oldRules.backup), false);
+
+  // 3. Receipt-owned runtime has drifted on disk (unmatched)
+  const drifted = fixture(t);
+  const { deployment } = drifted.runtime;
+  mkdirSync(drifted.backup, { recursive: true });
+  const chain = discoverReceiptChain(drifted.backup, drifted.target, 'opencode');
+  const pending = writePendingSuccessor(chain, createSuccessorReceipt(chain, drifted.original, drifted.original, {}, undefined, { host: 'opencode', managedFiles: deployment.evidence }));
+  finalizeSuccessor(pending, drifted.original);
+  writeFileSync(join(deployment.folder, 'scripts', 'preflight.ts'), 'tampered\n');
+  const driftedErrors: string[] = [];
+  const driftedCode = await runPromptDeploymentFlow({ scope: 'project', project: drifted.project, config: drifted.target }, {
+    cwd: drifted.root, home: drifted.root, xdgConfigHome: drifted.global, environment: { ADVANCED_HARNESS_RECOVERY_DIR: drifted.backup },
+    loadDefinitions: () => definitions,
+    ask: async () => { throw new Error('must not prompt when runtime drifted from receipt'); },
+    output: () => {},
+    error: msg => driftedErrors.push(msg),
+  });
+  assert.equal(driftedCode, 1);
+  assert.ok(driftedErrors.some(msg => msg.includes('Preflight runtime is missing or does not match')), driftedErrors.join('\n'));
+  assert.ok(driftedErrors.some(msg => msg.includes('npm run harness:update')), driftedErrors.join('\n'));
+  assert.equal(readFileSync(drifted.target, 'utf8'), drifted.original);
+  assert.equal(readdirSync(drifted.backup).length, 1, 'no new backup or receipt written');
 });

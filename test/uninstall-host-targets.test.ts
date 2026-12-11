@@ -142,13 +142,13 @@ test('Antigravity global uninstall removes the global footprint without touching
   assert.deepEqual(filesUnder(f.project), []);
 });
 
-/** Preflight-runtime receipt entries of the active Antigravity head for a target (ADR-012 D3). */
+/** Preflight-runtime receipt entries of the active Antigravity head for a target (ADR-014 D3). */
 function antigravityRuntimeEntries(f: Fixture, target: string) {
   const head = discoverReceiptChain(f.recovery, target, 'antigravity').head;
   return head?.receipt.version === 2 ? (head.receipt.managedFiles ?? []).filter(entry => entry.kind === 'preflight-runtime') : [];
 }
 
-test('Antigravity project uninstall removes the antigravity-project runtime folder and its receipt entries (ADR-012 D5, #265 U3.5)', async t => {
+test('Antigravity project uninstall removes the antigravity-project runtime folder and its receipt entries (ADR-014 D5, #265 U3.5)', async t => {
   const f = fixture(t);
   await install(f, 'antigravity', 'project');
   const folder = preflightRuntimeFolder({ host: 'antigravity', scope: 'project', projectId: projectId(f.project), home: f.home });
@@ -165,7 +165,7 @@ test('Antigravity project uninstall removes the antigravity-project runtime fold
   assert.equal(f.errors.length, 0, f.errors.join('\n'));
 });
 
-test('Antigravity global uninstall removes the antigravity-global runtime folder and its receipt entries (ADR-012 D5, #265 U3.5)', async t => {
+test('Antigravity global uninstall removes the antigravity-global runtime folder and its receipt entries (ADR-014 D5, #265 U3.5)', async t => {
   const f = fixture(t);
   await install(f, 'antigravity', 'global');
   const folder = preflightRuntimeFolder({ host: 'antigravity', scope: 'global', home: f.home });

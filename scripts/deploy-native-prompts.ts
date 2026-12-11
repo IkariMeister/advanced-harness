@@ -16,5 +16,5 @@ const terminal = createInterface({ input: process.stdin, output: process.stdout 
 const ask = async (q: string, def?: string) => (await terminal.question(`${q}${def ? ` [${def}]` : ''}: `)).trim();
 const output = (message: string) => console.log(message);
 try {
-  await runPromptDeploymentFlow(options, { ask, output, definitionsDirectory: fileURLToPath(new URL('../agents/', import.meta.url)) });
+  process.exitCode = await runPromptDeploymentFlow(options, { ask, output, error: console.error, definitionsDirectory: fileURLToPath(new URL('../agents/', import.meta.url)) });
 } finally { terminal.close(); }

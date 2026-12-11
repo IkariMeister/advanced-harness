@@ -35,7 +35,7 @@ the approved conversational workflow and exceed the limited feedback fix.
 
 ### C. Operator-owned conversational handoff (proposed)
 
-Chosen for this proposal: Operator runs from the confirmed harness checkout (for installed runtimes, [ADR-012](0012-self-contained-installed-preflight-runtime.md) proposes an installed preflight runtime instead), targeting
+Chosen for this proposal: Operator runs from the confirmed harness checkout (for installed runtimes, [ADR-014](0014-self-contained-installed-preflight-runtime.md) proposes an installed preflight runtime instead), targeting
 the task worktree, and relays exact command/result/status plus worktree, branch, HEAD,
 and working-change identity. Reviewer and QA assess it. External verifies remote state
 against the expected prior remote head immediately before an authorized push, then

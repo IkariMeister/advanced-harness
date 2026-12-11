@@ -12,7 +12,7 @@ import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts
 import { threadIdPattern } from './codex-role-launcher.mjs';
 import { codexChildRoles, codexProfileName, codexRolePolicies, codexRoleLauncherSource, compileCodexLeadBlock, compileCodexRoleProfile, compileCodexRoleStatusSchema, codexLeadBlockRecord, extractCodexLeadBlock, mergeCodexLeadBlock, removeCodexLeadBlock, type CodexLeadBlockRecord } from './codex-role-processes.ts';
 import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, type HarnessVersionStamp, type ManagedFileEvidence } from './receipt-lineage.ts';
-import { applyPreflightRuntimeDeployment, diagnosePreflightRuntime, formatPreflightRuntimeFileLine, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
+import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preflightRuntimeFilesUnchanged, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
 
 type PlannedFile = { path: string; content: string; before: string | undefined; kind: string };
 const quote = (text: string): string => JSON.stringify(text);
@@ -722,20 +722,21 @@ export async function installCodex(options: {
   /** role-processes: one `codex exec` process per role with its own profile (#45); global scope only. */
   mode?: 'shared-agents' | 'role-processes' | undefined;
   harnessVersion?: HarnessVersionStamp | undefined;
-  /** The harness checkout that supplies the preflight runtime sources (ADR-012). Defaults to this repository. */
+  /** The harness checkout that supplies the preflight runtime sources (ADR-014). Defaults to this repository. */
   harnessRoot?: string | undefined;
   /**
-   * role-processes only. install (default): the runtime is written before the receipt is finalized. update: it is written
-   * after the successor receipt is finalized (ADR-012 D5, #265 H1). A locally modified or unowned runtime file needs an explicit yes (#265 H2).
+   * role-processes only. install (default) vs update: both write the runtime before the successor receipt is finalized
+   * (ADR-014 D5, #265). A locally modified or unowned runtime file on update needs an explicit yes (#265 H2).
    */
   operation?: 'install' | 'update' | undefined;
+  applyPreflightRuntime?: typeof applyPreflightRuntimeDeployment | undefined;
 }): Promise<number> {
   const { scope, project, home, ask, output } = options;
   const roleProcesses = options.mode === 'role-processes';
   if (roleProcesses && scope !== 'global') throw new Error('Codex role processes install at global scope only: role profiles live in ~/.codex. No changes made.');
   const harnessRoot = options.harnessRoot ?? resolve(fileURLToPath(new URL('..', import.meta.url)));
   const updating = options.operation === 'update';
-  // ADR-012 (#265 H6): the installed runtime is stamped with the harness version. A missing stamp throws here, before any write or prompt.
+  // ADR-014 (#265 H6): the installed runtime is stamped with the harness version. A missing stamp throws here, before any write or prompt.
   const preflightRuntime: PreflightRuntime | undefined = roleProcesses
     ? preparePreflightRuntime({ host: 'codex', home, scope: 'global', harnessRoot, stamp: options.harnessVersion as HarnessVersionStamp })
     : undefined;
@@ -788,7 +789,7 @@ export async function installCodex(options: {
   let catalog: CodexCatalogModel[] | undefined;
   try { catalog = await chooseCodexCatalog(options.discoverModels, ask, output); }
   catch { throw new Error('Codex installation cancelled because an interactive prompt was rejected or closed; no changes made.'); }
-  // The role text names the installed Operator command in role-process mode (ADR-012 D7); shared-agents keeps the default.
+  // The role text names the installed Operator command in role-process mode (ADR-014 D7); shared-agents keeps the default.
   const definitions = loadRoleDefinitions(options.agentsDirectory ?? fileURLToPath(new URL('../agents/', import.meta.url)), preflightRuntime?.command);
   const policies = codexRolePolicies(definitions);
   const roleTarget = (role: NativeRole) => roleProcesses ? join(base, `${codexProfileName(role as typeof codexChildRoles[number])}.config.toml`) : join(base, 'agents', `${role}.toml`);
@@ -923,25 +924,28 @@ export async function installCodex(options: {
     output(selected.length ? `External may use only these MCP servers: ${selected.join(', ')}. They stay disabled in config.toml for Lead and the other roles. Other servers are off for every child role.` : 'No MCP server is selected, so no child role can use MCP.');
     output('In-process subagents (multi_agent) are turned off when not set. Codex runtime and Desktop host permission prompt behavior are not verified by this harness.');
   } else output('Shared baseline adds read-only sandbox and on-request approval only when absent. Codex runtime behavior and universal write gating are not verified. MCP selections remain disabled pending validation. Direct gh pr merge rules are not universal indirect/API protection.');
-  // ADR-012 (#265 H1, H2): the installed runtime is listed before the final confirmation. Replacing a locally modified or
+  // ADR-014 (#265): the installed runtime is listed before the final confirmation. Replacing a locally modified or
   // unowned runtime file needs an explicit yes (default No); declining stops the whole update, with no writes.
+  let runtimeChanged = false;
+  let runtimeReplaceCandidates = false;
   if (preflightRuntime && runtimeDeployment) {
-    output(`\nPreflight runtime: ${preflightRuntime.folder}`);
-    output(`  Operator command: ${preflightRuntime.command}`);
-    for (const file of runtimeDeployment.files) output(`  ${formatPreflightRuntimeFileLine(file)}`);
-  }
-  const runtimeCandidates = runtimeDeployment?.files.filter(file => file.status === 'modified' || file.status === 'foreign') ?? [];
-  const runtimeReplaceCandidates = runtimeCandidates.length > 0;
-  if (runtimeDeployment && runtimeReplaceCandidates) {
-    let runtimeAnswer: string;
-    try { runtimeAnswer = (await ask(`Replace ${runtimeCandidates.length} locally modified or unowned preflight runtime file(s) in ${runtimeDeployment.folder} with the harness copy? The replaced bytes are not backed up. (Enter/no cancels the whole update)`, 'no')).trim(); }
-    catch { throw new Error(`Codex ${updating ? 'update' : 'installation'} cancelled because an interactive prompt was rejected or closed; no changes made.`); }
-    if (!/^(y|yes)$/i.test(runtimeAnswer)) {
-      output('Update cancelled: the locally modified or unowned preflight runtime files were not replaced, so the update was stopped before any change. No files, backups, or receipts were modified.');
-      return 0;
+    let runtimeConfirm: Awaited<ReturnType<typeof confirmPreflightRuntimeUpdate>>;
+    try {
+      runtimeConfirm = await confirmPreflightRuntimeUpdate({
+        runtime: preflightRuntime,
+        deployment: runtimeDeployment,
+        mode: updating ? 'update' : 'install',
+        ask,
+        output,
+      });
+    } catch (err) {
+      options.error(err instanceof Error ? err.message : String(err));
+      return 2;
     }
+    if (!runtimeConfirm.proceed) return 0;
+    runtimeChanged = runtimeConfirm.hasWrites;
+    runtimeReplaceCandidates = runtimeConfirm.replaceCandidates;
   }
-  const runtimeChanged = runtimeDeployment?.hasWrites === true;
 
   if ((await ask('Type install to apply these changes', 'cancel')) !== 'install') { output('Cancelled. No files, backups, or receipts were written.'); return 0; }
   for (const file of selectedFiles) {
@@ -961,7 +965,7 @@ export async function installCodex(options: {
     const old = combinedEvidence.find(evidence => canonicalPath(evidence.path) === canonicalPath(item.path));
     if (old) old.after = item.after; else combinedEvidence.push(item);
   }
-  // Runtime entries keep the earliest before-state; only the latest after-state changes (ADR-012 D3).
+  // Runtime entries keep the earliest before-state; only the latest after-state changes (ADR-014 D3).
   for (const ev of runtimeDeployment?.evidence ?? []) {
     const existing = combinedEvidence.find(item => canonicalPath(item.path) === canonicalPath(ev.path));
     if (existing) existing.after = structuredClone(ev.after); else combinedEvidence.push(structuredClone(ev));
@@ -988,6 +992,7 @@ export async function installCodex(options: {
   const attempted: PlannedFile[] = [];
   let stateAttempted = false;
   let runtimeWriteStarted = false;
+  let runtimeWrittenCount = 0;
   const createdDirectories: string[] = [];
   const madeBackups = new Map<string, string>();
   // Sticky for the whole transaction: once any save cannot attribute its backup or directories,
@@ -1046,17 +1051,17 @@ export async function installCodex(options: {
       saveTracked(statePath, stateBefore, nextState);
     } catch (error) { stateSaveError = error; }
     if (stateSaveError !== undefined) throw stateSaveError;
-    // Install writes the runtime before the receipt is finalized; update writes it after (ADR-012 D5, #265 H1).
-    if (runtimeDeployment && runtimeChanged && !updating) {
+    // Both install and update write runtime files before finalizing the successor receipt (ADR-014 D5).
+    if (runtimeDeployment && runtimeChanged) {
       runtimeWriteStarted = true;
-      applyPreflightRuntimeDeployment(runtimeDeployment);
+      runtimeWrittenCount = (options.applyPreflightRuntime ?? applyPreflightRuntimeDeployment)(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths.length;
     }
     finalizeSuccessor(pending, nextState);
     completed = true;
   } catch (error) {
-    // Runtime files are outside the rollback set, so a partial runtime write keeps the pending evidence instead of rolling back.
-    if (runtimeWriteStarted) {
-      options.error(`Codex configuration or artifact writes may have partially succeeded; pending recovery evidence retained at ${pending.path}. Review the affected files and the preflight runtime folder before rerunning.`);
+    // Runtime files are outside the rollback set, so if any runtime file was already written, keep pending evidence instead of rolling back.
+    if (runtimeWriteStarted && runtimeDeployment && !preflightRuntimeFilesUnchanged(runtimeDeployment)) {
+      options.error(`Codex configuration, artifact, or preflight runtime writes may have partially succeeded; pending recovery evidence retained at ${pending.path}. Review the affected files and the preflight runtime folder before rerunning.`);
       throw error;
     }
     const restore =(path: string, before: string | undefined, expected: string): boolean => {
@@ -1100,21 +1105,10 @@ export async function installCodex(options: {
   }
   output(`Codex artifacts written with cumulative receipt ${pending.path}. Backups: ${backups.length}.`);
   if (!completed) throw new Error('Codex install did not finalize its receipt.');
-  if (runtimeDeployment && runtimeChanged && updating) {
-    // ADR-012 (#265 H1): the receipt already lists the runtime files, so a failure here leaves a rerun to complete them.
-    try {
-      const written = applyPreflightRuntimeDeployment(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths;
-      output(`Preflight runtime written: ${runtimeDeployment.folder} (${written.length} file(s)).`);
-    } catch (err) {
-      // A rerun plans a locally modified owned file as a replacement candidate, so it asks again. The receipt already records the new digest.
-      const rerun = runtimeReplaceCandidates
-        ? 'Rerun npm run harness:update: it will ask about replacing the locally modified preflight runtime files again, because the receipt already records the new digest, and answering yes completes the replacement.'
-        : 'Rerun npm run harness:update to complete it.';
-      options.error(`Configuration and receipt were saved, but the preflight runtime deployment did not complete. ${rerun} ${err instanceof Error ? err.message : String(err)}`);
-      throw err;
-    }
-  } else if (runtimeDeployment && runtimeChanged) {
-    output(`Preflight runtime written: ${runtimeDeployment.folder}`);
+  if (runtimeDeployment && runtimeChanged) {
+    output(updating
+      ? `Preflight runtime written: ${runtimeDeployment.folder} (${runtimeWrittenCount} file(s)).`
+      : `Preflight runtime written: ${runtimeDeployment.folder}`);
   }
   output('Inspect Codex Desktop on Windows/macOS and run harness:doctor for static checks. Runtime and host permission prompt behavior remains unverified.');
   return omittedRoles.length ? 1 : 0;
@@ -1305,7 +1299,7 @@ export async function diagnoseCodex(options: { project?: string | undefined; hom
   ];
   const issues: string[] = [], notes: string[] = [];
   let found = false;
-  // The installed Operator command for the global runtime (ADR-012 D2, D7). Pure: reads nothing.
+  // The installed Operator command for the global runtime (ADR-014 D2, D7). Pure: reads nothing.
   let roleCommand: string | undefined;
   try { roleCommand = resolvePreflightCommand({ host: 'codex', home: options.home, scope: 'global' }).command; }
   catch { roleCommand = undefined; }
@@ -1388,7 +1382,7 @@ export async function diagnoseCodex(options: { project?: string | undefined; hom
 }
 
 /**
- * Read-only report for the installed Codex preflight runtime (`<home>/.advanced-harness/preflight/codex-global`, ADR-012 D2).
+ * Read-only report for the installed Codex preflight runtime (`<home>/.advanced-harness/preflight/codex-global`, ADR-014 D2).
  * The receipt is read from the active head of the Codex state manifest. Writes nothing; the doctor prints it and it does not
  * change the exit status, which matches the Claude Code and OpenCode runtime reports.
  */

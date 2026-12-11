@@ -54,20 +54,20 @@ The human approved the implementation plan with Option A1 and the recommended de
 2. **Location (D2):** A per-install folder outside any repository, for example `$HOME/.advanced-harness/preflight/<host>-<scope>[-<project ID>]`, with the same layout on macOS, Linux, and Windows.
 3. **Version link (D3):** `runtime.json` records the same version stamp as the receipt. Each runtime file is a receipt-managed entry of kind `preflight-runtime` with an absent before-state and a digest after-state.
 4. **Drift (D4):** `harness:doctor` compares each runtime file's digest with the receipt and reports missing or modified files. The stamp in `runtime.json` is covered by its digest, so there is no separate stamp comparison. The preflight CLI gains `--version`. The preflight JSON contract is unchanged. There is no per-run self-check.
-5. **Update and uninstall (D5):** Update replaces the runtime folder after preview and confirmation. Before it replaces a locally modified or unowned runtime file, update asks explicitly, with default No; declining stops the whole update with no writes or backups. Update never silently keeps or replaces those files. Uninstall deletes only files whose digest matches. Cancel writes nothing.
+5. **Update and uninstall (D5):** Update writes the runtime folder after preview and confirmation and before finalizing the successor receipt (matching install). Before it replaces a locally modified or unowned runtime file, update asks explicitly, with default No; declining stops the whole update with no writes or backups. Update never silently keeps or replaces those files. Uninstall deletes only files whose digest matches. Cancel writes nothing.
 6. **Worktree boundary (D6):** The worktree-boundary wording is unchanged in this issue. Any follow-up needs separate approval.
-7. **Permission patterns (D7):** A placeholder in `agents/operator.md` is filled per host with the installed `node` command. The same ASK guards apply. Install stops if a placeholder is unfilled. Old `npm run harness:preflight` owned rules are replaced when they exactly match.
+7. **Permission patterns (D7):** Placeholders in `agents/` (`{{harness-preflight}}` and `{{harness-preflight-guide}}`) are filled per host with the installed `node` command and installed `<runtime folder>/docs/preflight.md` path (removing the "from the confirmed harness checkout" requirement for installed runtimes). Install stops if a placeholder is unfilled. Guard behavior differs per host: OpenCode uses ordered literal-pattern ASK guards for identified separators, substitutions, control characters, and redirections; Claude Code adds no preflight allow rule (runs at the default Bash prompt); Codex Operator runs with `danger-full-access` and no preflight-specific guard; Antigravity uses its `PreToolUse` hook for destructive Git and `gh pr merge` with no per-command preflight allowlist. On OpenCode update, owned previous `npm run harness:preflight` rules are replaced only when the Operator prompt update is accepted (or the kept Operator prompt no longer names `npm run harness:preflight`).
 8. **Windows paths (D8):** Use forward slashes, quote paths, compare identity case-insensitively, and resolve realpath. Home paths with guarded characters prompt on each run and are documented.
-9. **Documentation (D9):** A copy of `docs/preflight.md` is included in the runtime folder.
+9. **Documentation (D9):** A copy of `docs/preflight.md` is included in the runtime folder, and installed role prompts point to that installed copy and confirm the runtime version with `--version`.
 10. **Delivery (D10):** One PR on `issue/265` in four ordered units, each reviewed in turn.
 
 The full-closure copy (A2) is not part of the approved decisions. D1 rejects it, so using it as a fallback would need a new human decision.
 
 ## Consequences
 
-**Positive:** An installed harness can run preflight without a checkout. The runtime version can be shown in publication handoffs through the preflight CLI `--version` flag (D4), so a stale copy is visible; whether handoffs show it is to be confirmed in the implementation plan and is not a new approved decision. The runtime is handled by the same receipt, update, and uninstall paths as other installed files.
+**Positive:** An installed harness can run preflight and read its installed `docs/preflight.md` copy (confirming its version via `--version`) without a checkout. The runtime is handled by the same receipt, update, and uninstall paths as other installed files.
 
-**Negative:** Installs and receipts become larger. The installer gains a new managed-file kind (`preflight-runtime`) with its own update and uninstall handling. Permission patterns for the installed command are path-specific, so they differ by install scope and host and must be written per host. The copy can drift from source unless the copy step is tested. Install and update still need the harness checkout.
+**Negative:** Installs and receipts become larger. The installer gains a new managed-file kind (`preflight-runtime`) with its own update and uninstall handling. Permission patterns for the installed command are path-specific, so they differ by install scope and host and must be written per host. The copy can drift from source unless the copy step is tested. Adding `preflight-runtime` to receipt `managedFiles` is an intentional one-way migration within receipt version 2 (non-Claude hosts) and version 3 (Claude Code): older harness versions reject these receipts with `"Invalid managedFiles evidence item"`, blocking uninstall and recovery after a downgrade. Install, update, and `harness:deploy-prompts` still require the harness checkout; `harness:deploy-prompts` checks that the installed runtime exists and Operator permissions are migrated, redirecting to `npm run harness:update` otherwise.
 
 **Neutral:** For installed prompts, the preflight command changes form from `npm run harness:preflight -- ...` to the installed `node "<path>" ...` form (see the [glossary](../glossary.md#workflow-and-tracking)) on each host that deploys the runtime (see [Adoption](#adoption)). Checks, the JSON identity schema, and exit codes do not change. ADR-009's other rules do not change, and ADR-009 stays Proposed.
 
@@ -85,10 +85,10 @@ Accepting this ADR does not change tooling, roles, permissions, or defaults, and
 
 **Update-time runtime deployment (D5), reversed for #265 U3.2 (2026-11-25):** The human reversed the earlier deferral, under which update only warned about a missing or unmatched runtime. The human's decisions for this unit are:
 
-- **H1 (yes):** OpenCode `harness:update` also deploys the installed preflight runtime after preview and confirmation. The preview lists each runtime file as write, replace, or keep before the final `update` confirmation. The runtime files are written after the successor receipt is finalized, and their entries are recorded in that receipt.
+- **H1 (yes):** OpenCode `harness:update` also deploys the installed preflight runtime after preview and confirmation. The preview lists each runtime file as write, replace, or keep before the final `update` confirmation. (Review disposition: moved before `finalizeSuccessor`, matching install, so a failed write never finalizes a receipt claiming unwritten digests.)
 - **H2 (option b):** When update finds a locally modified or foreign runtime file that it would replace, it asks explicitly, default No. If the answer is no, the whole update stops with no writes, and no file is kept while others are replaced. This decline path is stricter than the D5 wording "Locally modified files are kept unless explicitly replaced". Earlier drafts of D5 and the rollback paragraph said locally modified files are kept unless explicitly replaced; the F1-F3 disposition below replaces that wording.
 - **H3:** Runtime folders are per host and scope, as D2 describes. Claude Code and Antigravity have project folders. Codex has only a global folder, so a project-scope Codex request is refused. OpenCode has both.
-- **H4:** On update, the runtime is written only after the receipt is finalized, so a failed write can be rerun. A rerun asks again about any modified file, because the receipt already records the new digest.
+- **H4:** Superseded by #280 PR review disposition (`F-03`): update writes the runtime before finalizing the successor receipt (matching install), so a clean failure rolls back the pending receipt and keeps the prior receipt's digests intact, while a partial write retains pending recovery evidence without finalizing.
 - **H5:** Uninstall removes the runtime folder only when every file still matches the receipt. A locally modified file is kept, and the folder stays with it.
 - **H6:** Installs and updates for hosts other than OpenCode stop before any write when the harness version stamp is missing, because the runtime cannot be verified without it.
 
@@ -96,7 +96,7 @@ Install still refuses to overwrite a locally modified or foreign runtime file. T
 
 **Review disposition F1-F3 (accepted 2026-11-25, #265 U3.2 review):**
 
-- **F1:** When the post-receipt runtime write fails, the rerun message says that a rerun asks about replacing the locally modified preflight runtime files again, because the receipt already records the new digest, and that answering yes completes the replacement.
+- **F1:** Initial #265 review updated the post-receipt failure message; subsequent #280 review (`F-03`) moved runtime writes before receipt finalization on update (matching install), eliminating the receipt-ahead-of-disk hazard so clean failures recover the pending receipt and keep prior digests intact, while partial writes retain pending recovery evidence.
 - **F2:** The replacement question states that the replaced bytes are not backed up. The default No and the y/yes-only acceptance are unchanged.
 - **F3:** The D5 decision and the rollback paragraph are amended to the explicit-ask wording above (default No; declining stops the whole update with no writes or backups; the update never silently keeps or replaces those files). This resolves the wording difference that H2 notes. The decision IDs and structure are unchanged, and the ADR stays `Proposed`.
 
@@ -105,7 +105,7 @@ Install still refuses to overwrite a locally modified or foreign runtime file. T
 - **OpenCode:** reinstall and `harness:update` deploy the runtime.
 - **Claude Code:** reinstall and `harness:update` deploy the runtime.
 - **Codex:** global scope, role-process mode only. Reinstall and `harness:update` deploy the runtime for these installs.
-- **Antigravity:** project and global scope. Reinstall and `harness:update` deploy the runtime, and the generated instructions name the installed command.
+- **Antigravity:** project and global scope. Reinstall and `harness:update` deploy the runtime, and the Operator and External declarative subagent files name the installed command.
 
 Open items:
 
@@ -113,7 +113,7 @@ Open items:
 - Claude Code preflight permission rules are not added; the installed command runs at Claude Code's default Bash prompt.
 - Exit status on decline: the runtime replacement decline exits 0 on OpenCode, Claude Code, Codex and Antigravity (#265).
 
-Rollback is a revert of the implementation PR, followed by an uninstall or an update that handles the installed runtime under D5. Uninstall deletes only runtime files whose digest matches the receipt and keeps locally modified or foreign files. Update replaces the runtime folder after preview and confirmation. Before it replaces a locally modified or unowned runtime file, update asks explicitly, with default No; declining stops the whole update with no writes or backups. Update never silently keeps or replaces those files. Rollback does not require changing machine configuration beyond the harness-owned folder.
+Because `preflight-runtime` managed-file entries are an intentional one-way migration in receipt v2/v3 (older harness versions reject them with `"Invalid managedFiles evidence item"`), rollback requires running `harness:uninstall` (or removing the installed runtime entries) **using the newer harness version before reverting or downgrading** the harness checkout. Never revert first and attempt to uninstall with an older version. Uninstall deletes only runtime files whose digest matches the receipt and keeps locally modified or foreign files. If updating from a previous pre-runtime version, update replaces the runtime folder after preview and confirmation and before receipt finalization. Before it replaces a locally modified or unowned runtime file, update asks explicitly, with default No; declining stops the whole update with no writes or backups. Update never silently keeps or replaces those files. Rollback does not require changing machine configuration beyond the harness-owned folder.
 
 ## Reconsideration
 

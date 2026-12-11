@@ -14,7 +14,7 @@ import { claudeChildRoles, claudeManagedTools, claudeSettingsDeny, compileClaude
 import { loadRoleDefinitions } from '../src/role-definitions.ts';
 import { nativeRoles } from '../src/native-role-types.ts';
 import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, writePendingSuccessor, type V2Receipt } from '../src/receipt-lineage.ts';
-import { formatPreflightRuntimeReport, preflightRuntimeFolder } from '../src/preflight-runtime-install.ts';
+import { applyPreflightRuntimeDeployment, formatPreflightRuntimeReport, planPreflightRuntimeDeployment, preflightRuntimeFolder } from '../src/preflight-runtime-install.ts';
 import { planPreflightRuntime } from '../src/preflight-runtime.ts';
 import { projectId } from '../src/shared-locations.ts';
 
@@ -444,7 +444,7 @@ test('install stamps harnessVersion on the Claude Code receipt and prints it bef
   const harnessRoot = join(h.root, 'checkout');
   mkdirSync(harnessRoot);
   writeFileSync(join(harnessRoot, 'package.json'), JSON.stringify({ version: '9.8.7' }));
-  // The Claude Code install plans the installed preflight runtime from the checkout (ADR-012), so the fixture carries its sources.
+  // The Claude Code install plans the installed preflight runtime from the checkout (ADR-014), so the fixture carries its sources.
   copyRuntimeSources(harnessRoot);
   const runCommand = (_executable: string, args: string[]) => args[0] === 'rev-parse' ? commit : '';
   assert.equal(await runInstallerFlow({ scope: 'project', project: h.project, host: 'claude-code' }, { ...h.deps, harnessRoot, runCommand }), 0);
@@ -705,7 +705,7 @@ const claudeSettingsReceipt = (h: ReturnType<typeof harness>) => discoverReceipt
 const runtimeEntryPaths = (folder: string, plan: ReturnType<typeof planPreflightRuntime>) =>
   [...plan.files.map(file => file.relativePath), 'runtime.json'].map(relativePath => resolve(join(folder, ...relativePath.split('/')))).sort();
 
-test('a Claude Code install writes the preflight runtime folder, records digest-only receipt entries, and names the installed command (ADR-012, #265)', async t => {
+test('a Claude Code install writes the preflight runtime folder, records digest-only receipt entries, and names the installed command (ADR-014, #265)', async t => {
   const h = harness(t, confirmOnly('yes'));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   const folder = claudeProjectFolder(h);
@@ -727,7 +727,7 @@ test('a Claude Code install writes the preflight runtime folder, records digest-
   assert.ok(!operator.includes('npm run harness:preflight'), 'no checkout command remains in Operator');
 });
 
-test('a Claude Code install without a harness version stamp stops before any write (ADR-012 D3, #265 H6)', async t => {
+test('a Claude Code install without a harness version stamp stops before any write (ADR-014 D3, #265 H6)', async t => {
   const h = harness(t);
   let prompted = false;
   const errors: string[] = [];
@@ -748,7 +748,7 @@ test('a Claude Code install without a harness version stamp stops before any wri
   assert.equal(existsSync(h.recovery), false, 'no backup or receipt');
 });
 
-test('update deploys a missing preflight runtime after the preview and the final confirmation (ADR-012 D5, #265 H1)', async t => {
+test('update deploys a missing preflight runtime after the preview and the final confirmation (ADR-014 D5, #265 H1)', async t => {
   const h = harness(t, confirmOnly('yes'));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   const folder = claudeProjectFolder(h);
@@ -769,7 +769,7 @@ test('update deploys a missing preflight runtime after the preview and the final
   assert.ok(updater.output.includes(`Preflight runtime written: ${folder} (${plan.files.length + 1} file(s)).`), updater.output.join('\n'));
 });
 
-test('update asks before replacing a locally modified preflight runtime file, and declining writes nothing (ADR-012 D5, #265 H2)', async t => {
+test('update asks before replacing a locally modified preflight runtime file, and declining writes nothing (ADR-014 D5, #265 H2)', async t => {
   const h = harness(t, confirmOnly('yes'));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   const folder = claudeProjectFolder(h);
@@ -794,7 +794,7 @@ test('update asks before replacing a locally modified preflight runtime file, an
   assert.deepEqual(snapshotTree(h.recovery), recoveryBefore, 'no backup or receipt');
 });
 
-test('an explicit yes replaces the locally modified preflight runtime file and keeps no backup of the replaced bytes (ADR-012 D5, #265 H2)', async t => {
+test('an explicit yes replaces the locally modified preflight runtime file and keeps no backup of the replaced bytes (ADR-014 D5, #265 H2)', async t => {
   const h = harness(t, confirmOnly('yes'));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   const folder = claudeProjectFolder(h);
@@ -809,7 +809,7 @@ test('an explicit yes replaces the locally modified preflight runtime file and k
   assert.ok(!Object.values(snapshotTree(h.recovery)).includes(`${edited.length}:${createHash('sha256').update(edited).digest('hex')}`), 'the replaced bytes are not backed up');
 });
 
-test('a second Claude Code update with an unchanged preflight runtime is a no-op (ADR-012 D5, #265)', async t => {
+test('a second Claude Code update with an unchanged preflight runtime is a no-op (ADR-014 D5, #265)', async t => {
   const h = harness(t, confirmOnly('yes'));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   const folder = claudeProjectFolder(h);
@@ -824,7 +824,7 @@ test('a second Claude Code update with an unchanged preflight runtime is a no-op
   assert.deepEqual(snapshotTree(h.recovery), recoveryBefore, 'no backup or receipt');
 });
 
-test('doctor reports the Claude Code preflight runtime status and drift without writing anything (ADR-012 D4, #265)', async t => {
+test('doctor reports the Claude Code preflight runtime status and drift without writing anything (ADR-014 D4, #265)', async t => {
   const h = harness(t, confirmOnly('yes'));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   const folder = claudeProjectFolder(h);
@@ -850,7 +850,7 @@ test('doctor reports the Claude Code preflight runtime status and drift without 
   assert.equal(existsSync(folder), false, 'doctor creates nothing');
 });
 
-test('a Claude Code reinstall refuses a locally modified preflight runtime file before any write (ADR-012 D5, #265)', async t => {
+test('a Claude Code reinstall refuses a locally modified preflight runtime file before any write (ADR-014 D5, #265)', async t => {
   const h = harness(t, confirmOnly('yes'));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   writeFileSync(join(claudeProjectFolder(h), 'scripts', 'preflight.ts'), 'edited locally\n');
@@ -866,7 +866,7 @@ test('a Claude Code reinstall refuses a locally modified preflight runtime file 
 
 /**
  * Turns a current Claude Code project install into an older one with no preflight-runtime receipt entries and no runtime
- * folder, the way an install made before ADR-012 would have recorded it. Every other managed file is kept as receipt evidence.
+ * folder, the way an install made before ADR-014 would have recorded it. Every other managed file is kept as receipt evidence.
  */
 function seedWithoutRuntimeClaudeInstall(h: ReturnType<typeof harness>): string {
   const folder = claudeProjectFolder(h);
@@ -882,7 +882,7 @@ function seedWithoutRuntimeClaudeInstall(h: ReturnType<typeof harness>): string 
   return folder;
 }
 
-test('update of a Claude receipt without runtime entries plans the runtime as new and writes it after confirmation (ADR-012 D5, #265 U3.3)', async t => {
+test('update of a Claude receipt without runtime entries plans the runtime as new and writes it after confirmation (ADR-014 D5, #265 U3.3)', async t => {
   const h = harness(t, confirmOnly('yes'));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   const folder = seedWithoutRuntimeClaudeInstall(h);
@@ -911,7 +911,7 @@ test('update of a Claude receipt without runtime entries plans the runtime as ne
   assert.ok(updater.output.includes(`Preflight runtime written: ${folder} (${plan.files.length + 1} file(s)).`), updater.output.join('\n'));
 });
 
-test('update asks before replacing an unowned file in the Claude runtime folder, defaults to No, and declining writes nothing (ADR-012 D5, #265 U3.3)', async t => {
+test('update asks before replacing an unowned file in the Claude runtime folder, defaults to No, and declining writes nothing (ADR-014 D5, #265 U3.3)', async t => {
   const h = harness(t, confirmOnly('yes'));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   const folder = seedWithoutRuntimeClaudeInstall(h);
@@ -937,7 +937,7 @@ test('update asks before replacing an unowned file in the Claude runtime folder,
   assert.deepEqual(snapshotTree(h.recovery), recoveryBefore, 'no backup or receipt');
 });
 
-test('an explicit yes replaces an unowned file in the Claude runtime folder and records its digest as the before-state (ADR-012 D5, #265 U3.3)', async t => {
+test('an explicit yes replaces an unowned file in the Claude runtime folder and records its digest as the before-state (ADR-014 D5, #265 U3.3)', async t => {
   const h = harness(t, confirmOnly('yes'));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   const folder = seedWithoutRuntimeClaudeInstall(h);
@@ -957,7 +957,7 @@ test('an explicit yes replaces an unowned file in the Claude runtime folder and 
   assert.deepEqual(Object.keys(replaced!.after), ['digest']);
 });
 
-test('a Claude Code update without a harness version stamp stops before any prompt or write (ADR-012 D3, #265 U3.3)', async t => {
+test('a Claude Code update without a harness version stamp stops before any prompt or write (ADR-014 D3, #265 U3.3)', async t => {
   const h = harness(t, confirmOnly('yes'));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   const folder = claudeProjectFolder(h);
@@ -982,6 +982,155 @@ test('a Claude Code update without a harness version stamp stops before any prom
   assert.deepEqual(snapshotTree(h.project), projectBefore, 'project files unchanged');
   assert.deepEqual(snapshotTree(folder), folderBefore, 'runtime folder unchanged');
   assert.deepEqual(snapshotTree(h.recovery), recoveryBefore, 'no backup or receipt');
+});
+
+test('Claude Code global-scope install and update handle runtime decline and replacement (F-02, ADR-014 D2/D5)', async t => {
+  const h = harness(t, confirmOnly('yes'));
+  assert.equal(await runInstallerFlow({ scope: 'global', host: 'claude-code' }, h.deps), 0, h.errors.join('\n'));
+  const folder = preflightRuntimeFolder({ host: 'claude-code', scope: 'global', home: h.root });
+  const script = join(folder, 'scripts', 'preflight.ts');
+  writeFileSync(script, 'edited globally\n');
+
+  for (const decline of ['', 'no']) {
+    const rootBefore = snapshotTree(h.root);
+    const recoveryBefore = snapshotTree(h.recovery);
+    const prompts: string[] = [];
+    const output: string[] = [];
+    const errors: string[] = [];
+    const status = await runUpdateFlow({ scope: 'global', host: 'claude-code' }, {
+      ask: async (question, suggested) => {
+        prompts.push(question);
+        if (question.startsWith('Replace 1 locally modified')) return decline;
+        if (question.startsWith('Type yes')) throw new Error(`confirmation must not be reached: ${question}`);
+        return suggested ?? '';
+      },
+      output: message => { output.push(message); },
+      error: message => { errors.push(message); },
+      home: h.root,
+      recoveryDirectory: h.recovery,
+      sharedLocations: async () => 'skipped' as const,
+    });
+    assert.equal(status, 0, errors.join('\n'));
+    assert.ok(output.some(line => /Update cancelled: the locally modified or unowned preflight runtime files were not replaced/.test(line)));
+    assert.deepEqual(snapshotTree(h.root), rootBefore);
+    assert.deepEqual(snapshotTree(h.recovery), recoveryBefore);
+  }
+
+  const acceptErrors: string[] = [];
+  const acceptStatus = await runUpdateFlow({ scope: 'global', host: 'claude-code' }, {
+    ask: async (question, suggested) => (question.startsWith('Replace 1 locally modified') || question.startsWith('Type yes') ? 'yes' : suggested ?? ''),
+    output: () => {},
+    error: message => { acceptErrors.push(message); },
+    home: h.root,
+    recoveryDirectory: h.recovery,
+    sharedLocations: async () => 'skipped' as const,
+  });
+  assert.equal(acceptStatus, 0, acceptErrors.join('\n'));
+  const receipt = discoverReceiptChain(h.recovery, join(h.root, '.claude', 'settings.json'), 'claude-code').head!.receipt as V2Receipt;
+  const plan = planPreflightRuntime(repoRoot, receipt.harnessVersion!);
+  const planned = plan.files.find(file => file.relativePath === 'scripts/preflight.ts')!;
+  assert.equal(createHash('sha256').update(readFileSync(script)).digest('hex'), planned.digest);
+  const entry = (receipt.managedFiles ?? []).find(item => item.kind === 'preflight-runtime' && resolve(item.path) === resolve(script));
+  assert.deepEqual(entry?.after, { digest: planned.digest });
+});
+
+test('invalid answers to the Claude Code runtime replacement prompt stop the whole update with exit 0 and zero writes (F-02)', async t => {
+  for (const invalid of ['maybe', '1']) {
+    const h = harness(t, confirmOnly('yes'));
+    assert.equal(await install(h), 0, h.errors.join('\n'));
+    const folder = claudeProjectFolder(h);
+    writeFileSync(join(folder, 'scripts', 'preflight.ts'), 'edited locally\n');
+    const projectBefore = snapshotTree(h.project);
+    const runtimeBefore = snapshotTree(folder);
+    const recoveryBefore = snapshotTree(h.recovery);
+    const updater = updateClaudeProject(h, (question, suggested) => {
+      if (question.startsWith('Replace 1 locally modified')) return invalid;
+      if (question.startsWith('Type yes')) throw new Error(`confirmation must not be reached for ${invalid}`);
+      return suggested ?? '';
+    });
+    assert.equal(await updater.run(), 0, invalid);
+    assert.ok(updater.output.some(line => line.startsWith('Update cancelled: the locally modified or unowned preflight runtime files were not replaced')), invalid);
+    assert.deepEqual(snapshotTree(h.project), projectBefore, invalid);
+    assert.deepEqual(snapshotTree(folder), runtimeBefore, invalid);
+    assert.deepEqual(snapshotTree(h.recovery), recoveryBefore, invalid);
+  }
+});
+
+test('Claude Code update runtime write failures roll back cleanly before write and retain pending recovery on partial write (F-02, F-03)', async t => {
+  // 1. Clean pre-write failure on an owned outdated runtime file preserves prior digest; rerun updates without prompting.
+  const clean = harness(t, confirmOnly('yes'));
+  assert.equal(await install(clean), 0, clean.errors.join('\n'));
+  const folder = claudeProjectFolder(clean);
+  const runtimeJson = join(folder, 'runtime.json');
+  const settingsPath = join(clean.project, '.claude', 'settings.json');
+  const currentVersion = claudeSettingsReceipt(clean).harnessVersion!;
+  const oldPlan = planPreflightRuntime(repoRoot, { version: '0.0.1-old', commit: 'a'.repeat(40) });
+  const oldDeployment = planPreflightRuntimeDeployment(oldPlan, repoRoot, folder, claudeSettingsReceipt(clean).managedFiles, { mode: 'update' });
+  applyPreflightRuntimeDeployment(oldDeployment, { replaceCandidates: true });
+  const chain = discoverReceiptChain(clean.recovery, settingsPath, 'claude-code');
+  const settingsText = readFileSync(settingsPath, 'utf8');
+  const backdatedManaged = structuredClone(claudeSettingsReceipt(clean).managedFiles ?? []);
+  for (const ev of oldDeployment.evidence) {
+    const existing = backdatedManaged.find(item => resolve(item.path) === resolve(ev.path));
+    if (existing) existing.after = ev.after;
+  }
+  finalizeSuccessor(writePendingSuccessor(chain, createSuccessorReceipt(chain, settingsText, settingsText, {}, undefined, { host: 'claude-code', managedFiles: backdatedManaged })), settingsText);
+  const beforeDigest = createHash('sha256').update(readFileSync(runtimeJson)).digest('hex');
+
+  const preWriteErrors: string[] = [];
+  const preWriteOutput: string[] = [];
+  await assert.rejects(
+    installClaudeCode({
+      mode: 'update',
+      scope: 'project',
+      project: clean.project,
+      home: clean.root,
+      recoveryDirectory: clean.recovery,
+      harnessVersion: currentVersion,
+      ask: async (question, suggested) => (question.startsWith('Type yes') ? 'yes' : suggested ?? ''),
+      output: message => { preWriteOutput.push(message); },
+      error: message => { preWriteErrors.push(message); },
+      applyPreflightRuntime: () => { throw new Error('simulated disk error before write'); },
+    }),
+    /simulated disk error before write/
+  );
+  assert.equal(readdirSync(clean.recovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(clean.recovery, file), 'utf8')).status === 'pending'), false);
+  const receiptEntryAfterFail = (claudeSettingsReceipt(clean).managedFiles ?? []).find(item => resolve(item.path) === resolve(runtimeJson));
+  assert.deepEqual(receiptEntryAfterFail?.after, { digest: beforeDigest });
+
+  const rerun = updateClaudeProject(clean, (question, suggested) => (question.startsWith('Type yes') ? 'yes' : suggested ?? ''));
+  assert.equal(await rerun.run(), 0, rerun.errors.join('\n'));
+  assert.equal(rerun.prompts.some(question => question.startsWith('Replace ')), false);
+  assert.ok(rerun.output.some(line => line.startsWith('  replace (owned, unmodified, outdated): ') && line.endsWith('runtime.json')), rerun.output.join('\n'));
+  assert.equal(readFileSync(runtimeJson, 'utf8'), planPreflightRuntime(repoRoot, currentVersion).runtimeJson);
+
+  // 2. Partial write failure retains pending recovery evidence without finalizing the successor receipt.
+  const partial = harness(t, confirmOnly('yes'));
+  assert.equal(await install(partial), 0, partial.errors.join('\n'));
+  const partialVersion = claudeSettingsReceipt(partial).harnessVersion!;
+  seedWithoutRuntimeClaudeInstall(partial);
+  const partialErrors: string[] = [];
+  await assert.rejects(
+    installClaudeCode({
+      mode: 'update',
+      scope: 'project',
+      project: partial.project,
+      home: partial.root,
+      recoveryDirectory: partial.recovery,
+      harnessVersion: partialVersion,
+      ask: async (question, suggested) => (question.startsWith('Type yes') ? 'yes' : suggested ?? ''),
+      output: () => {},
+      error: message => { partialErrors.push(message); },
+      applyPreflightRuntime: deployment => {
+        mkdirSync(deployment.folder, { recursive: true });
+        writeFileSync(join(deployment.folder, 'runtime.json'), 'partial\n');
+        throw new Error('simulated mid-write I/O error');
+      },
+    }),
+    /simulated mid-write I\/O error/
+  );
+  assert.ok(partialErrors.some(line => line.includes('pending recovery evidence retained at')), partialErrors.join('\n'));
+  assert.ok(readdirSync(partial.recovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(partial.recovery, file), 'utf8')).status === 'pending'));
 });
 
 // ---- External MCP selection (#279, ADR-013) ----
@@ -1021,7 +1170,7 @@ test('MCP selection: a selected server reaches External only, with typed read-on
   const head = discoverReceiptChain(h.recovery, join(h.project, '.claude', 'settings.json'), 'claude-code').head;
   assert.equal(head?.receipt.version, 3);
   assert.deepEqual(head?.receipt.version === 3 ? head.receipt.claudeMcp : undefined, { servers: ['github'], allow: ['mcp__github__get_*'] });
-  assert.equal((await diagnoseClaudeCode({ project: h.project, recoveryDirectory: h.recovery })).ok, true);
+  assert.equal((await diagnoseClaudeCode({ project: h.project, home: h.root, recoveryDirectory: h.recovery })).ok, true);
 });
 
 test('MCP selection: Enter keeps the previous selection, Enter with nothing previous is none, a changed selection replaces, and - or none clears', async t => {

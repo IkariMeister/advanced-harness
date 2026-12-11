@@ -11,7 +11,7 @@ import { applyPreflightRuntimeDeployment, planPreflightRuntimeDeployment, resolv
 import { planPreflightRuntime, sha256Hex } from '../src/preflight-runtime.ts';
 
 /*
- * ADR-012 D5 (#265 U3.2): OpenCode update deploys the installed preflight runtime after preview and confirmation.
+ * ADR-014 D5 (#265 U3.2): OpenCode update deploys the installed preflight runtime after preview and confirmation.
  * A locally modified or unowned runtime file needs an explicit yes (default No); declining stops the whole update.
  */
 
@@ -72,8 +72,10 @@ type Script = {
   confirm?: string;
   /** Every prompt takes its suggested default, as pressing Enter does. */
   enter?: boolean;
-  /** Runs right after the successor receipt is finalized, before the runtime files are written. */
+  /** Runs right after the successor receipt is finalized. */
   afterFinalize?: () => void;
+  /** Overrides applyPreflightRuntimeDeployment to simulate write failures. */
+  applyPreflightRuntime?: UpdateFlowDependencies['applyPreflightRuntime'];
   /** The update is expected to reject; the rejection is returned instead of thrown. */
   expectRejection?: boolean;
 };
@@ -88,7 +90,7 @@ async function update(fixture: Fixture, script: Script) {
     ask: async (question, suggested) => {
       asked.push({ question, suggested, outputAt: output.length });
       if (script.enter) return suggested ?? '';
-      if (question.startsWith('Update operator system prompt')) return script.template ?? unscripted(question);
+      if (/^Update (?:lead|operator|reviewer|qa|external) system prompt/.test(question)) return script.template ?? unscripted(question);
       if (question.startsWith('Choose new models')) return 'no';
       if (isReplacementQuestion(question)) return script.replace ?? unscripted(question);
       if (question.startsWith('Type update')) return script.confirm ?? 'update';
@@ -99,6 +101,7 @@ async function update(fixture: Fixture, script: Script) {
     runCommand: (_cmd, args) => args[0] === 'rev-parse' ? '1111222233334444' : '',
     verify: async () => ({ ok: true, checks: [] } as never), printReport: () => {},
     ...(fixture.scope === 'global' ? { xdgConfigHome: join(fixture.root, 'xdg') } : {}),
+    ...(script.applyPreflightRuntime ? { applyPreflightRuntime: script.applyPreflightRuntime } : {}),
     ...(script.afterFinalize ? { finalize: (pending: Parameters<typeof finalizeSuccessor>[0], updated: string) => { finalizeSuccessor(pending, updated); script.afterFinalize!(); } } : {})
   };
   const options = fixture.scope === 'global' ? { scope: 'global', checkRemote: false } : { scope: 'project', project: fixture.directory, checkRemote: false };
@@ -141,16 +144,21 @@ function plannedRuntime(folder: string) {
 const headManaged = (recovery: string, config: string): ManagedFileEvidence[] => (discoverReceiptChain(recovery, config, 'opencode').head!.receipt as V2Receipt).managedFiles ?? [];
 const runtimeEntry = (managed: ManagedFileEvidence[], path: string) => managed.find(entry => entry.kind === 'preflight-runtime' && resolve(entry.path) === resolve(path));
 
-test('update lists the runtime lines before the final confirmation, deploys the runtime after the receipt, and records digest-only entries', async t => {
+test('update lists the runtime lines before the final confirmation, writes the runtime before finalizing the receipt, and records digest-only entries', async t => {
   const fixture = v2Install(t, released['v0.2.0']!);
-  const result = await update(fixture, { template: 'yes' });
+  let runtimeExistedAtFinalize = false;
+  const result = await update(fixture, {
+    template: 'yes',
+    afterFinalize: () => { runtimeExistedAtFinalize = existsSync(join(fixture.folder, 'runtime.json')); }
+  });
   assert.equal(result.status, 0, result.errors.join('\n'));
 
   const confirm = confirmation(result.asked);
   assert.ok(confirm, 'the final confirmation was asked');
   const previewLine = result.output.findIndex(line => line.startsWith('  write (new): '));
   assert.ok(previewLine >= 0 && previewLine < confirm.outputAt, result.output.join('\n'));
-  assert.ok(result.output.some(line => line.trim() === 'Preflight runtime update preview:'), result.output.join('\n'));
+  assert.ok(result.output.some(line => line.trim() === `Preflight runtime: ${fixture.folder}`), result.output.join('\n'));
+  assert.equal(runtimeExistedAtFinalize, true, 'runtime files are written before finalizing the successor receipt');
 
   const { files } = plannedRuntime(fixture.folder);
   assert.deepEqual(Object.keys(snapshotTree(fixture.folder)).sort(), files.map(file => file.relativePath).sort());
@@ -308,38 +316,74 @@ test('a global update deploys the global runtime folder, not the project folder'
   assert.ok(result.output.some(line => line.startsWith('Preflight runtime written: ') && line.includes(fixture.folder)), result.output.join('\n'));
 });
 
-test('a runtime write that fails after the receipt is finalized tells the user that a rerun asks again and that yes completes the replacement', async t => {
-  const fixture = v2Install(t, released['v0.2.0']!);
-  assert.equal((await update(fixture, { template: 'yes' })).status, 0);
-  const edited = join(fixture.folder, 'scripts', 'preflight.ts');
-  writeFileSync(edited, 'edited locally\n');
-
-  // The pre-write check passes, then the path turns into a directory after finalization, so the post-receipt write fails.
-  const result = await update(fixture, {
-    template: 'yes',
-    replace: 'yes',
-    expectRejection: true,
-    afterFinalize: () => { rmSync(edited); mkdirSync(edited); }
-  });
-  assert.ok(result.rejection instanceof Error, result.output.join('\n'));
-  assert.ok(result.output.some(line => line.startsWith('Successor receipt finalized at:')), result.output.join('\n'));
-  const message = result.errors.find(line => line.includes('preflight runtime deployment did not complete'));
-  assert.ok(message, result.errors.join('\n'));
-  assert.ok(message.includes('Rerun npm run harness:update: it will ask about replacing the locally modified preflight runtime files again, because the receipt already records the new digest, and answering yes completes the replacement.'), message);
-  assert.equal(message.includes('Rerun npm run harness:update to complete it.'), false, message);
+test('invalid answers to the runtime replacement prompt stop the whole update with exit 0 and zero writes', async t => {
+  for (const invalid of ['maybe', 'sure', '1']) {
+    const fixture = v2Install(t, released['v0.2.0']!);
+    assert.equal((await update(fixture, { template: 'yes' })).status, 0);
+    writeFileSync(join(fixture.folder, 'scripts', 'preflight.ts'), 'edited locally\n');
+    const before = snapshotTree(fixture.root);
+    const result = await update(fixture, { template: 'yes', replace: invalid });
+    assert.equal(result.status, 0, invalid);
+    assert.equal(confirmation(result.asked), undefined, invalid);
+    assert.ok(result.output.some(line => line.startsWith('Update cancelled: the locally modified or unowned preflight runtime files were not replaced')), invalid);
+    assert.deepEqual(snapshotTree(fixture.root), before, invalid);
+  }
 });
 
-test('a runtime write that fails after finalization with no replacement keeps the plain rerun message', async t => {
+test('a write failure on an owned, outdated runtime file keeps the prior receipt digest so rerun sees it as outdated and completes without prompting (ADR-014 D5)', async t => {
+  const fixture = v2Install(t, released['v0.2.0']!, { runtime: { stamp: { version: '0.0.1-old', commit: 'a'.repeat(40) } } });
+  const runtimeJson = join(fixture.folder, 'runtime.json');
+  const oldDigest = sha256Hex(readFileSync(runtimeJson));
+  // Bring opencode.json up to date first while keeping runtime outdated, OR keep config unchanged by running a clean update with outdated runtime after config is already updated:
+  // First align config only? Easiest: install a clean update first, then backdate runtime.json + its receipt digest to simulate an owned outdated runtime with no config change.
+  assert.equal((await update(fixture, { template: 'yes' })).status, 0);
+  const oldPlan = planPreflightRuntime(repoRoot, { version: '0.0.1-old', commit: 'a'.repeat(40) });
+  const oldDeployment = planPreflightRuntimeDeployment(oldPlan, repoRoot, fixture.folder, headManaged(fixture.recovery, fixture.config), { mode: 'update' });
+  applyPreflightRuntimeDeployment(oldDeployment, { replaceCandidates: true });
+  const chain = discoverReceiptChain(fixture.recovery, fixture.config, 'opencode');
+  const configText = readFileSync(fixture.config, 'utf8');
+  const head = chain.head!.receipt as V2Receipt;
+  const backdatedManaged = structuredClone(head.managedFiles ?? []);
+  for (const ev of oldDeployment.evidence) {
+    const entry = backdatedManaged.find(item => resolve(item.path) === resolve(ev.path));
+    if (entry) entry.after = ev.after;
+  }
+  const backdatedPending = writePendingSuccessor(chain, createSuccessorReceipt(chain, configText, configText, {}, undefined, { host: 'opencode', managedFiles: backdatedManaged }));
+  finalizeSuccessor(backdatedPending, configText);
+  const beforeDigest = sha256Hex(readFileSync(runtimeJson));
+  assert.equal(beforeDigest, sha256Hex(Buffer.from(oldPlan.runtimeJson, 'utf8')));
+
+  // Simulate a failure before modifying any file on disk: clean rollback keeps oldDigest in receipt.
+  const failed = await update(fixture, {
+    expectRejection: true,
+    applyPreflightRuntime: () => { throw new Error('simulated disk error before write'); },
+  });
+  assert.ok(failed.rejection instanceof Error);
+  assert.equal(failed.output.some(line => line.startsWith('Successor receipt finalized at:')), false, 'receipt must not be finalized on runtime failure');
+  const receiptAfterFailure = runtimeEntry(headManaged(fixture.recovery, fixture.config), runtimeJson);
+  assert.deepEqual(receiptAfterFailure?.after, { digest: beforeDigest }, 'prior finalized receipt keeps old digest');
+
+  // Rerun sees owned, outdated runtime.json (never locally modified) and completes without asking to replace!
+  const rerun = await update(fixture, {});
+  assert.equal(rerun.status, 0, rerun.errors.join('\n'));
+  assert.equal(rerun.asked.some(item => isReplacementQuestion(item.question)), false, 'rerun must not ask about replacing an owned outdated file');
+  assert.ok(rerun.output.some(line => line.startsWith('  replace (owned, unmodified, outdated): ') && line.endsWith('runtime.json')), rerun.output.join('\n'));
+  assert.equal(readFileSync(runtimeJson, 'utf8'), plannedRuntime(fixture.folder).plan.runtimeJson);
+});
+
+test('a partial runtime write failure before finalization retains pending recovery evidence without finalizing the successor receipt', async t => {
   const fixture = v2Install(t, released['v0.2.0']!);
-  const result = await update(fixture, {
+  const failed = await update(fixture, {
     template: 'yes',
     expectRejection: true,
-    // A file the preview listed as new now exists, so the post-receipt write fails.
-    afterFinalize: () => mkdirSync(join(fixture.folder, 'runtime.json'), { recursive: true })
+    applyPreflightRuntime: deployment => {
+      mkdirSync(join(deployment.folder), { recursive: true });
+      writeFileSync(join(deployment.folder, 'runtime.json'), 'partial\n');
+      throw new Error('simulated mid-write I/O error');
+    },
   });
-  assert.ok(result.rejection instanceof Error, result.output.join('\n'));
-  const message = result.errors.find(line => line.includes('preflight runtime deployment did not complete'));
-  assert.ok(message, result.errors.join('\n'));
-  assert.ok(message.includes('Rerun npm run harness:update to complete it.'), message);
-  assert.equal(message.includes('will ask'), false, message);
+  assert.ok(failed.rejection instanceof Error);
+  assert.equal(failed.output.some(line => line.startsWith('Successor receipt finalized at:')), false, 'partial write must not finalize receipt');
+  assert.ok(failed.errors.some(line => line.includes('pending recovery evidence retained at')), failed.errors.join('\n'));
+  assert.ok(readdirSync(fixture.recovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(fixture.recovery, file), 'utf8')).status === 'pending'));
 });

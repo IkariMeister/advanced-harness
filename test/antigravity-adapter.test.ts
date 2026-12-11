@@ -11,13 +11,13 @@ import { HOST_CAPABILITIES } from '../src/host-registry.ts';
 import { loadRoleDefinitions } from '../src/role-definitions.ts';
 import { runInstallerFlow } from '../src/installer-flow.ts';
 import { saveInstallation } from '../src/native-installer.ts';
-import { discoverReceiptChain, readReceiptForRestore, type V2Receipt } from '../src/receipt-lineage.ts';
+import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, readReceiptForRestore, writePendingSuccessor, type V2Receipt } from '../src/receipt-lineage.ts';
 import { runUpdateFlow } from '../src/update-cli-flow.ts';
 import { runUninstallFlow } from '../src/uninstall-cli-flow.ts';
 import { selectUninstallTarget, uninstallPruneRoot } from '../src/uninstall-target.ts';
 import { diagnoseHost } from '../src/native-diagnostics.ts';
 import { readSourceVersion, toVersionStamp } from '../src/harness-version.ts';
-import { formatPreflightRuntimeReport, preflightRuntimeFolder } from '../src/preflight-runtime-install.ts';
+import { applyPreflightRuntimeDeployment, formatPreflightRuntimeReport, planPreflightRuntimeDeployment, preflightRuntimeFolder } from '../src/preflight-runtime-install.ts';
 import { planPreflightRuntime } from '../src/preflight-runtime.ts';
 import { projectId } from '../src/shared-locations.ts';
 
@@ -26,7 +26,7 @@ const commandsDir = fileURLToPath(new URL('../commands/', import.meta.url));
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 /**
  * Direct installs in this file carry the version stamp that the install and update flows compute from this checkout
- * (ADR-012 D3), so a later update of the same install does not see a version change. The H6 test calls the raw function.
+ * (ADR-014 D3), so a later update of the same install does not see a version change. The H6 test calls the raw function.
  */
 const testHarnessVersion = toVersionStamp(readSourceVersion(repoRoot));
 const installAntigravity = (options: Parameters<typeof installAntigravityWithoutStamp>[0]) => installAntigravityWithoutStamp({ harnessVersion: testHarnessVersion, ...options });
@@ -596,7 +596,7 @@ test('runInstallerFlow stamps harnessVersion on the Antigravity receipt and prin
   try {
     mkdirSync(harnessRoot);
     writeFileSync(join(harnessRoot, 'package.json'), JSON.stringify({ version: '9.8.7' }));
-    // The Antigravity install plans the installed preflight runtime from the checkout (ADR-012), so the fixture carries its sources.
+    // The Antigravity install plans the installed preflight runtime from the checkout (ADR-014), so the fixture carries its sources.
     for (const entry of ['scripts', 'src', 'docs/preflight.md', 'node_modules/jsonc-parser']) {
       mkdirSync(dirname(join(harnessRoot, entry)), { recursive: true });
       cpSync(join(repoRoot, entry), join(harnessRoot, entry), { recursive: true });
@@ -820,7 +820,7 @@ async function updateAntigravityProject(f: AntigravityRuntimeFixture, answer: Ru
   return { code, prompts, output, errors };
 }
 
-test('an Antigravity project install writes the antigravity-project runtime folder, records digest-only receipt entries, and previews the installed command (ADR-012, #265 U3.5)', async t => {
+test('an Antigravity project install writes the antigravity-project runtime folder, records digest-only receipt entries, and previews the installed command (ADR-014, #265 U3.5)', async t => {
   const f = antigravityRuntimeFixture(t);
   assert.equal(await runInstallerFlow({ scope: 'project', project: f.project, host: 'antigravity' }, f.deps), 0, f.errors.join('\n'));
   const folder = antigravityRuntimeFolder(f.home, f.project);
@@ -835,11 +835,11 @@ test('an Antigravity project install writes the antigravity-project runtime fold
   }
   for (const file of plan.files) assert.equal(sha256(readFileSync(resolve(join(folder, ...file.relativePath.split('/'))))), file.digest, file.relativePath);
   assert.equal(readFileSync(join(folder, 'runtime.json'), 'utf8'), plan.runtimeJson);
-  assert.ok(f.output.includes(`  Installed preflight command: node "${folder}/scripts/preflight.ts"`), f.output.join('\n'));
+  assert.ok(f.output.includes(`  Operator command: node "${folder}/scripts/preflight.ts"`), f.output.join('\n'));
   assert.ok(f.output.includes(`Preflight runtime written: ${folder}`), f.output.join('\n'));
 });
 
-test('an Antigravity global install writes the antigravity-global runtime folder and its receipt entries (ADR-012 D2, #265 U3.5)', async t => {
+test('an Antigravity global install writes the antigravity-global runtime folder and its receipt entries (ADR-014 D2, #265 U3.5)', async t => {
   const f = antigravityRuntimeFixture(t);
   assert.equal(await runInstallerFlow({ scope: 'global', host: 'antigravity' }, f.deps), 0, f.errors.join('\n'));
   const folder = antigravityRuntimeFolder(f.home);
@@ -851,7 +851,7 @@ test('an Antigravity global install writes the antigravity-global runtime folder
   assert.equal(existsSync(antigravityRuntimeFolder(f.home, f.project)), false, 'no project folder is created by a global install');
 });
 
-test('update deploys a missing Antigravity preflight runtime after the preview and the final confirmation (ADR-012 D5, #265 H1)', async t => {
+test('update deploys a missing Antigravity preflight runtime after the preview and the final confirmation (ADR-014 D5, #265 H1)', async t => {
   const f = antigravityRuntimeFixture(t);
   assert.equal(await runInstallerFlow({ scope: 'project', project: f.project, host: 'antigravity' }, f.deps), 0, f.errors.join('\n'));
   const folder = antigravityRuntimeFolder(f.home, f.project);
@@ -871,7 +871,7 @@ test('update deploys a missing Antigravity preflight runtime after the preview a
   assert.ok(updated.output.includes(`Preflight runtime written: ${folder} (${plan.files.length + 1} file(s)).`), updated.output.join('\n'));
 });
 
-test('update asks before replacing a locally modified Antigravity preflight runtime file, and declining writes nothing (ADR-012 D5, #265 H2)', async t => {
+test('update asks before replacing a locally modified Antigravity preflight runtime file, and declining writes nothing (ADR-014 D5, #265 H2)', async t => {
   const f = antigravityRuntimeFixture(t);
   assert.equal(await runInstallerFlow({ scope: 'project', project: f.project, host: 'antigravity' }, f.deps), 0, f.errors.join('\n'));
   const folder = antigravityRuntimeFolder(f.home, f.project);
@@ -896,7 +896,7 @@ test('update asks before replacing a locally modified Antigravity preflight runt
   assert.deepEqual(treeOf(f.recovery), recoveryBefore, 'no backup or receipt');
 });
 
-test('an explicit yes replaces the locally modified Antigravity preflight runtime file, records its digest, and keeps no backup of the replaced bytes (ADR-012 D5, #265 H2)', async t => {
+test('an explicit yes replaces the locally modified Antigravity preflight runtime file, records its digest, and keeps no backup of the replaced bytes (ADR-014 D5, #265 H2)', async t => {
   const f = antigravityRuntimeFixture(t);
   assert.equal(await runInstallerFlow({ scope: 'project', project: f.project, host: 'antigravity' }, f.deps), 0, f.errors.join('\n'));
   const folder = antigravityRuntimeFolder(f.home, f.project);
@@ -913,7 +913,7 @@ test('an explicit yes replaces the locally modified Antigravity preflight runtim
   assert.equal(treeOf(f.recovery).some(line => line.endsWith(sha256(Buffer.from('edited locally\n')))), false, 'the replaced bytes are not backed up');
 });
 
-test('a second Antigravity update with an unchanged preflight runtime keeps every runtime file and writes nothing (ADR-012 D5, #265 H1)', async t => {
+test('a second Antigravity update with an unchanged preflight runtime keeps every runtime file and writes nothing (ADR-014 D5, #265 H1)', async t => {
   const f = antigravityRuntimeFixture(t);
   assert.equal(await runInstallerFlow({ scope: 'project', project: f.project, host: 'antigravity' }, f.deps), 0, f.errors.join('\n'));
   const folder = antigravityRuntimeFolder(f.home, f.project);
@@ -927,7 +927,7 @@ test('a second Antigravity update with an unchanged preflight runtime keeps ever
   assert.deepEqual(treeOf(f.recovery), recoveryBefore, 'no backup or receipt');
 });
 
-test('doctor reports the Antigravity preflight runtime status and drift for each scope without writing anything (ADR-012 D4, #265 U3.5)', async t => {
+test('doctor reports the Antigravity preflight runtime status and drift for each scope without writing anything (ADR-014 D4, #265 U3.5)', async t => {
   const f = antigravityRuntimeFixture(t);
   assert.equal(await runInstallerFlow({ scope: 'project', project: f.project, host: 'antigravity' }, f.deps), 0, f.errors.join('\n'));
   assert.equal(await runInstallerFlow({ scope: 'global', host: 'antigravity' }, f.deps), 0, f.errors.join('\n'));
@@ -956,7 +956,7 @@ test('doctor reports the Antigravity preflight runtime status and drift for each
   assert.equal(existsSync(folder), false, 'doctor creates nothing');
 });
 
-test('an Antigravity install without a harness version stamp stops before any prompt or write (ADR-012 D3, #265 H6)', async t => {
+test('an Antigravity install without a harness version stamp stops before any prompt or write (ADR-014 D3, #265 H6)', async t => {
   const f = antigravityRuntimeFixture(t);
   let prompted = false;
   const errors: string[] = [];
@@ -975,7 +975,117 @@ test('an Antigravity install without a harness version stamp stops before any pr
   assert.equal(existsSync(f.recovery), false, 'no backup or receipt');
 });
 
-// ADR-012 D7 (#265 U3.5): the generated Antigravity child summaries name the installed preflight command, not the checkout command.
+test('Antigravity global-scope update decline and invalid replacement answers exit 0 with zero writes (F-02)', async t => {
+  for (const answer of ['', 'no', 'maybe', '1']) {
+    const f = antigravityRuntimeFixture(t);
+    assert.equal(await runInstallerFlow({ scope: 'global', host: 'antigravity' }, f.deps), 0, f.errors.join('\n'));
+    const folder = antigravityRuntimeFolder(f.home);
+    const script = join(folder, 'scripts', 'preflight.ts');
+    writeFileSync(script, 'edited globally\n');
+    const homeBefore = treeOf(f.home);
+    const recoveryBefore = treeOf(f.recovery);
+    const prompts: string[] = [];
+    const output: string[] = [];
+    const errors: string[] = [];
+    const code = await runUpdateFlow({ scope: 'global', host: 'antigravity' }, {
+      ask: async (question, suggested) => {
+        prompts.push(question);
+        if (question.startsWith('Replace 1 locally modified')) return answer;
+        if (question.startsWith('Type yes')) throw new Error(`confirmation must not be reached for ${JSON.stringify(answer)}`);
+        return suggested ?? 'yes';
+      },
+      output: message => { output.push(message); },
+      error: message => { errors.push(message); },
+      home: f.home,
+      recoveryDirectory: f.recovery,
+      sharedLocations: async () => 'skipped' as const,
+    });
+    assert.equal(code, 0, errors.join('\n'));
+    assert.ok(output.some(line => line.startsWith('Update cancelled: the locally modified or unowned preflight runtime files were not replaced')), answer);
+    assert.equal(readFileSync(script, 'utf8'), 'edited globally\n');
+    assert.deepEqual(treeOf(f.home), homeBefore, answer);
+    assert.deepEqual(treeOf(f.recovery), recoveryBefore, answer);
+  }
+});
+
+test('Antigravity update runtime write failures roll back cleanly before write and retain pending recovery on partial write (F-02, F-03)', async t => {
+  // 1. Clean pre-write failure on an owned outdated runtime file preserves prior digest; rerun updates without prompting.
+  const clean = antigravityRuntimeFixture(t);
+  assert.equal(await runInstallerFlow({ scope: 'project', project: clean.project, host: 'antigravity' }, clean.deps), 0, clean.errors.join('\n'));
+  const folder = antigravityRuntimeFolder(clean.home, clean.project);
+  const runtimeJson = join(folder, 'runtime.json');
+  const receiptTarget = antigravityReceiptTarget(clean.home, clean.project);
+  const priorReceipt = antigravityReceipt(clean.recovery, receiptTarget);
+  const oldPlan = planPreflightRuntime(repoRoot, { version: '0.0.1-old', commit: 'a'.repeat(40) });
+  const oldDeployment = planPreflightRuntimeDeployment(oldPlan, repoRoot, folder, priorReceipt.managedFiles, { mode: 'update' });
+  applyPreflightRuntimeDeployment(oldDeployment, { replaceCandidates: true });
+  const chain = discoverReceiptChain(clean.recovery, receiptTarget, 'antigravity');
+  const targetText = readFileSync(receiptTarget, 'utf8');
+  const backdatedManaged = structuredClone(priorReceipt.managedFiles ?? []);
+  for (const ev of oldDeployment.evidence) {
+    const existing = backdatedManaged.find(item => resolve(item.path) === resolve(ev.path));
+    if (existing) existing.after = ev.after;
+  }
+  finalizeSuccessor(writePendingSuccessor(chain, createSuccessorReceipt(chain, targetText, targetText, {}, undefined, { host: 'antigravity', managedFiles: backdatedManaged })), targetText);
+  const beforeDigest = sha256(readFileSync(runtimeJson));
+
+  await assert.rejects(
+    installAntigravity({
+      mode: 'update',
+      scope: 'project',
+      project: clean.project,
+      home: clean.home,
+      recoveryDirectory: clean.recovery,
+      agentsDirectory: rolesDir,
+      commandsDirectory: commandsDir,
+      ask: async (question, suggested) => (question.startsWith('Type yes') ? 'yes' : suggested ?? ''),
+      output: () => {},
+      error: () => {},
+      applyPreflightRuntime: () => { throw new Error('simulated disk error before write'); },
+    }),
+    /simulated disk error before write/
+  );
+  assert.equal(readdirSync(clean.recovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(clean.recovery, file), 'utf8')).status === 'pending'), false);
+  const entryAfterFail = runtimeEntries(antigravityReceipt(clean.recovery, receiptTarget)).find(item => resolve(item.path) === resolve(runtimeJson));
+  assert.deepEqual(entryAfterFail?.after, { digest: beforeDigest });
+
+  const rerun = await updateAntigravityProject(clean, (question, suggested) => (question.startsWith('Type yes') ? 'yes' : suggested ?? ''));
+  assert.equal(rerun.code, 0, rerun.errors.join('\n'));
+  assert.equal(rerun.prompts.some(question => question.startsWith('Replace ')), false);
+  assert.ok(rerun.output.some(line => line.startsWith('  replace (owned, unmodified, outdated): ') && line.endsWith('runtime.json')), rerun.output.join('\n'));
+  assert.equal(readFileSync(runtimeJson, 'utf8'), planPreflightRuntime(repoRoot, testHarnessVersion).runtimeJson);
+
+  // 2. Partial write failure retains pending recovery evidence without finalizing the successor receipt.
+  const partial = antigravityRuntimeFixture(t);
+  assert.equal(await runInstallerFlow({ scope: 'project', project: partial.project, host: 'antigravity' }, partial.deps), 0, partial.errors.join('\n'));
+  const partialFolder = antigravityRuntimeFolder(partial.home, partial.project);
+  rmSync(partialFolder, { recursive: true, force: true });
+  const partialErrors: string[] = [];
+  await assert.rejects(
+    installAntigravity({
+      mode: 'update',
+      scope: 'project',
+      project: partial.project,
+      home: partial.home,
+      recoveryDirectory: partial.recovery,
+      agentsDirectory: rolesDir,
+      commandsDirectory: commandsDir,
+      ask: async (question, suggested) => (question.startsWith('Type yes') ? 'yes' : suggested ?? ''),
+      output: () => {},
+      error: message => { partialErrors.push(message); },
+      applyPreflightRuntime: deployment => {
+        mkdirSync(deployment.folder, { recursive: true });
+        writeFileSync(join(deployment.folder, 'runtime.json'), 'partial\n');
+        throw new Error('simulated mid-write I/O error');
+      },
+    }),
+    /simulated mid-write I\/O error/
+  );
+  assert.ok(partialErrors.some(line => line.includes('pending recovery evidence retained at')), partialErrors.join('\n'));
+  assert.ok(readdirSync(partial.recovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(partial.recovery, file), 'utf8')).status === 'pending'));
+});
+
+// ADR-014 D7 (#265 U3.5): the generated Antigravity child summaries name the installed preflight command, not the checkout command.
 
 test('the generated Antigravity Operator and External subagents name the installed preflight command in project and global scope (ADR-014 D7, #265 U3.5)', t => {
   const f = antigravityRuntimeFixture(t);

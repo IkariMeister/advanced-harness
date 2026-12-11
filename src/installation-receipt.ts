@@ -17,8 +17,8 @@ export function effectiveReceiptHost(receipt: AnyReceipt): HostId {
  * Identity of a managed file path for comparisons: resolved, and lower-cased on Windows where paths are case-insensitive.
  * Shared by the installers and the update flow so every receipt comparison uses the same rule.
  */
-export function canonicalManagedPath(path: string): string {
-  return process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+export function canonicalManagedPath(path: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
 }
 
 export function assertSafeFilesystemPath(path: string, leaf: 'file' | 'directory' | 'either' = 'either'): string {

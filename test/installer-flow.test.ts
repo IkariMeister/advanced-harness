@@ -232,7 +232,7 @@ test('installer obsolete owned rule defaults to keep and can be explicitly remov
       };
       const deps = { ask: askInitial, output: () => {}, error: () => {}, home: root, recoveryDirectory: recovery, verify: async () => ({ ok: true } as never), printReport: () => {} };
       await runInstallerFlow({ scope: 'project', project }, deps);
-      // The real flow passes the installed Operator command to the loader (ADR-012); the stub keeps that argument so only
+      // The real flow passes the installed Operator command to the loader (ADR-014); the stub keeps that argument so only
       // the external obsolete rule differs between the two installs.
       const changedWithoutObsolete = (directory: string, preflightCommand?: string) => {
         const loaded = loadNativeDefinitions(directory, preflightCommand);
@@ -323,7 +323,7 @@ test('OpenCode install stamps harnessVersion on the head receipt and prints it b
   const harnessRoot = join(root, 'checkout');
   mkdirSync(harnessRoot);
   writeFileSync(join(harnessRoot, 'package.json'), JSON.stringify({ version: '9.8.7' }));
-  // The OpenCode install plans the installed preflight runtime from the checkout (ADR-012), so the fixture carries its sources.
+  // The OpenCode install plans the installed preflight runtime from the checkout (ADR-014), so the fixture carries its sources.
   const sourceRoot = fileURLToPath(new URL('..', import.meta.url));
   for (const entry of ['scripts', 'src', 'docs/preflight.md', 'node_modules/jsonc-parser']) {
     mkdirSync(dirname(join(harnessRoot, entry)), { recursive: true });

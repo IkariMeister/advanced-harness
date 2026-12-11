@@ -53,8 +53,8 @@ async function update(fixture: Fixture, final: string, options: { global?: boole
   const deps: UpdateFlowDependencies = {
     ask: async question => {
       questions.push(question);
-      // ADR-012 D7 changed the installed Operator preflight command, so the Operator template prompt is asked once.
-      if (question.startsWith('Update operator system prompt')) {
+      // ADR-014 D7 changed installed preflight command/guide references in role prompts, so template prompts are asked once.
+      if (/^Update (?:lead|operator|reviewer|qa|external) system prompt/.test(question)) {
         if (options.template === undefined) throw new Error(`Unscripted prompt: ${question}`);
         return options.template;
       }
@@ -98,7 +98,7 @@ for (const tag of ['v0.1.0', 'v0.2.0']) {
     }
     // Everything else in the current policy is present, and nothing outside it survives.
     const key = (rule: PermissionRule) => JSON.stringify([rule.action, rule.resource, rule.effect]);
-    // ADR-012 D7: the Operator preflight rules name the installed runtime, and the npm preflight rule is replaced.
+    // ADR-014 D7: the Operator preflight rules name the installed runtime, and the npm preflight rule is replaced.
     const installedPreflight = resolveOpenCodePreflightCommand({ home: fixture.root, scope: 'project', project: fixture.directory }).command;
     const installedAllow = shell(`${installedPreflight} *`, 'allow');
     const installed = loadNativeDefinitions(join(process.cwd(), 'agents'), installedPreflight).operator.permissions as PermissionRule[];
@@ -262,13 +262,13 @@ test('global update through a JSONC alias writes the regular file and keeps the 
   assert.ok(operatorRules(readFileSync(alias, 'utf8'), alias).some(rule => JSON.stringify(rule) === JSON.stringify(newFetch)));
 });
 
-// The ten rules the previous npm preflight form generated for Operator (ADR-012 D7): one allow, then one ask per shell-control guard.
+// The ten rules the previous npm preflight form generated for Operator (ADR-014 D7): one allow, then one ask per shell-control guard.
 const previousNpmPreflightRules = [
   shell('npm run harness:preflight -- *', 'allow'),
   ...['&', '`', '\n', '\r', '>', '<', '$', ';', '|'].map(character => shell(`npm run harness:preflight -- *${character}*`, 'ask')),
 ];
 
-test('an owned previous npm preflight rule is replaced on update, and a non-matching obsolete rule is retained (ADR-012 D7)', async t => {
+test('an owned previous npm preflight rule is replaced on update, and a non-matching obsolete rule is retained (ADR-014 D7)', async t => {
   assert.equal(previousNpmPreflightRules.length, 10);
   const similar = shell('npm run harness:preflight -- --json *', 'allow');
   const fixture = v2Install(t, [...released['v0.2.0']!, ...previousNpmPreflightRules, similar]);
@@ -278,7 +278,7 @@ test('an owned previous npm preflight rule is replaced on update, and a non-matc
   assert.equal(result.status, 0, result.errors.join('\n'));
   for (const rule of previousNpmPreflightRules) {
     assert.ok(result.output.includes(`    - ${JSON.stringify(rule)}`), JSON.stringify(rule));
-    assert.ok(result.output.includes(`Replaced previous npm preflight permission for operator (ADR-012 D7): ${JSON.stringify(rule)} is replaced by the installed preflight command rules.`), JSON.stringify(rule));
+    assert.ok(result.output.includes(`Replaced previous npm preflight permission for operator (ADR-014 D7): ${JSON.stringify(rule)} is replaced by the installed preflight command rules.`), JSON.stringify(rule));
   }
   assert.ok(result.output.includes(`    = retained obsolete ${JSON.stringify({ rule: similar, sources: [] })}`), result.output.join('\n'));
   assert.ok(!result.questions.some(question => question.startsWith('Remove obsolete')), result.questions.join('\n'));
@@ -298,51 +298,56 @@ test('an owned previous npm preflight rule is replaced on update, and a non-matc
   assert.deepEqual(evidence?.owned.filter(o => o.rule.resource.startsWith('npm run harness:preflight')), [{ rule: similar, sources: [] }], JSON.stringify(evidence?.owned));
 });
 
-test('cancelling the final confirmation after an npm preflight replacement preview writes nothing (ADR-012 D7)', async t => {
+test('cancelling the final confirmation after an npm preflight replacement preview writes nothing (ADR-014 D7)', async t => {
   const fixture = v2Install(t, [...released['v0.2.0']!, ...previousNpmPreflightRules]);
   const before = snapshotFiles(fixture.recovery);
   const result = await update(fixture, 'cancel', { template: 'yes' });
   assert.equal(result.status, 0);
   assert.ok(result.output.includes(`    - ${JSON.stringify(previousNpmPreflightRules[0])}`), result.output.join('\n'));
-  assert.ok(result.output.some(line => line.startsWith('Replaced previous npm preflight permission for operator (ADR-012 D7)')), result.output.join('\n'));
+  assert.ok(result.output.some(line => line.startsWith('Replaced previous npm preflight permission for operator (ADR-014 D7)')), result.output.join('\n'));
   assert.ok(result.output.includes('Update cancelled. No files or receipts were modified.'));
   assert.equal(readFileSync(fixture.config, 'utf8'), fixture.installed);
   assert.deepEqual(snapshotFiles(fixture.recovery), before);
 });
 
-test('keeping the installed Operator prompt after an npm preflight replacement warns that it still names the npm command (ADR-012 D7)', async t => {
+test('keeping the installed Operator prompt keeps the previous npm preflight rules and notes it in the preview (ADR-014 D7)', async t => {
   const fixture = v2Install(t, [...released['v0.2.0']!, ...previousNpmPreflightRules]);
   const result = await update(fixture, 'update', { template: 'no' });
   assert.equal(result.status, 0, result.errors.join('\n'));
   assert.ok(result.output.includes('  Keeping installed operator system prompt.'), result.output.join('\n'));
-  assert.ok(result.output.some(line => line.startsWith('Replaced previous npm preflight permission for operator (ADR-012 D7)')), result.output.join('\n'));
-  const warning = result.output.findIndex(line => line.startsWith('Warning: the Operator prompt still names the previous npm preflight command (npm run harness:preflight)'));
-  const finalized = result.output.findIndex(line => line.startsWith('Successor receipt finalized at:'));
-  assert.ok(warning >= 0, result.output.join('\n'));
-  assert.ok(finalized >= 0 && warning > finalized, `warning must print after the successful write: ${result.output.join('\n')}`);
+  assert.ok(result.output.includes('    = keeping previous npm preflight permission(s) because the existing Operator prompt was kept.'), result.output.join('\n'));
+  assert.equal(result.output.some(line => line.startsWith('Replaced previous npm preflight permission for operator')), false, result.output.join('\n'));
+  assert.equal(result.output.some(line => line.includes('still names the previous npm preflight command')), false, result.output.join('\n'));
+  const savedRules = operatorRules(readFileSync(fixture.config, 'utf8'), fixture.config);
+  for (const rule of previousNpmPreflightRules) {
+    assert.ok(savedRules.some(r => JSON.stringify(r) === JSON.stringify(rule)), `kept prompt retains ${JSON.stringify(rule)}`);
+  }
 });
 
-test('cancelling the final confirmation after an npm preflight prompt-kept preview does not print the Operator prompt warning and writes nothing (ADR-012 D7)', async t => {
+test('cancelling the final confirmation after an npm preflight prompt-kept preview writes nothing (ADR-014 D7)', async t => {
   const fixture = v2Install(t, [...released['v0.2.0']!, ...previousNpmPreflightRules]);
   const before = snapshotFiles(fixture.recovery);
   const result = await update(fixture, 'cancel', { template: 'no' });
   assert.equal(result.status, 0, result.errors.join('\n'));
   assert.ok(result.output.includes('  Keeping installed operator system prompt.'), result.output.join('\n'));
-  assert.ok(result.output.some(line => line.startsWith('Replaced previous npm preflight permission for operator (ADR-012 D7)')), result.output.join('\n'));
+  assert.ok(result.output.includes('    = keeping previous npm preflight permission(s) because the existing Operator prompt was kept.'), result.output.join('\n'));
+  assert.equal(result.output.some(line => line.startsWith('Replaced previous npm preflight permission for operator')), false, result.output.join('\n'));
   assert.ok(result.output.includes('Update cancelled. No files or receipts were modified.'), result.output.join('\n'));
-  assert.ok(!result.output.some(line => line.includes('still names the previous npm preflight command')), result.output.join('\n'));
   assert.equal(readFileSync(fixture.config, 'utf8'), fixture.installed);
   assert.deepEqual(snapshotFiles(fixture.recovery), before);
 });
 
-test('accepting the Operator template update after an npm preflight replacement does not warn about the prompt (ADR-012 D7)', async t => {
+test('accepting the Operator template update replaces the previous npm preflight rules without warning (ADR-014 D7)', async t => {
   const fixture = v2Install(t, [...released['v0.2.0']!, ...previousNpmPreflightRules]);
   const result = await update(fixture, 'update', { template: 'yes' });
   assert.equal(result.status, 0, result.errors.join('\n'));
+  assert.ok(result.output.some(line => line.startsWith('Replaced previous npm preflight permission for operator (ADR-014 D7)')), result.output.join('\n'));
   assert.ok(!result.output.some(line => line.includes('still names the previous npm preflight command')), result.output.join('\n'));
+  const savedRules = operatorRules(readFileSync(fixture.config, 'utf8'), fixture.config);
+  assert.equal(savedRules.some(rule => rule.resource.startsWith('npm run harness:preflight')), false);
 });
 
-test('update deploys the missing installed preflight runtime after preview and confirmation, without a warning (ADR-012 D5, #265 H1)', async t => {
+test('update deploys the missing installed preflight runtime after preview and confirmation, without a warning (ADR-014 D5, #265 H1)', async t => {
   const fixture = v2Install(t, released['v0.2.0']!);
   const result = await update(fixture, 'update', { template: 'yes' });
   assert.equal(result.status, 0, result.errors.join('\n'));
