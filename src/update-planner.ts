@@ -1,6 +1,6 @@
 import { nativeRoles, type NativeDefinition, type NativeRole } from './native-installer.ts';
 import { reconcilePermissions, type PermissionRule, type ReconciliationResult } from './permission-reconciliation.ts';
-import type { ReceiptSnapshot } from './receipt-lineage.ts';
+import { isLineageReceipt, type ReceiptSnapshot } from './receipt-lineage.ts';
 
 export type RolePromptDiff = {
   role: NativeRole;
@@ -136,7 +136,7 @@ export function planUpdate(
     let priorOwned: any[] = [];
     let previousOrder: any[] | undefined = undefined;
 
-    if (receipt && receipt.version === 2) {
+    if (isLineageReceipt(receipt)) {
       const p = receipt.permissions.find(entry => entry.path[1] === role);
       if (p) {
         priorOwned = p.owned;

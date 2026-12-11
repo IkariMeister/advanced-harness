@@ -56,8 +56,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
       },
       roleExposure: {
         status: 'advisory',
-        scope: 'MCP rules are role-specific, but procedure-skill intendedRoles is advisory discovery guidance; the combined exposure boundary is not enforced.',
-        evidence: [doc('skills/README.md'), regression('test/procedure-skills.test.ts')],
+        scope: 'MCP rules and OpenCode skill.load allow rules are compiled per role, but SKILL.md intendedRoles remains advisory discovery guidance and runtime enforcement across skills and MCP tools is not established; the combined exposure boundary is not enforced.',
+        evidence: [doc('skills/README.md'), regression('test/procedure-skills.test.ts'), regression('test/native-agents.test.ts')],
       },
       modelRouting: {
         status: 'unverified',
@@ -86,8 +86,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
       },
       roleExposure: {
         status: 'advisory',
-        scope: 'Tools use allowlists, but MCP alias identities are unverified and procedure-skill intended-role guidance does not enforce discovery.',
-        evidence: [regression('test/claude-permission-preflight.test.ts'), doc('skills/README.md')],
+        scope: 'Tools use allowlists. MCP tools are supported for External only through MCP server prefixes the human selects at install (`mcp__<server>__*` in External tools; `mcp__*` denied for every other role, Lead included), with typed read-only allow rules. Wildcard matching and the `mcp__*` deny are unverified at runtime, and MCP service aliases (jira, github, figma, stitch) have no verified Claude identity (#279). OpenCode skill.load per-role scoping has no verified Claude per-skill binding (unmapped; procedure skills follow Claude Code defaults, unverified), and procedure-skill intended-role guidance does not enforce discovery.',
+        evidence: [doc('docs/adr/0013-claude-code-external-mcp-exposure.md'), regression('test/claude-permission-preflight.test.ts'), regression('test/claude-code-compiler.test.ts'), doc('skills/README.md')],
       },
       modelRouting: {
         status: 'unverified',
@@ -101,7 +101,7 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
     capabilities: {
       approvalTransition: {
         status: 'advisory',
-        scope: 'Lead instructions select role tool groups; no independently verified same-role approval boundary is established.',
+        scope: 'Declarative subagents (.agents/agents/*.md) and Lead rules express role tool boundaries, but runtime discovery and allowlist enforcement are unverified and no independently verified same-role approval boundary is established.',
         evidence: [doc('README.md#agents-and-fixed-per-host-model-presets'), regression('test/antigravity-compiler.test.ts')],
       },
       localRemoteIsolation: {
@@ -111,12 +111,12 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
       },
       roleCommands: {
         status: 'advisory',
-        scope: 'Compiled write-tool groups include run_command; Lead must apply them. Emitted rules do not prove runtime Reviewer/QA command access.',
+        scope: 'Declarative subagent frontmatter grants run_command to external, reviewer, and qa while omitting write_file/edit_file (operator and implementer retain write_file/edit_file); run_command can still modify files and is not a write boundary, and emitted allowlists are not runtime-verified.',
         evidence: [regression('test/antigravity-compiler.test.ts'), doc('docs/installation.md')],
       },
       roleExposure: {
         status: 'advisory',
-        scope: 'MCP/tool-group ownership and procedure-skill intended-role discovery are guidance rather than independently established role isolation.',
+        scope: 'Declarative subagent tools allowlists (built-in tools only; no frontmatter MCP allowlist), MCP ownership, and procedure-skill intended-role discovery are configured without live runtime enforcement evidence.',
         evidence: [doc('skills/README.md'), regression('test/antigravity-compiler.test.ts')],
       },
       modelRouting: {

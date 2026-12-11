@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { chooseConfiguration, discoverConfigurations, findMarkdownConflicts, nativeRoles, parseConfiguration, type Ask, type NativeRole } from './native-installer.ts';
 import { createReceipt } from './installation-receipt.ts';
-import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, receiptReconciliationOptions, recoverFailedSuccessor, revalidatePendingSuccessor, revalidateReceiptSnapshot, writePendingSuccessor, type ReceiptSnapshot, type V2Receipt } from './receipt-lineage.ts';
+import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, receiptReconciliationOptions, recoverFailedSuccessor, revalidatePendingSuccessor, revalidateReceiptSnapshot, writePendingSuccessor, type ReceiptSnapshot, type V2Receipt } from './receipt-lineage.ts';
 import type { ReconciliationResult } from './permission-reconciliation.ts';
 import { saveSetup, type SetupFile } from './project-setup.ts';
 import { configuredServers, updateConnectionConfig } from './integration-setup.ts';
@@ -65,7 +65,8 @@ export async function runIntegrationFlow(options: IntegrationFlowOptions, deps: 
     if (active) updated = updateConnectionConfig(original ?? '{}\n', sources, draft.choices, settings.github?.backend === 'gh', reconciliation);
     for (const role of nativeRoles) if (plans[role]) output(`${role} permission preview: ${JSON.stringify(plans[role]!.preview)}`);
     const predecessor = history?.head?.receipt;
-    const provenanceChanged = predecessor?.version === 2 && nativeRoles.some(role => plans[role] && JSON.stringify(plans[role]!.provenance) !== JSON.stringify(predecessor.permissions.find(p => p.path[1] === role)?.owned ?? []));
+    const lineagePredecessor = isLineageReceipt(predecessor) ? predecessor : undefined;
+    const provenanceChanged = lineagePredecessor !== undefined && nativeRoles.some(role => plans[role] && JSON.stringify(plans[role]!.provenance) !== JSON.stringify(lineagePredecessor.permissions.find(p => p.path[1] === role)?.owned ?? []));
     if (history && (createReceipt(target, original, updated).changes.length || provenanceChanged)) receiptWrite = { receipt: createSuccessorReceipt(history, original, updated, plans, undefined, { host }), file: { path: target, original, updated } };
     if (updated !== (original ?? '{}\n')) files.push({ path: target, original, updated });
     const updatedPreferences = JSON.stringify(settings, null, 2) + '\n';

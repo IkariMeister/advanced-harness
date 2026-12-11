@@ -450,7 +450,8 @@ test('install stamps harnessVersion on the Claude Code receipt and prints it bef
   assert.equal(await runInstallerFlow({ scope: 'project', project: h.project, host: 'claude-code' }, { ...h.deps, harnessRoot, runCommand }), 0);
   assert.equal(versionBeforeConfirm, true, 'version line printed before the final confirmation');
   const head = discoverReceiptChain(h.recovery, join(h.project, '.claude', 'settings.json'), 'claude-code').head;
-  assert.deepEqual(head?.receipt.version === 2 ? head.receipt.harnessVersion : undefined, { version: '9.8.7', commit });
+  assert.equal(head?.receipt.version, 3, 'Claude Code receipts are written as version 3 (#279)');
+  assert.deepEqual(head?.receipt.version === 3 ? head.receipt.harnessVersion : undefined, { version: '9.8.7', commit });
 });
 
 const modelPrompt = (question: string) => /^(\w+): Claude Code model \(/.exec(question)?.[1];
@@ -588,8 +589,8 @@ async function seedPre200ClaudeInstall(h: ReturnType<typeof harness>): Promise<{
   assert.notEqual(pre200Memory, currentMemory);
 
   const snapshot = discoverReceiptChain(h.recovery, settingsPath, 'claude-code');
-  assert.ok(snapshot.head?.receipt.version === 2, 'the install recorded a v2 receipt');
-  const priorFiles = snapshot.head?.receipt.version === 2 && snapshot.head.receipt.managedFiles ? snapshot.head.receipt.managedFiles : [];
+  assert.ok(snapshot.head?.receipt.version === 3, 'the install recorded a v3 receipt');
+  const priorFiles = snapshot.head?.receipt.version === 3 && snapshot.head.receipt.managedFiles ? snapshot.head.receipt.managedFiles : [];
   const managedFiles = structuredClone(priorFiles).map(file => {
     const content = file.path.toLowerCase() === operatorPath.toLowerCase() ? pre200Operator
       : file.path.toLowerCase() === memoryPath.toLowerCase() ? pre200Memory
@@ -688,7 +689,7 @@ test('cancelling the update of a pre-#200 Claude Code project install leaves eve
   assert.deepEqual(snapshotTree(h.recovery), recoveryTreeBefore, 'no file added, changed, or removed anywhere under the recovery directory, including nested paths');
 });
 
-// ADR-012 (#265 U3.3): the installed Claude Code preflight runtime.
+// ADR-014 (#265 U3.3): the installed Claude Code preflight runtime.
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 
 /** The installed-runtime sources a fake checkout needs (the same set the OpenCode installer fixture copies). */
@@ -981,4 +982,329 @@ test('a Claude Code update without a harness version stamp stops before any prom
   assert.deepEqual(snapshotTree(h.project), projectBefore, 'project files unchanged');
   assert.deepEqual(snapshotTree(folder), folderBefore, 'runtime folder unchanged');
   assert.deepEqual(snapshotTree(h.recovery), recoveryBefore, 'no backup or receipt');
+});
+
+// ---- External MCP selection (#279, ADR-013) ----
+
+/** Answers only the MCP prompts and the confirmation; every other prompt takes its shown default. */
+const mcpAnswers = (servers: string, allow: string, confirm = 'yes'): Answer => question =>
+  question.startsWith('External MCP server names') ? servers
+    : question.startsWith('Read-only MCP allow rules') ? allow
+      : question.startsWith('Type yes') ? confirm : '';
+const externalTools = (h: ReturnType<typeof harness>) => String(frontmatterOf(readFileSync(join(h.project, '.claude', 'agents', 'external.md'), 'utf8')).tools);
+const settingsOf = (h: ReturnType<typeof harness>) => JSON.parse(readFileSync(join(h.project, '.claude', 'settings.json'), 'utf8'));
+
+test('MCP selection: cancelling at the confirmation writes no project or global files, backups, or receipts', async t => {
+  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*', ''));
+  assert.equal(await install(h), 1);
+  assert.equal(existsSync(join(h.project, '.claude')), false);
+  assert.equal(existsSync(join(h.project, 'CLAUDE.md')), false);
+  assert.equal(existsSync(h.recovery), false);
+  const globalCase = harness(t, mcpAnswers('github', 'mcp__github__get_*', ''));
+  assert.equal(await runInstallerFlow({ scope: 'global', host: 'claude-code' }, globalCase.deps), 1, globalCase.errors.join('\n'));
+  assert.equal(existsSync(join(globalCase.root, '.claude')), false);
+  assert.equal(existsSync(globalCase.recovery), false);
+  assert.ok(globalCase.output.some(line => /apply to every Claude Code session on this machine/.test(line)), 'global disclosure before confirmation');
+});
+
+test('MCP selection: a selected server reaches External only, with typed read-only allow rules, and the receipt is version 3', async t => {
+  const h = harness(t, mcpAnswers('mcp__github__', 'mcp__github__get_*'));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  assert.ok(h.output.some(line => line.includes('External MCP (normalized): mcp__github__*')), h.output.join('\n'));
+  assert.ok(externalTools(h).split(', ').includes('mcp__github__*'));
+  for (const role of nativeRoles.filter(role => role !== 'external')) {
+    const meta = frontmatterOf(readFileSync(join(h.project, '.claude', 'agents', `${role}.md`), 'utf8'));
+    assert.ok(!String(meta.tools).includes('mcp__'), role);
+    assert.ok(String(meta.disallowedTools).split(', ').includes('mcp__*'), role);
+  }
+  assert.deepEqual(settingsOf(h).permissions.allow, ['mcp__github__get_*']);
+  const head = discoverReceiptChain(h.recovery, join(h.project, '.claude', 'settings.json'), 'claude-code').head;
+  assert.equal(head?.receipt.version, 3);
+  assert.deepEqual(head?.receipt.version === 3 ? head.receipt.claudeMcp : undefined, { servers: ['github'], allow: ['mcp__github__get_*'] });
+  assert.equal((await diagnoseClaudeCode({ project: h.project, recoveryDirectory: h.recovery })).ok, true);
+});
+
+test('MCP selection: Enter keeps the previous selection, Enter with nothing previous is none, a changed selection replaces, and - or none clears', async t => {
+  const h = harness(t, question => question.startsWith('Type yes') ? 'yes' : '');
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  assert.equal(externalTools(h).includes('mcp__'), false, 'Enter with nothing previous is none');
+  const selected = await runWith(h, mcpAnswers('github', 'mcp__github__get_*'));
+  assert.equal(selected.status, 0, selected.errors.join('\n'));
+  assert.ok(externalTools(h).includes('mcp__github__*'));
+  const kept = await runWith(h, question => question.startsWith('Type yes') ? 'yes' : '');
+  assert.equal(kept.status, 0, kept.errors.join('\n'));
+  assert.ok(kept.output.some(line => /No selected file needs changes/.test(line)), 'Enter keeps the selection with no writes');
+  assert.ok(externalTools(h).includes('mcp__github__*'));
+  const replaced = await runWith(h, mcpAnswers('jira', 'mcp__jira__search*'));
+  assert.equal(replaced.status, 0, replaced.errors.join('\n'));
+  assert.ok(externalTools(h).includes('mcp__jira__*') && !externalTools(h).includes('mcp__github__'));
+  assert.deepEqual(settingsOf(h).permissions.allow, ['mcp__jira__search*'], 'a changed selection replaces rather than accumulates');
+  const cleared = await runWith(h, mcpAnswers('-', '-'));
+  assert.equal(cleared.status, 0, cleared.errors.join('\n'));
+  assert.equal(externalTools(h).includes('mcp__'), false);
+  assert.deepEqual(settingsOf(h).permissions.allow, [], 'clearing removes the harness allow rules');
+  const noneWord = await runWith(h, mcpAnswers('github', 'mcp__github__get_*'));
+  assert.equal(noneWord.status, 0, noneWord.errors.join('\n'));
+  const cleared2 = await runWith(h, mcpAnswers('none', 'none'));
+  assert.equal(cleared2.status, 0, cleared2.errors.join('\n'));
+  assert.equal(externalTools(h).includes('mcp__'), false, '"none" clears as well');
+});
+
+test('MCP selection: malformed, colliding, duplicate, and server-wide entries fail after three attempts with no writes', async t => {
+  const cases: Array<{ servers: string; allow: string; pattern: RegExp }> = [
+    { servers: 'bad name*', allow: 'mcp__bad_name__x', pattern: /whitespace and "\*" are not allowed/ },
+    { servers: 'my.server, my_server', allow: 'mcp__my_server__x', pattern: /both normalize to "my_server"/ },
+    { servers: 'github, mcp__github__', allow: 'mcp__github__x', pattern: /Duplicate MCP server "github"/ },
+    { servers: 'github', allow: 'mcp__github', pattern: /server-wide/ },
+    { servers: 'github', allow: 'mcp__github__*', pattern: /server-wide/ },
+    { servers: 'github', allow: 'mcp__github__', pattern: /server-wide/ },
+    { servers: 'github', allow: 'mcp__jira__search', pattern: /not selected for External/ },
+    { servers: 'my.server.', allow: 'mcp__my_server_', pattern: /"my\.server\." normalizes to "my_server_"/ },
+    { servers: '_x', allow: 'mcp___x__get_*', pattern: /"_x" normalizes to "_x"/ },
+  ];
+  for (const { servers, allow, pattern } of cases) {
+    const h = harness(t, mcpAnswers(servers, allow));
+    assert.equal(await install(h), 2, `${servers} | ${allow}`);
+    assert.ok(h.errors.some(line => pattern.test(line)), h.errors.join('\n'));
+    assert.ok(h.errors.some(line => /after 3 attempts/.test(line)), h.errors.join('\n'));
+    assert.equal(existsSync(join(h.project, '.claude')), false, servers);
+    assert.equal(existsSync(h.recovery), false, servers);
+  }
+});
+
+test('MCP doctor: a selection is healthy; a leak, a malformed prefix, an unprefixed recorded selection, and a server-wide allow rule are reported', async t => {
+  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*'));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const doctorOptions = { project: h.project, home: h.root, recoveryDirectory: h.recovery };
+  const healthy = await diagnoseClaudeCode(doctorOptions);
+  assert.equal(healthy.ok, true, healthy.issues.join('\n'));
+  assert.deepEqual(healthy.warnings, []);
+  assert.ok(healthy.notes.some(note => /External MCP selection: mcp__github__\*; allow rules: mcp__github__get_\*/.test(note)), healthy.notes.join('\n'));
+
+  const operatorPath = join(h.project, '.claude', 'agents', 'operator.md');
+  const operatorText = readFileSync(operatorPath, 'utf8');
+  writeFileSync(operatorPath, operatorText.replace('tools: ', 'tools: mcp__github__*, '));
+  const leaked = await diagnoseClaudeCode(doctorOptions);
+  assert.equal(leaked.ok, false);
+  assert.ok(leaked.issues.some(issue => issue === 'operator.md can see MCP tools; only External may have MCP access (ADR-013).'), leaked.issues.join('\n'));
+  writeFileSync(operatorPath, operatorText);
+
+  const externalPath = join(h.project, '.claude', 'agents', 'external.md');
+  const externalText = readFileSync(externalPath, 'utf8');
+  writeFileSync(externalPath, externalText.replace('mcp__github__*', 'mcp__github'));
+  const malformed = await diagnoseClaudeCode(doctorOptions);
+  assert.ok(malformed.warnings.some(warning => /malformed MCP prefix/.test(warning)), malformed.warnings.join('\n'));
+  writeFileSync(externalPath, externalText.replace(', mcp__github__*', ''));
+  const unprefixed = await diagnoseClaudeCode(doctorOptions);
+  assert.ok(unprefixed.warnings.some(warning => /External has no MCP server prefix although MCP servers are recorded \(github\)/.test(warning)), unprefixed.warnings.join('\n'));
+  writeFileSync(externalPath, externalText);
+
+  const settingsPath = join(h.project, '.claude', 'settings.json');
+  const settingsText = readFileSync(settingsPath, 'utf8');
+  const settingsObject = JSON.parse(settingsText);
+  settingsObject.permissions.allow = [...settingsObject.permissions.allow, 'mcp__github'];
+  writeFileSync(settingsPath, JSON.stringify(settingsObject, null, 2));
+  const serverWide = await diagnoseClaudeCode(doctorOptions);
+  assert.ok(serverWide.warnings.some(warning => /malformed or server-wide MCP rule/.test(warning)), serverWide.warnings.join('\n'));
+  writeFileSync(settingsPath, settingsText);
+  // A user-owned rule for a server that is not recorded gets no warning; a server-wide rule under the recorded server still warns.
+  const scopedSettings = JSON.parse(settingsText);
+  scopedSettings.permissions.allow = [...scopedSettings.permissions.allow, 'mcp__other__*', 'mcp__github__*'];
+  writeFileSync(settingsPath, JSON.stringify(scopedSettings, null, 2));
+  const scoped = await diagnoseClaudeCode(doctorOptions);
+  assert.equal(scoped.warnings.some(warning => /mcp__other__/.test(warning)), false, scoped.warnings.join('\n'));
+  assert.ok(scoped.warnings.some(warning => /"mcp__github__\*" is a malformed or server-wide MCP rule/.test(warning)), scoped.warnings.join('\n'));
+  writeFileSync(settingsPath, settingsText);
+  assert.equal((await diagnoseClaudeCode(doctorOptions)).ok, true);
+});
+
+test('MCP doctor: a version 2 receipt without claudeMcp (pre-#279 install) falls back to External files and reports no false outdated state', async t => {
+  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*'));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const settingsPath = join(h.project, '.claude', 'settings.json');
+  const headFile = join(h.recovery, discoverReceiptChain(h.recovery, settingsPath, 'claude-code').head!.file);
+  const raw = JSON.parse(readFileSync(headFile, 'utf8'));
+  raw.version = 2;
+  delete raw.claudeMcp;
+  writeFileSync(headFile, JSON.stringify(raw, null, 2) + '\n');
+  const doctor = await diagnoseClaudeCode({ project: h.project, home: h.root, recoveryDirectory: h.recovery });
+  assert.equal(doctor.ok, true, doctor.issues.join('\n'));
+  assert.ok(doctor.notes.some(note => /External MCP selection: mcp__github__\*; allow rules: mcp__github__get_\*/.test(note)), doctor.notes.join('\n'));
+});
+
+const mcpSettingsPath = (h: ReturnType<typeof harness>) => join(h.project, '.claude', 'settings.json');
+const externalFilePath = (h: ReturnType<typeof harness>) => join(h.project, '.claude', 'agents', 'external.md');
+/** Rewrites External's tools line in place; the edit must change the file. */
+function editExternalTools(h: ReturnType<typeof harness>, edit: (line: string) => string) {
+  const text = readFileSync(externalFilePath(h), 'utf8');
+  const next = text.replace(/^tools: .*$/m, edit);
+  assert.notEqual(next, text, 'external.md has a tools line');
+  writeFileSync(externalFilePath(h), next);
+}
+
+/**
+ * A pre-#279 Claude Code install: the active receipt is version 2 without claudeMcp, so the MCP selection
+ * comes from External's files and settings.json. External also gets the malformed entries and the duplicate
+ * allow rules that an older or hand-edited install could leave behind.
+ */
+async function craftedPre279McpInstall(t: { after(fn: () => void): void }): Promise<ReturnType<typeof harness>> {
+  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*'));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const headFile = join(h.recovery, discoverReceiptChain(h.recovery, mcpSettingsPath(h), 'claude-code').head!.file);
+  const raw = JSON.parse(readFileSync(headFile, 'utf8'));
+  raw.version = 2;
+  delete raw.claudeMcp;
+  writeFileSync(headFile, JSON.stringify(raw, null, 2) + '\n');
+  editExternalTools(h, line => `${line}, mcp___x__*, mcp__x___*`);
+  const settings = JSON.parse(readFileSync(mcpSettingsPath(h), 'utf8'));
+  settings.permissions.allow = ['mcp__github__get_*', 'mcp__github__get_*', 'mcp__github__get_*'];
+  writeFileSync(mcpSettingsPath(h), JSON.stringify(settings, null, 2));
+  return h;
+}
+
+test('PR-F1: a pre-#279 state with leading or trailing "_" tool servers and duplicate allow rules does not crash doctor', async t => {
+  const h = await craftedPre279McpInstall(t);
+  const doctor = await diagnoseClaudeCode({ project: h.project, home: h.root, recoveryDirectory: h.recovery });
+  assert.ok(!doctor.issues.some(issue => /Cannot compile/.test(issue)), doctor.issues.join('\n'));
+  assert.ok(doctor.notes.some(note => /External MCP selection: mcp__github__\*; allow rules: mcp__github__get_\*\./.test(note)), doctor.notes.join('\n'));
+  assert.ok(doctor.warnings.some(warning => /"mcp___x__\*" is a malformed MCP prefix/.test(warning)), doctor.warnings.join('\n'));
+  assert.ok(doctor.warnings.some(warning => /"mcp__x___\*" is a malformed MCP prefix/.test(warning)), doctor.warnings.join('\n'));
+});
+
+test('PR-F1: the same pre-#279 state does not crash install; duplicates collapse and the selection is written as a version 3 receipt', async t => {
+  const h = await craftedPre279McpInstall(t);
+  const run = await runWith(h, mcpAnswers('', ''));
+  assert.equal(run.status, 0, run.errors.join('\n'));
+  assert.deepEqual(settingsOf(h).permissions.allow, ['mcp__github__get_*'], 'duplicate allow rules collapse to one');
+  const head = discoverReceiptChain(h.recovery, mcpSettingsPath(h), 'claude-code').head;
+  assert.deepEqual(head?.receipt.version === 3 ? head.receipt.claudeMcp : undefined, { servers: ['github'], allow: ['mcp__github__get_*'] });
+});
+
+test('PR-F1: the same pre-#279 state does not crash update, and the update keeps the valid selection', async t => {
+  const h = await craftedPre279McpInstall(t);
+  const updater = updateClaudeProject(h, (question, suggested) => question.startsWith('Type yes') ? 'yes' : suggested ?? '');
+  assert.equal(await updater.run(), 0, updater.errors.join('\n'));
+  assert.deepEqual(settingsOf(h).permissions.allow, ['mcp__github__get_*']);
+  assert.ok(externalTools(h).includes('mcp__github__*'));
+});
+
+/** N2: a pre-#279 install whose only allow rule under the recorded server carries surrounding whitespace. */
+async function craftedPaddedAllowInstall(t: { after(fn: () => void): void }): Promise<ReturnType<typeof harness>> {
+  const h = await craftedPre279McpInstall(t);
+  const settings = settingsOf(h);
+  settings.permissions.allow = ['  mcp__github__get_*  '];
+  writeFileSync(mcpSettingsPath(h), JSON.stringify(settings, null, 2));
+  assert.deepEqual(settingsOf(h).permissions.allow, ['  mcp__github__get_*  '], 'padded rule is in place before the update');
+  return h;
+}
+
+test('N2: update retires a whitespace-padded allow rule under a recorded server and writes the canonical rule once', async t => {
+  const h = await craftedPaddedAllowInstall(t);
+  const updater = updateClaudeProject(h, (question, suggested) => question.startsWith('Type yes') ? 'yes' : suggested ?? '');
+  assert.equal(await updater.run(), 0, updater.errors.join('\n'));
+  assert.deepEqual(settingsOf(h).permissions.allow, ['mcp__github__get_*'], 'no padded or duplicate entry remains');
+  const doctor = await diagnoseClaudeCode({ project: h.project, home: h.root, recoveryDirectory: h.recovery });
+  assert.ok(!doctor.warnings.some(warning => /permissions\.allow entry/.test(warning)), doctor.warnings.join('\n'));
+});
+
+test('N2: reinstall retires a whitespace-padded allow rule under a recorded server and writes the canonical rule once', async t => {
+  const h = await craftedPaddedAllowInstall(t);
+  const run = await runWith(h, mcpAnswers('', ''));
+  assert.equal(run.status, 0, run.errors.join('\n'));
+  assert.deepEqual(settingsOf(h).permissions.allow, ['mcp__github__get_*'], 'no padded or duplicate entry remains');
+});
+
+test('N2: doctor reports a whitespace-padded allow rule under a recorded server that is still in settings.json, and stays ok', async t => {
+  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*'));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const settings = settingsOf(h);
+  // Unrecorded-server rules are not this harness's to judge, padded or not.
+  settings.permissions.allow = [...settings.permissions.allow, '  mcp__github__get_*  ', '  mcp__other__*  '];
+  writeFileSync(mcpSettingsPath(h), JSON.stringify(settings, null, 2));
+  const doctor = await diagnoseClaudeCode({ project: h.project, home: h.root, recoveryDirectory: h.recovery });
+  assert.equal(doctor.ok, true, doctor.issues.join('\n'));
+  assert.ok(doctor.warnings.includes('.claude/settings.json permissions.allow entry "  mcp__github__get_*  " is a malformed or server-wide MCP rule; use an exact tool or prefix glob.'), doctor.warnings.join('\n'));
+  assert.equal(doctor.warnings.some(warning => /mcp__other__/.test(warning)), false, doctor.warnings.join('\n'));
+});
+
+test('PR-F2a: a non-External role whose disallowedTools lacks mcp__* is a blocking doctor issue', async t => {
+  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*'));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const operatorPath = join(h.project, '.claude', 'agents', 'operator.md');
+  const text = readFileSync(operatorPath, 'utf8');
+  const weakened = text.replace(/, mcp__\*/, '');
+  assert.notEqual(weakened, text, 'operator.md lists mcp__* in disallowedTools');
+  writeFileSync(operatorPath, weakened);
+  const doctor = await diagnoseClaudeCode({ project: h.project, home: h.root, recoveryDirectory: h.recovery });
+  assert.equal(doctor.ok, false);
+  assert.ok(doctor.issues.includes('operator.md must deny mcp__* in disallowedTools; only External may have MCP access (ADR-013).'), doctor.issues.join('\n'));
+});
+
+test('PR-F2b: every recorded server missing from External tools gets its own warning, not only the first', async t => {
+  const h = harness(t, mcpAnswers('github, jira', 'none'));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  editExternalTools(h, line => line.replaceAll('mcp__github__*', 'mcp__other__*').replaceAll('mcp__jira__*', 'mcp__other2__*'));
+  const doctor = await diagnoseClaudeCode({ project: h.project, home: h.root, recoveryDirectory: h.recovery });
+  const warnings = doctor.warnings.join('\n');
+  assert.match(warnings, /External has no MCP server prefix although MCP servers are recorded \(github\): mcp__github__\* is missing from its tools/, warnings);
+  assert.match(warnings, /External has no MCP server prefix although MCP servers are recorded \(jira\): mcp__jira__\* is missing from its tools/, warnings);
+});
+
+test('PR-F2c: entries and rules the installer rejects are reported as malformed, using its validator', async t => {
+  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*'));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  editExternalTools(h, line => `${line}, mcp___x__*, mcp__github__a__b`);
+  const settings = settingsOf(h);
+  settings.permissions.allow = [...settings.permissions.allow, 'mcp__github__a__b'];
+  writeFileSync(mcpSettingsPath(h), JSON.stringify(settings, null, 2));
+  const doctor = await diagnoseClaudeCode({ project: h.project, home: h.root, recoveryDirectory: h.recovery });
+  assert.ok(doctor.warnings.includes('External tool entry "mcp___x__*" is a malformed MCP prefix; expected mcp__<server>__*.'), doctor.warnings.join('\n'));
+  assert.ok(doctor.warnings.includes('External tool entry "mcp__github__a__b" is a malformed MCP prefix; expected mcp__<server>__*.'), doctor.warnings.join('\n'));
+  assert.ok(doctor.warnings.includes('.claude/settings.json permissions.allow entry "mcp__github__a__b" is a malformed or server-wide MCP rule; use an exact tool or prefix glob.'), doctor.warnings.join('\n'));
+});
+
+test('PR-F3: declining the overwrite of a customized external.md keeps the installed selection in settings.json, CLAUDE.md, and the receipt', async t => {
+  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*'));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const customized = `${readFileSync(externalFilePath(h), 'utf8')}\nTeam addition.\n`;
+  writeFileSync(externalFilePath(h), customized);
+  const run = await runWith(h, question => {
+    if (question.startsWith('External MCP server names')) return 'jira';
+    if (question.startsWith('Read-only MCP allow rules')) return 'mcp__jira__search*';
+    if (question.startsWith('Overwrite customized/unowned file .claude/agents/external.md')) return 'no';
+    if (modelPrompt(question) === 'planner') return 'haiku';
+    return question.startsWith('Type yes') ? 'yes' : '';
+  });
+  assert.equal(run.status, 0, run.errors.join('\n'));
+  assert.ok(run.output.some(line => /MCP selection was not applied because external\.md was kept/.test(line)), run.output.join('\n'));
+  assert.equal(readFileSync(externalFilePath(h), 'utf8'), customized, 'external.md is kept');
+  assert.deepEqual(settingsOf(h).permissions.allow, ['mcp__github__get_*'], 'settings.json keeps the prior allow rules');
+  const memory = readFileSync(join(h.project, 'CLAUDE.md'), 'utf8');
+  assert.ok(memory.includes('mcp__github__*') && !memory.includes('mcp__jira__'), 'CLAUDE.md block keeps the prior selection');
+  assert.ok(externalTools(h).includes('mcp__github__*') && !externalTools(h).includes('mcp__jira__'), 'External tools keep the prior selection');
+  assert.equal(frontmatterModel(h, 'planner'), 'haiku', 'the other change in the same run is still applied');
+  const head = discoverReceiptChain(h.recovery, mcpSettingsPath(h), 'claude-code').head;
+  assert.equal(head?.receipt.version, 3);
+  assert.deepEqual(head?.receipt.version === 3 ? head.receipt.claudeMcp : undefined, { servers: ['github'], allow: ['mcp__github__get_*'] });
+});
+
+test('PR-F4: normalized server names are printed before the allow-rule prompt, and an unselected-server error lists them', async t => {
+  let printedBeforeAllowPrompt = false;
+  const h = harness(t, question => {
+    if (question.startsWith('External MCP server names')) return 'my.server';
+    if (question.startsWith('Read-only MCP allow rules')) {
+      printedBeforeAllowPrompt = h.output.some(line => line.includes('Selected MCP servers (normalized): my_server. '));
+      return 'mcp__my_server__get_*';
+    }
+    return question.startsWith('Type yes') ? 'yes' : '';
+  });
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  assert.equal(printedBeforeAllowPrompt, true, 'the normalized name is shown before the allow-rule prompt');
+  assert.deepEqual(settingsOf(h).permissions.allow, ['mcp__my_server__get_*']);
+
+  const rejected = harness(t, mcpAnswers('my.server', 'mcp__jira__search'));
+  assert.equal(await install(rejected), 2);
+  assert.ok(rejected.errors.some(line => /selected servers: my_server\./.test(line)), rejected.errors.join('\n'));
+  assert.ok(rejected.output.some(line => /selected servers: my_server\./.test(line)), rejected.output.join('\n'));
+  assert.equal(existsSync(join(rejected.project, '.claude')), false, 'no files were written');
 });

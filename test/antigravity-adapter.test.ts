@@ -6,12 +6,16 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempRoot } from './temp-directory.ts';
 import { planAntigravityDeployment, installAntigravity as installAntigravityWithoutStamp, diagnoseAntigravity, diagnoseAntigravityPreflightRuntime, formatAntigravityConfigMergeError } from '../src/antigravity-adapter.ts';
-import { AntigravityConfigMergeError, compileAntigravitySubagentSpec, mergeAntigravityMcpConfig } from '../src/antigravity-compiler.ts';
+import { AntigravityConfigMergeError, antigravityChildRoles, compileAntigravitySubagentSpec, mergeAntigravityMcpConfig } from '../src/antigravity-compiler.ts';
+import { HOST_CAPABILITIES } from '../src/host-registry.ts';
 import { loadRoleDefinitions } from '../src/role-definitions.ts';
 import { runInstallerFlow } from '../src/installer-flow.ts';
+import { saveInstallation } from '../src/native-installer.ts';
+import { discoverReceiptChain, readReceiptForRestore, type V2Receipt } from '../src/receipt-lineage.ts';
 import { runUpdateFlow } from '../src/update-cli-flow.ts';
+import { runUninstallFlow } from '../src/uninstall-cli-flow.ts';
+import { selectUninstallTarget, uninstallPruneRoot } from '../src/uninstall-target.ts';
 import { diagnoseHost } from '../src/native-diagnostics.ts';
-import { discoverReceiptChain, type V2Receipt } from '../src/receipt-lineage.ts';
 import { readSourceVersion, toVersionStamp } from '../src/harness-version.ts';
 import { formatPreflightRuntimeReport, preflightRuntimeFolder } from '../src/preflight-runtime-install.ts';
 import { planPreflightRuntime } from '../src/preflight-runtime.ts';
@@ -34,12 +38,18 @@ test('planAntigravityDeployment produces expected project footprint', () => {
   try {
     const plan = planAntigravityDeployment('project', tempProject, tempHome, rolesDir, commandsDir);
     assert.equal(plan.targetConfig, join(tempProject, '.agents', 'hooks.json'));
-    // 1 lead rule + 7 skills + merge-guard script + hooks.json + mcp_config.json = 11 files
-    assert.equal(plan.filesToDeploy.length, 11);
+    // 1 lead rule + 7 child agents + 7 skills + merge-guard script + hooks.json + mcp_config.json = 18 files
+    assert.equal(plan.filesToDeploy.length, 18);
 
     const leadRule = plan.filesToDeploy.find(f => f.relativePath === '.agents/rules/advanced-harness-lead.md');
     assert.ok(leadRule);
     assert.equal(leadRule.kind, 'rules');
+
+    for (const role of antigravityChildRoles) {
+      const agentFile = plan.filesToDeploy.find(f => f.relativePath === `.agents/agents/${role}.md`);
+      assert.ok(agentFile, `missing planned project agent ${role}`);
+      assert.equal(agentFile.kind, 'rules');
+    }
 
     const script = plan.filesToDeploy.find(f => f.relativePath === '.agents/scripts/antigravity-merge-guard.mjs');
     assert.ok(script);
@@ -61,11 +71,17 @@ test('planAntigravityDeployment produces expected global footprint including wor
   try {
     const plan = planAntigravityDeployment('global', undefined, tempHome, rolesDir, commandsDir);
     assert.equal(plan.targetConfig, join(tempHome, '.gemini', 'config', 'hooks.json'));
-    // 1 lead rule + 7 skills + merge-guard script + hooks.json + mcp_config.json = 11 files
-    assert.equal(plan.filesToDeploy.length, 11);
+    // 1 lead rule + 7 child agents + 7 skills + merge-guard script + hooks.json + mcp_config.json = 18 files
+    assert.equal(plan.filesToDeploy.length, 18);
 
     const leadRule = plan.filesToDeploy.find(f => f.relativePath === 'rules/advanced-harness-lead.md');
     assert.ok(leadRule);
+
+    for (const role of antigravityChildRoles) {
+      const agentFile = plan.filesToDeploy.find(f => f.relativePath === `agents/${role}.md`);
+      assert.ok(agentFile, `missing planned global agent ${role}`);
+      assert.equal(agentFile.kind, 'rules');
+    }
 
     const script = plan.filesToDeploy.find(f => f.relativePath === 'scripts/antigravity-merge-guard.mjs');
     assert.ok(script);
@@ -94,7 +110,7 @@ test('planAntigravityDeployment marks a receipt-owned older Lead rule outdated a
     const outdated = planAntigravityDeployment('project', tempProject, tempHome, rolesDir, commandsDir, prior);
     const outdatedRule = outdated.filesToDeploy.find(f => f.relativePath === '.agents/rules/advanced-harness-lead.md');
     assert.equal(outdatedRule?.status, 'outdated');
-    assert.ok(outdatedRule?.content.includes('## Subagent Definition Lifecycle'));
+    assert.ok(outdatedRule?.content.includes('## Declarative Child Subagents'));
 
     writeFileSync(rulePath, `${olderRule}user edit\n`);
     const customized = planAntigravityDeployment('project', tempProject, tempHome, rolesDir, commandsDir, prior);
@@ -157,6 +173,9 @@ test('installAntigravity performs full installation and preserves existing unrel
 
     // Verify deployed files
     assert.ok(existsSync(join(tempProject, '.agents', 'rules', 'advanced-harness-lead.md')));
+    for (const role of antigravityChildRoles) {
+      assert.ok(existsSync(join(tempProject, '.agents', 'agents', `${role}.md`)), `missing deployed agent ${role}`);
+    }
     assert.ok(existsSync(join(tempProject, '.agents', 'scripts', 'antigravity-merge-guard.mjs')));
     assert.ok(existsSync(join(tempProject, '.agents', 'hooks.json')));
     assert.ok(existsSync(join(tempProject, '.agents', 'mcp_config.json')));
@@ -264,6 +283,14 @@ test('diagnoseAntigravity reports ok: false when uninstalled or when required ar
     const diagEmptyHooks = await diagnoseAntigravity({ project: tempProject, home: tempHome });
     assert.equal(diagEmptyHooks.ok, false);
     assert.ok(diagEmptyHooks.issues.some(i => i.includes('missing an enabled run_command handler')));
+
+    // 8. Missing or invalid declarative child subagent -> doctor must report ok: false
+    rmSync(join(tempProject, '.agents', 'agents', 'reviewer.md'));
+    writeFileSync(join(tempProject, '.agents', 'agents', 'qa.md'), '# no frontmatter\n');
+    const diagAgentIssues = await diagnoseAntigravity({ project: tempProject, home: tempHome });
+    assert.equal(diagAgentIssues.ok, false);
+    assert.ok(diagAgentIssues.issues.some(i => i.includes('child subagent "reviewer" missing')));
+    assert.ok(diagAgentIssues.issues.some(i => i.includes('child subagent "qa" missing valid YAML frontmatter')));
   } finally {
     rmSync(tempProject, { recursive: true, force: true });
     rmSync(tempHome, { recursive: true, force: true });
@@ -379,6 +406,9 @@ test('installAntigravity in global scope deploys skills and script into global c
     assert.equal(code, 0);
     const globalBase = join(tempHome, '.gemini', 'config');
     assert.ok(existsSync(join(globalBase, 'rules', 'advanced-harness-lead.md')));
+    for (const role of antigravityChildRoles) {
+      assert.ok(existsSync(join(globalBase, 'agents', `${role}.md`)), `missing global agent ${role}`);
+    }
     assert.ok(existsSync(join(globalBase, 'scripts', 'antigravity-merge-guard.mjs')));
     assert.ok(existsSync(join(globalBase, 'hooks.json')));
     assert.ok(existsSync(join(globalBase, 'mcp_config.json')));
@@ -714,7 +744,7 @@ test('installAntigravity reports a conflicting hooks.json as one error line and 
   }
 });
 
-// ADR-012 (#265 U3.5): the installed Antigravity preflight runtime.
+// ADR-014 (#265 U3.5): the installed Antigravity preflight runtime.
 
 const sha256 = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex');
 
@@ -947,20 +977,23 @@ test('an Antigravity install without a harness version stamp stops before any pr
 
 // ADR-012 D7 (#265 U3.5): the generated Antigravity child summaries name the installed preflight command, not the checkout command.
 
-test('the generated Antigravity Operator and External summaries name the installed preflight command in project and global scope (ADR-012 D7, #265 U3.5)', t => {
+test('the generated Antigravity Operator and External subagents name the installed preflight command in project and global scope (ADR-014 D7, #265 U3.5)', t => {
   const f = antigravityRuntimeFixture(t);
   const cases = [
-    { scope: 'project' as const, project: f.project, folder: antigravityRuntimeFolder(f.home, f.project), rulePath: '.agents/rules/advanced-harness-lead.md' },
-    { scope: 'global' as const, project: undefined, folder: antigravityRuntimeFolder(f.home), rulePath: 'rules/advanced-harness-lead.md' },
+    { scope: 'project' as const, project: f.project, folder: antigravityRuntimeFolder(f.home, f.project), operatorPath: '.agents/agents/operator.md', externalPath: '.agents/agents/external.md' },
+    { scope: 'global' as const, project: undefined, folder: antigravityRuntimeFolder(f.home), operatorPath: 'agents/operator.md', externalPath: 'agents/external.md' },
   ];
   for (const c of cases) {
     const command = `node "${c.folder}/scripts/preflight.ts"`;
     const plan = planAntigravityDeployment(c.scope, c.project, f.home, rolesDir, commandsDir, undefined, undefined, command);
-    const rule = plan.filesToDeploy.find(file => file.relativePath === c.rulePath);
-    assert.ok(rule, c.scope);
-    assert.ok(rule.content.includes(`Runs preflight with \`${command} --worktree <path>`), `${c.scope}: Operator summary names the installed command`);
-    assert.ok(rule.content.includes(`Preflight command: \`${command}\`.`), `${c.scope}: External summary names the installed command`);
-    assert.ok(!rule.content.includes('npm run harness:preflight'), `${c.scope}: Lead rule names no checkout command`);
+    const op = plan.filesToDeploy.find(file => file.relativePath === c.operatorPath);
+    const ext = plan.filesToDeploy.find(file => file.relativePath === c.externalPath);
+    assert.ok(op, c.scope);
+    assert.ok(ext, c.scope);
+    assert.ok(op.content.includes(`Runs preflight with \`${command} --worktree <path>`), `${c.scope}: Operator subagent names the installed command`);
+    assert.ok(ext.content.includes(`Preflight command: \`${command}\`.`), `${c.scope}: External subagent names the installed command`);
+    assert.ok(!op.content.includes('npm run harness:preflight'), `${c.scope}: Operator subagent names no checkout command`);
+    assert.ok(!ext.content.includes('npm run harness:preflight'), `${c.scope}: External subagent names no checkout command`);
 
     const operator = compileAntigravitySubagentSpec('operator', loadRoleDefinitions(rolesDir, command).operator);
     assert.ok(operator.instructionSummary.includes(command), `${c.scope}: Operator summary`);
@@ -969,30 +1002,35 @@ test('the generated Antigravity Operator and External summaries name the install
 
   // Without an explicit command the plan names the installed command for the scope, never the checkout command.
   const defaulted = planAntigravityDeployment('global', undefined, f.home, rolesDir, commandsDir);
-  const defaultedRule = defaulted.filesToDeploy.find(file => file.relativePath === 'rules/advanced-harness-lead.md');
-  assert.ok(defaultedRule?.content.includes(`Preflight command: \`node "${antigravityRuntimeFolder(f.home)}/scripts/preflight.ts"\`.`));
-  assert.ok(!defaultedRule?.content.includes('npm run harness:preflight'));
+  const defaultedOp = defaulted.filesToDeploy.find(file => file.relativePath === 'agents/operator.md');
+  const defaultedExt = defaulted.filesToDeploy.find(file => file.relativePath === 'agents/external.md');
+  assert.ok(defaultedOp?.content.includes(`Runs preflight with \`node "${antigravityRuntimeFolder(f.home)}/scripts/preflight.ts" --worktree <path>`));
+  assert.ok(defaultedExt?.content.includes(`Preflight command: \`node "${antigravityRuntimeFolder(f.home)}/scripts/preflight.ts"\`.`));
+  assert.ok(!defaultedOp?.content.includes('npm run harness:preflight'));
+  assert.ok(!defaultedExt?.content.includes('npm run harness:preflight'));
 });
 
-test('an Antigravity install writes the installed preflight command into the Lead rule in project and global scope (ADR-012 D7, #265 U3.5)', async t => {
+test('an Antigravity install writes the installed preflight command into the Operator and External subagents in project and global scope (ADR-014 D7, #265 U3.5)', async t => {
   const projectFixture = antigravityRuntimeFixture(t);
   assert.equal(await runInstallerFlow({ scope: 'project', project: projectFixture.project, host: 'antigravity' }, projectFixture.deps), 0, projectFixture.errors.join('\n'));
   const projectCommand = `node "${antigravityRuntimeFolder(projectFixture.home, projectFixture.project)}/scripts/preflight.ts"`;
-  const projectRule = readFileSync(join(projectFixture.project, '.agents', 'rules', 'advanced-harness-lead.md'), 'utf8');
-  assert.ok(projectRule.includes(`Runs preflight with \`${projectCommand} --worktree <path>`));
-  assert.ok(projectRule.includes(`Preflight command: \`${projectCommand}\`.`));
-  assert.ok(!projectRule.includes('npm run harness:preflight'));
+  const projectOp = readFileSync(join(projectFixture.project, '.agents', 'agents', 'operator.md'), 'utf8');
+  const projectExt = readFileSync(join(projectFixture.project, '.agents', 'agents', 'external.md'), 'utf8');
+  assert.ok(projectOp.includes(`Runs preflight with \`${projectCommand} --worktree <path>`));
+  assert.ok(projectExt.includes(`Preflight command: \`${projectCommand}\`.`));
+  assert.ok(!projectOp.includes('npm run harness:preflight'));
 
   const globalFixture = antigravityRuntimeFixture(t);
   assert.equal(await runInstallerFlow({ scope: 'global', host: 'antigravity' }, globalFixture.deps), 0, globalFixture.errors.join('\n'));
   const globalCommand = `node "${antigravityRuntimeFolder(globalFixture.home)}/scripts/preflight.ts"`;
-  const globalRule = readFileSync(join(globalFixture.home, '.gemini', 'config', 'rules', 'advanced-harness-lead.md'), 'utf8');
-  assert.ok(globalRule.includes(`Runs preflight with \`${globalCommand} --worktree <path>`));
-  assert.ok(globalRule.includes(`Preflight command: \`${globalCommand}\`.`));
-  assert.ok(!globalRule.includes('npm run harness:preflight'));
+  const globalOp = readFileSync(join(globalFixture.home, '.gemini', 'config', 'agents', 'operator.md'), 'utf8');
+  const globalExt = readFileSync(join(globalFixture.home, '.gemini', 'config', 'agents', 'external.md'), 'utf8');
+  assert.ok(globalOp.includes(`Runs preflight with \`${globalCommand} --worktree <path>`));
+  assert.ok(globalExt.includes(`Preflight command: \`${globalCommand}\`.`));
+  assert.ok(!globalOp.includes('npm run harness:preflight'));
 });
 
-test('a long installed preflight command keeps the Antigravity Lead rule under 24,000 bytes and still names it (ADR-012 D7, #265 U3.5)', t => {
+test('a long installed preflight command keeps the Antigravity Lead rule under 24,000 bytes and names the command in Operator and External subagents (ADR-014 D7, #265 U3.5)', t => {
   const f = antigravityRuntimeFixture(t);
   // The runtime folder lives under home, so a deep home path (not the project folder) lengthens the installed command.
   const longHome = join(f.root, `long-home-${'x'.repeat(40)}`, `nested-${'y'.repeat(40)}`);
@@ -1001,9 +1039,188 @@ test('a long installed preflight command keeps the Antigravity Lead rule under 2
   // The same planning call the install makes with its installed command (see installAntigravity).
   const plan = planAntigravityDeployment('project', f.project, longHome, rolesDir, commandsDir, undefined, undefined, command);
   const rule = plan.filesToDeploy.find(file => file.relativePath === '.agents/rules/advanced-harness-lead.md');
+  const op = plan.filesToDeploy.find(file => file.relativePath === '.agents/agents/operator.md');
+  const ext = plan.filesToDeploy.find(file => file.relativePath === '.agents/agents/external.md');
   assert.ok(rule, 'project Lead rule is planned');
   const bytes = Buffer.byteLength(rule.content, 'utf8');
   assert.ok(bytes < 24_000, `Lead rule with a ${command.length}-character installed command must stay under 24,000 bytes, got ${bytes}`);
-  assert.ok(rule.content.includes(`Runs preflight with \`${command} --worktree <path>`), 'Operator summary names the installed command');
-  assert.ok(rule.content.includes(`Preflight command: \`${command}\`.`), 'External summary names the installed command');
+  assert.ok(op?.content.includes(`Runs preflight with \`${command} --worktree <path>`), 'Operator subagent names the installed command');
+  assert.ok(ext?.content.includes(`Preflight command: \`${command}\`.`), 'External subagent names the installed command');
+});
+
+test('HOST_CAPABILITIES.antigravity.configLocations covers every planned file in both project and global scopes (F4)', () => {
+  const tempProject = makeTempRoot('ag-footprint-proj-');
+  const tempHome = makeTempRoot('ag-footprint-home-');
+  try {
+    const projectPlan = planAntigravityDeployment('project', tempProject, tempHome, rolesDir, commandsDir);
+    const projectLocations = HOST_CAPABILITIES.antigravity.configLocations.project;
+    for (const file of projectPlan.filesToDeploy) {
+      assert.ok(
+        projectLocations.some(loc => file.relativePath === loc || file.relativePath.startsWith(`${loc}/`)),
+        `project configLocations missing coverage for ${file.relativePath}`
+      );
+    }
+
+    const globalPlan = planAntigravityDeployment('global', undefined, tempHome, rolesDir, commandsDir);
+    const globalLocations = HOST_CAPABILITIES.antigravity.configLocations.global.map(loc => loc.replace(/^~\/\.gemini\/config\//, ''));
+    for (const file of globalPlan.filesToDeploy) {
+      assert.ok(
+        globalLocations.some(loc => file.relativePath === loc || file.relativePath.startsWith(`${loc}/`)),
+        `global configLocations missing coverage for ${file.relativePath}`
+      );
+    }
+  } finally {
+    rmSync(tempProject, { recursive: true, force: true });
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('diagnoseAntigravity ignores unrelated user agents in ~/.gemini/config/agents and flags allowlist drift or legacy Lead tables (F5)', async () => {
+  const tempProject = makeTempRoot('ag-doctor-proj-');
+  const tempHome = makeTempRoot('ag-doctor-home-');
+  const recoveryDir = join(tempHome, 'recovery');
+  try {
+    // 1. User-owned ~/.gemini/config/agents/custom.md alone must not trigger a global harness footprint
+    const globalAgentsDir = join(tempHome, '.gemini', 'config', 'agents');
+    mkdirSync(globalAgentsDir, { recursive: true });
+    writeFileSync(join(globalAgentsDir, 'my-custom-agent.md'), '---\nname: my-custom-agent\n---\n');
+    const unrelatedDiag = await diagnoseAntigravity({ home: tempHome, scope: 'global' });
+    assert.equal(unrelatedDiag.ok, false);
+    assert.ok(unrelatedDiag.issues.includes('Antigravity harness is not installed in the inspected project or global scope.'), unrelatedDiag.issues.join('\n'));
+
+    // 2. Installed project: doctor catches modified reviewer tools allowlist and legacy Lead table
+    assert.equal(await installAntigravity({
+      scope: 'project', project: tempProject, home: tempHome, recoveryDirectory: recoveryDir,
+      agentsDirectory: rolesDir, commandsDirectory: commandsDir,
+      ask: async (q, s) => q.startsWith('Type yes to install the Antigravity') ? 'yes' : (s ?? ''),
+      output: () => {}, error: () => {},
+    }), 0);
+
+    const reviewerPath = join(tempProject, '.agents', 'agents', 'reviewer.md');
+    writeFileSync(reviewerPath, readFileSync(reviewerPath, 'utf8').replace('  - run_command', '  - run_command\n  - write_file'));
+    const leadPath = join(tempProject, '.agents', 'rules', 'advanced-harness-lead.md');
+    writeFileSync(leadPath, `${readFileSync(leadPath, 'utf8')}\n## Subagent Role Registration Table\n| **reviewer** | \`pro\` | true | false | \`inherit\` | x |\n`);
+
+    const diag = await diagnoseAntigravity({ project: tempProject, home: tempHome, scope: 'project' });
+    assert.equal(diag.ok, false);
+    assert.ok(diag.issues.some(i => i.includes('reviewer') && i.includes('tools allowlist') && i.includes('write_file')), diag.issues.join('\n'));
+    assert.ok(diag.issues.some(i => i.includes('legacy define_subagent registration table')), diag.issues.join('\n'));
+  } finally {
+    rmSync(tempProject, { recursive: true, force: true });
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('global Antigravity lifecycle covers tiers, doctor, customized agent preservation, and receipt-backed uninstall (F7)', async () => {
+  const tempHome = makeTempRoot('ag-global-lifecycle-');
+  const recoveryDir = join(tempHome, 'recovery');
+  const globalBase = join(tempHome, '.gemini', 'config');
+  const preExistingAgent = join(globalBase, 'agents', 'researcher.md');
+  const unrelatedAgent = join(globalBase, 'agents', 'user-own.md');
+
+  try {
+    // Pre-existing user file at agents/researcher.md and unrelated user file
+    mkdirSync(join(globalBase, 'agents'), { recursive: true });
+    const userResearcherContent = '---\nname: researcher\ndescription: user custom\nsubagent: true\nmodel: pro\ntools:\n  - read_file\n---\nuser body\n';
+    writeFileSync(preExistingAgent, userResearcherContent);
+    writeFileSync(unrelatedAgent, '# user own agent\n');
+
+    // Install at global scope preserving the pre-existing researcher.md
+    const code = await installAntigravity({
+      scope: 'global', home: tempHome, recoveryDirectory: recoveryDir,
+      agentsDirectory: rolesDir, commandsDirectory: commandsDir,
+      ask: async (q, s) => {
+        if (q.includes('Overwrite customized/unowned file agents/researcher.md')) return 'no';
+        if (q.startsWith('Type yes to install the Antigravity')) return 'yes';
+        if (q.startsWith('qa: Antigravity model tier')) return 'pro';
+        return s ?? '';
+      },
+      output: () => {}, error: () => {},
+    });
+    assert.equal(code, 0);
+    assert.equal(readFileSync(preExistingAgent, 'utf8'), userResearcherContent);
+    assert.equal(readFileSync(unrelatedAgent, 'utf8'), '# user own agent\n');
+
+    // Doctor inspects global tiers and catches researcher's mismatched tools
+    const diagPreserved = await diagnoseAntigravity({ home: tempHome, scope: 'global' });
+    assert.equal(diagPreserved.ok, false);
+    assert.ok(diagPreserved.notes.some(n => n.includes('researcher=pro') && n.includes('qa=pro')), diagPreserved.notes.join('\n'));
+    assert.ok(diagPreserved.issues.some(i => i.includes('child subagent "researcher" frontmatter tools allowlist')));
+
+    // Customize qa.md, then run update (declining qa overwrite) and verify qa.md is preserved
+    const qaPath = join(globalBase, 'agents', 'qa.md');
+    const customQa = `${readFileSync(qaPath, 'utf8')}\n# custom qa note\n`;
+    writeFileSync(qaPath, customQa);
+    const updateCode = await runUpdateFlow({ scope: 'global', host: 'antigravity' }, {
+      ask: async (q, s) => {
+        if (q.includes('Overwrite customized/unowned file agents/qa.md')) return 'no';
+        if (q.includes('Overwrite customized/unowned file agents/researcher.md')) return 'no';
+        if (q.startsWith('Type yes to install the Antigravity')) return 'yes';
+        return s ?? '';
+      },
+      output: () => {}, error: () => {}, home: tempHome, recoveryDirectory: recoveryDir,
+      agentsDirectory: rolesDir, workflowCommandsDirectory: commandsDir,
+    });
+    assert.equal(updateCode, 0);
+    assert.equal(readFileSync(qaPath, 'utf8'), customQa);
+    assert.equal(readFileSync(preExistingAgent, 'utf8'), userResearcherContent);
+
+    // Uninstall blocks cleanly when a receipt-managed agent file (qa.md) was customized after install
+    const target = selectUninstallTarget({ host: 'antigravity', scope: 'global', home: tempHome, cwd: globalBase });
+    const readUninstallState = () => {
+      const current = readFileSync(target, 'utf8');
+      const chain = discoverReceiptChain(recoveryDir, target, 'antigravity');
+      assert.ok(chain.head);
+      return { current, receipt: readReceiptForRestore(join(chain.directory, chain.head.file), target) };
+    };
+
+    const blockedErrors: string[] = [];
+    const blockedState = readUninstallState();
+    const blockedCode = await runUninstallFlow({
+      receipt: blockedState.receipt,
+      current: blockedState.current,
+      backupParent: recoveryDir,
+      host: 'antigravity',
+      pruneRoot: uninstallPruneRoot('antigravity', target, tempHome),
+      confirm: async () => 'uninstall',
+      output: () => {},
+      error: msg => blockedErrors.push(msg),
+      save: updated => saveInstallation(target, blockedState.current, updated, recoveryDir),
+    });
+    assert.equal(blockedCode, 1);
+    assert.ok(blockedErrors.some(e => e.includes('concurrent edits') && e.includes('qa.md')), blockedErrors.join('\n'));
+    assert.equal(readFileSync(qaPath, 'utf8'), customQa);
+
+    // After accepting update overwrite on qa.md (still preserving unowned pre-existing researcher.md), uninstall removes owned files and keeps unowned ones
+    assert.equal(await runUpdateFlow({ scope: 'global', host: 'antigravity' }, {
+      ask: async (q, s) => {
+        if (q.includes('Overwrite customized/unowned file agents/qa.md')) return 'yes';
+        if (q.includes('Overwrite customized/unowned file agents/researcher.md')) return 'no';
+        if (q.startsWith('Type yes to install the Antigravity')) return 'yes';
+        return s ?? '';
+      },
+      output: () => {}, error: () => {}, home: tempHome, recoveryDirectory: recoveryDir,
+      agentsDirectory: rolesDir, workflowCommandsDirectory: commandsDir,
+    }), 0);
+
+    const cleanState = readUninstallState();
+    const uninstallCode = await runUninstallFlow({
+      receipt: cleanState.receipt,
+      current: cleanState.current,
+      backupParent: recoveryDir,
+      host: 'antigravity',
+      pruneRoot: uninstallPruneRoot('antigravity', target, tempHome),
+      confirm: async () => 'uninstall',
+      output: () => {},
+      error: () => {},
+      save: updated => saveInstallation(target, cleanState.current, updated, recoveryDir),
+    });
+    assert.equal(uninstallCode, 0);
+    assert.equal(existsSync(join(globalBase, 'agents', 'operator.md')), false);
+    assert.equal(existsSync(qaPath), false);
+    assert.equal(readFileSync(preExistingAgent, 'utf8'), userResearcherContent, 'pre-existing unowned agent preserved on uninstall');
+    assert.equal(readFileSync(unrelatedAgent, 'utf8'), '# user own agent\n', 'unrelated user agent preserved on uninstall');
+  } finally {
+    rmSync(tempHome, { recursive: true, force: true });
+  }
 });

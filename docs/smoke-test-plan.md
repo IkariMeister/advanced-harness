@@ -102,12 +102,13 @@ otherwise remains compile-only and is covered by `npm test`.
 
 | ID | Case | Expected |
 | --- | --- | --- |
-| CC-01 | Enter at `Type yes to install` (default `no`) | Exit 1, "No files written", tree unchanged |
-| CC-02 | `yes` | `CLAUDE.md` Lead block, `.claude/settings.json` (`agent: lead`, `gh pr merge` denied, `git fetch --upload-pack`/`-u` denied, `gh`/`git push`/`git pull`/`git clone` not settings rules), 8 agents, 7 commands, canonical procedure skill under `.claude/skills/`, `AGENTS.md` untouched, no OpenCode calls; Operator `tools` include `Bash` and implementer, reviewer, and qa do not; the `Advisory on Claude Code (instruction only, not enforced):` header prints before `Type yes to install`; prints `Harness version:` and the install receipt's `harnessVersion.commit` equals `HEAD` |
+| CC-01 | Enter at `Type yes to install` (default `no`); MCP prompts answered with Enter (none) | Exit 1, "No files written", tree unchanged |
+| CC-02 | Select one MCP server (`github`) with allow rule `mcp__github__get_*`, then `yes` (#279) | External `tools` include `mcp__github__*`; Operator `tools` have no `mcp__`; `settings.json` `permissions.allow` is exactly `["mcp__github__get_*"]`; every non-External role's `disallowedTools` includes `mcp__*`; install receipt `version` is 3 and its `claudeMcp` is exactly `{ servers: ["github"], allow: ["mcp__github__get_*"] }`; `CLAUDE.md` Lead block, `.claude/settings.json` (`agent: lead`, `gh pr merge` denied, `git fetch --upload-pack`/`-u` denied, `gh`/`git push`/`git pull`/`git clone` not settings rules), 8 agents, 7 commands, canonical procedure skill under `.claude/skills/`, `AGENTS.md` untouched, no OpenCode calls; Operator `tools` include `Bash` and implementer, reviewer, and qa do not; the `Advisory on Claude Code (instruction only, not enforced):` header prints before `Type yes to install`; prints `Harness version:` and the install receipt's `harnessVersion.commit` equals `HEAD` |
 | CC-03 | `harness:doctor --host claude-code` | Exit 0, `HEALTHY (Installed: Yes)` |
 | CC-04 | Receipt-backed uninstall (`--host claude-code --scope project`) | Exit 0; agents, commands, procedure skills, `settings.json`, and `CLAUDE.md` removed; `AGENTS.md` equals its pristine content |
 | CC-05 | Install, edit `CLAUDE.md` outside the harness block, Enter at `Type uninstall to continue`, then `uninstall` | Cancel leaves the project tree unchanged; uninstall exits 0, previews the block-only removal, and leaves only the edit in `CLAUDE.md` |
 | CC-06 | Install, edit the `CLAUDE.md` harness block, uninstall | Exit 1 before the prompt, "harness block edited or missing"; project tree unchanged |
+| CC-07 | Install with the External MCP prompt answered `none` (no server selected), then `yes` | Exit 0; External `tools` have no `mcp__` entry; every other role's `disallowedTools` include `mcp__*`; `settings.json` has no `mcp__` allow rule; install receipt `version` is 3 and `claudeMcp` is absent or empty |
 
 ### SMK-AG: Antigravity project lifecycle (`smoke/claude-antigravity.smoke.ts`)
 
@@ -144,6 +145,8 @@ project. Record who ran it, the Codex version, and the result on #45.
 
 **Manual case CX-M2 (Operator and External, `danger-full-access`): WAIVED for #218.** The human waived this case for the #218 change. It is not run, not passed, and not runtime evidence. When it is run on a real machine, after CX-04: ask Lead to launch `operator` in a disposable task worktree to create one file, then `external` for one web lookup. Expected: each launch shows its host permission prompt with the role and task visible; Operator's launch is not limited by a sandbox; Operator's `git push`, `git pull`, `git clone`, and `gh` requests are declined by its instructions only (not enforced by a rule). Record whether Codex blocks a direct `git push --force` from Operator as observed, not assumed. Record who ran it, the Codex version, and the result on #218.
 
+**Manual case CX-M3 (human, Windows, Codex trusted directory; status pending):** this is a human test, not something agents can run. On a Windows machine, after `npm run harness:update -- --host codex`, start a role launch through `~/.codex/advanced-harness/codex-role.mjs` with a `--cd` directory that Codex may not trust, for a role launch expected to fail, such as operator in #256. Record the exact Codex trust error text from stderr, the `--cd` value used, the failing phase (the MCP listing, which stops before any role starts, or the role run itself), the Codex binary path, the Codex version, and the relevant sanitized `[projects...]` trust entries from `~/.codex/config.toml`, with no secrets. Expected, to be confirmed by this run: a role run that fails with no status report prints the Codex stderr to the terminal and shows its last 4 KB (plus any spawn or buffer error message) in the report's `details`, marked Needs your decision, with no thread recorded when none was started; an MCP listing failure names the role and Codex's reason and starts nothing. Until this case is run, the Windows trusted-directory requirement for the `--cd` directory stays unverified. Record who ran it and the result on #256.
+
 ### SMK-PS / SMK-PI: project context (`smoke/project-context.smoke.ts`)
 
 | ID | Case | Expected |
@@ -177,12 +180,12 @@ Prerequisites for AE-02 to AE-04: Node.js 24.x, `npm ci` at the repository root,
 | ID | Case | Expected |
 | --- | --- | --- |
 | AE-01 | `npm run e2e:opencode` with `HARNESS_E2E_OPENCODE` unset | Every journey is SKIPPED with its reason; exit code 0 (a skip is not a pass) |
-| AE-02 | `npm run e2e:opencode` with `HARNESS_E2E_OPENCODE` set to the OpenCode 2.3.0 executable and `HARNESS_E2E_REQUIRE=1` | Exit code 0. Six tests: **5 pass, 1 todo, 0 fail**. J1, J2, J3a, and both J4 cases pass; J3 is reported as TODO (#261). Node prints the `todo` J3 test under a "failing tests" heading although the summary shows fail 0 and the exit status is 0, so the outcome to check is exit 0 and fail 0. A different count is a finding to report |
+| AE-02 | `npm run e2e:opencode` with `HARNESS_E2E_OPENCODE` set to the OpenCode 2.3.0 executable and `HARNESS_E2E_REQUIRE=1` | Exit code 0. Five tests: **5 pass, 0 fail** (J1, J2, J3, and both J4 cases pass; J3a was retired when `#261` enabled J3). A different count or any failure is a finding to report. See [Continuous integration](agent-e2e.md#continuous-integration) for recorded CI runs; live OpenCode / interactive TTY spot-checks remain **waived**, not passed |
 | AE-03 | Scope a sentinel change to one journey: change the text expected by J4a's second step to another string, and run again | J4a run 1 fails on its assertion that the violation names the commit-subject sentinel (`J4a: the violation must name the commit-subject sentinel`), so the suite exits non-zero. Run 2 is never executed, and no `.run2.json` is written. With `HARNESS_E2E_RECORD_DIR` set, only `violations-fail-deterministically-case-a.run1.json` is written. It has one violation at step 1 whose `expected` names the new string and whose `received` is the shell tool result. Revert the change afterwards. J4b has no expectation to change (its only scripted step has none), so this check does not apply to it |
-| AE-04 | Run with `HARNESS_E2E_RECORD_DIR` set to an absolute directory, then inspect the retained records | `lead-reads-repository.json`: `network.unexpectedDestinations` is empty, `network.toleratedDestinations` holds at most `CONNECT models.opencode.ai:443`, and `credentialHeaders` is empty. `implementer-loads-skill-and-edits.json`: `handoffCount` is 1 and the `skillInvocations` entry has `loaded: false`. No `Authorization` value appears in any file |
+| AE-04 | Run with `HARNESS_E2E_RECORD_DIR` set to an absolute directory, then inspect the retained records | `lead-reads-repository.json`: `network.unexpectedDestinations` is empty, `network.toleratedDestinations` holds at most `CONNECT models.opencode.ai:443`, and `credentialHeaders` is empty. `implementer-loads-skill-and-edits.json`: `outcome` is `"pass"`, `handoffCount` is 1, and the `skillInvocations` entry has `loaded: true`. No `Authorization` value appears in any file |
 | AE-05 | `npm run e2e:opencode` with `HARNESS_E2E_REQUIRE=1` and `HARNESS_E2E_OPENCODE` unset (missing-binary path) | Exit code is non-zero. The failing test is `OpenCode E2E preflight check`, and its message names the missing binary setting (`HARNESS_E2E_REQUIRE=1 but HARNESS_E2E_OPENCODE is not set`) |
 
-The CI job that runs this suite is described under [Continuous integration](#continuous-integration). It is not a required check. Two runs have passed. Run 43974715793 on PR 262 passed at head `172d19e` (before the review fixes; 6 tests: 5 pass, 1 todo). Run 44264679242 passed on head `3a901183d59a85ea8dc0a4871c4105151b1e0684`, the current head (Validate, Smoke Ubuntu and Windows, Preflight scanner, and Agent E2E on Ubuntu/Node 24/OpenCode 2.3.0).
+The CI job that runs this suite is described under [Continuous integration](#continuous-integration). It is not a required check; see [agent E2E guide](agent-e2e.md#continuous-integration) for recorded CI runs. Live OpenCode / interactive TTY spot-checks remain **waived**, not passed.
 
 ## Known gaps found by the suite
 
@@ -196,13 +199,16 @@ automated global role-process install/update/uninstall coverage; this is not
 interactive TTY or Codex Desktop runtime validation.
 
 The agent E2E suite's journey J3 (`implementer` loads the documentation-impact
-skill) is `todo`: the installed policy denies the `skill` tool to Implementer, tracked
-in #261. J3a asserts the denial as it is today and fails if the skill loads. See
-[agent E2E guide](agent-e2e.md), journeys J3 and J3a.
+skill and edits `notes.md`) was previously `todo` because Implementer lacked a
+`skill.load` allow rule (#261), while J3a observed `Permission denied: skill`. `#261`
+added per-role `skill.load` allow rules, removed J3's `todo`, and retired J3a (leaving
+5 tests / 7 OpenCode runs); see [agent E2E guide](agent-e2e.md#continuous-integration)
+for recorded CI runs. Live OpenCode / interactive TTY spot-checks remain **waived**,
+not passed. See [agent E2E guide](agent-e2e.md), journey J3.
 
 Codex Windows/macOS TTY validation remains pending; the human waived this manual
 test for this pass only. The Operator/External full-access manual case (CX-M2) is
-waived for #218 as well, and no run of it is recorded. Codex Desktop validation also remains pending and out of
+waived for #218 as well, and no run of it is recorded. CX-M3 is pending: a human Windows test that agents cannot run. Codex Desktop validation also remains pending and out of
 scope. Automated smoke is non-TTY and is not TTY/Desktop runtime evidence.
 Multiline config arrays remain deliberately unsupported and fail closed before any
 prompt or write; role TOML parse failures are instead preserved unless explicit
@@ -236,7 +242,7 @@ the job.
 
 The `agent-e2e` job in the same file runs `npm run e2e:opencode` on `ubuntu-latest` against
 the pinned OpenCode 2.3.0 release asset, after a sha256 check, inside a loopback-only
-network namespace. It is not a required check. Two runs have passed: run 43974715793 on PR 262 at head `172d19e` (before the review fixes), and run 44264679242 on head `3a901183d59a85ea8dc0a4871c4105151b1e0684`, the current head (Validate, Smoke Ubuntu and Windows, Preflight scanner, and Agent E2E on Ubuntu/Node 24/OpenCode 2.3.0). The details are in the guide. The steps are in
+network namespace. It is not a required check; see [agent E2E guide](agent-e2e.md#continuous-integration) for recorded CI runs (live OpenCode / interactive TTY spot-checks remain **waived**, not passed). The details are in the guide. The steps are in
 [agent E2E guide](agent-e2e.md#continuous-integration).
 
 # Issue #134 project rigor setup and workflow smoke

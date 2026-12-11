@@ -11,7 +11,7 @@ import { codexDestructiveGitPrefixes, type CodexPrefixPattern } from './security
 import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts';
 import { threadIdPattern } from './codex-role-launcher.mjs';
 import { codexChildRoles, codexProfileName, codexRolePolicies, codexRoleLauncherSource, compileCodexLeadBlock, compileCodexRoleProfile, compileCodexRoleStatusSchema, codexLeadBlockRecord, extractCodexLeadBlock, mergeCodexLeadBlock, removeCodexLeadBlock, type CodexLeadBlockRecord } from './codex-role-processes.ts';
-import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, type HarnessVersionStamp, type ManagedFileEvidence } from './receipt-lineage.ts';
+import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, type HarnessVersionStamp, type ManagedFileEvidence } from './receipt-lineage.ts';
 import { applyPreflightRuntimeDeployment, diagnosePreflightRuntime, formatPreflightRuntimeFileLine, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
 
 type PlannedFile = { path: string; content: string; before: string | undefined; kind: string };
@@ -761,8 +761,8 @@ export async function installCodex(options: {
   }
   const snapshot = discoverReceiptChain(backupParent, statePath, 'codex');
   if (stateBefore !== undefined && !snapshot.head) throw new Error(`Codex state manifest exists without a matching recovery receipt: ${statePath}. Resolve recovery before updating.`);
-    const priorFiles = snapshot.head?.receipt.version === 2 ? snapshot.head.receipt.managedFiles ?? [] : [];
-  // Read-only runtime planning before any prompt (ADR-012 D5). Install refuses a locally modified or unowned file here;
+    const priorFiles = snapshot.head && isLineageReceipt(snapshot.head.receipt) ? snapshot.head.receipt.managedFiles ?? [] : [];
+  // Read-only runtime planning before any prompt (ADR-014 D5). Install refuses a locally modified or unowned file here;
   // update reports it as a replacement candidate that needs an explicit yes (#265 H2).
   const runtimeDeployment: PreflightRuntimeDeployment | undefined = preflightRuntime
     ? planPreflightRuntimeDeployment(preflightRuntime.plan, harnessRoot, preflightRuntime.folder, priorFiles, { mode: updating ? 'update' : 'install' })

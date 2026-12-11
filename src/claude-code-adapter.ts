@@ -8,15 +8,26 @@ import type { HarnessVersionStamp } from './receipt-lineage.ts';
 import { formatVersionStamp } from './harness-version.ts';
 import { assertSafeFilesystemPath } from './installation-receipt.ts';
 import { finishGitExclude, previewGitExclude } from './git-exclude.ts';
+import { finishCanonicalHook, promptCanonicalHook } from './canonical-git-hook.ts';
 import {
   createSuccessorReceipt,
   discoverReceiptChain,
   finalizeSuccessor,
+  isLineageReceipt,
   recoverFailedSuccessor,
   revalidatePendingSuccessor,
   writePendingSuccessor,
   type ManagedFileEvidence,
+  type ReceiptSnapshot,
 } from './receipt-lineage.ts';
+import {
+  claudeMcpServerOfToolEntry,
+  claudeMcpServersFromTools,
+  claudeMcpToolEntry,
+  normalizeClaudeMcpServers,
+  validateClaudeMcpAllowRule,
+  type ClaudeMcpSelection,
+} from './claude-mcp.ts';
 import { saveInstallation, type Ask } from './native-installer.ts';
 import { nativeRoles, type NativeRole } from './native-role-types.ts';
 import { discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims, type ProcedureFilePlan } from './procedure-deployment.ts';
@@ -67,10 +78,13 @@ export interface ClaudeCodeInstallOptions {
   harnessRoot?: string | undefined;
   /**
    * install (default): the runtime is written before the receipt is finalized; a locally modified or unowned file stops it.
-   * update: the runtime is written after the successor receipt is finalized (ADR-012 D5, #265 H1); a locally modified or
+   * update: the runtime is written before the successor receipt is finalized (ADR-014 D5, #265 H1); a locally modified or
    * unowned file is replaced only after an explicit yes (#265 H2).
    */
   mode?: 'install' | 'update' | undefined;
+  hasPendingSharedLocations?: boolean | undefined;
+  onBeforeApply?: (() => void) | undefined;
+  onConfirmed?: (() => boolean | void) | undefined;
   ask: Ask;
   output(message: string): void;
   error(message: string): void;
@@ -81,11 +95,15 @@ export interface ClaudeCodeDoctorOptions {
   home?: string | undefined;
   agentsDirectory?: string | undefined;
   commandsDirectory?: string | undefined;
+  /** Recovery receipt directory; the installed MCP selection is read from its active receipt first (#279). */
+  recoveryDirectory?: string | undefined;
 }
 
 export interface ClaudeCodeDoctorResult {
   ok: boolean;
   issues: string[];
+  /** Non-blocking findings (for example External has no MCP prefix). They never make ok false. */
+  warnings: string[];
   notes: string[];
 }
 
@@ -167,19 +185,97 @@ export async function askClaudeModels(defaults: Record<NativeRole, string>, ask:
   return models;
 }
 
+/**
+ * The MCP selection in force: the active receipt's claudeMcp first (version 3), then External's installed
+ * mcp__<server>__* tools and typed allow rules for installs from before #279 (no receipt field).
+ * The fallback keeps only what the shared validator accepts, with duplicates removed, so the result always
+ * validates; entries that are dropped here are reported by doctor as warnings.
+ */
+export function installedClaudeMcp(target: ClaudeTarget, head?: ReceiptSnapshot['head']): ClaudeMcpSelection {
+  if (head && isLineageReceipt(head.receipt) && head.receipt.claudeMcp) return structuredClone(head.receipt.claudeMcp);
+  const external = readIfExists(join(target.claudeDirectory, 'agents', 'external.md'));
+  const tools = external === undefined ? [] : listOf(frontmatterOf(external)?.tools);
+  const servers = claudeMcpServersFromTools(tools);
+  const settings = readIfExists(join(target.claudeDirectory, 'settings.json'));
+  const allow: string[] = [];
+  if (servers.length && settings !== undefined) {
+    try {
+      const parsed = JSON.parse(settings) as { permissions?: { allow?: unknown } } | null;
+      const rules = Array.isArray(parsed?.permissions?.allow) ? parsed!.permissions!.allow as unknown[] : [];
+      for (const rule of rules) {
+        if (typeof rule !== 'string') continue;
+        let accepted: string;
+        try { accepted = validateClaudeMcpAllowRule(rule, servers); } catch { continue; }
+        if (!allow.includes(accepted)) allow.push(accepted);
+      }
+    } catch { allow.length = 0; }
+  }
+  return { servers, allow };
+}
+
+/**
+ * Asks for the External MCP server prefixes and read-only allow rules (#279). Nothing is discovered or guessed.
+ * Enter keeps the shown selection (none when there is none); "-" or "none" clears it. Three invalid attempts fail.
+ */
+export async function askClaudeMcp(installed: ClaudeMcpSelection, ask: Ask, output: (message: string) => void): Promise<ClaudeMcpSelection> {
+  output('\nExternal MCP servers (Claude Code). Nothing is discovered: type the server names you configured in Claude Code.');
+  output('Accepted forms: name, mcp__name__, or mcp__name (normalized to mcp__<name>__*). Enter keeps the shown value; "-" or "none" clears it.');
+  const readList = async (question: string, shown: string): Promise<string[] | 'none'> => {
+    const raw = (await ask(question, shown)).trim() || shown;
+    if (raw === '-' || raw.toLowerCase() === 'none') return 'none';
+    return raw.split(',').map(item => item.trim());
+  };
+  let servers: string[] = [];
+  for (let attempt = 1; ; attempt++) {
+    const answer = await readList('External MCP server names (comma-separated)', installed.servers.length ? installed.servers.join(', ') : 'none');
+    if (answer === 'none') { servers = []; break; }
+    try { servers = normalizeClaudeMcpServers(answer); break; }
+    catch (err) {
+      if (attempt >= 3) throw new Error(`External MCP server selection remained invalid after 3 attempts (${err instanceof Error ? err.message : String(err)}). No files were changed.`);
+      output(`  ${err instanceof Error ? err.message : String(err)} Try again.`);
+    }
+  }
+  if (!servers.length) {
+    output('No MCP server selected for External; External has no MCP tools and no MCP allow rules are written.');
+    return { servers: [], allow: [] };
+  }
+  // Printed before the allow-rule prompt so the human types rules against the normalized names.
+  output(`Selected MCP servers (normalized): ${servers.join(', ')}. Each allow rule must name one of these as mcp__<server>__<tool>.`);
+  const retained = installed.allow.filter(rule => { try { validateClaudeMcpAllowRule(rule, servers); return true; } catch { return false; } });
+  if (retained.length !== installed.allow.length) output('Previous MCP allow rules for servers no longer selected were dropped.');
+  let allow: string[] = [];
+  for (let attempt = 1; ; attempt++) {
+    const answer = await readList('Read-only MCP allow rules (comma-separated mcp__<server>__<exact tool or prefix*>)', retained.length ? retained.join(', ') : 'none');
+    if (answer === 'none') { allow = []; break; }
+    try {
+      const canonical = answer.map(rule => validateClaudeMcpAllowRule(rule, servers));
+      if (new Set(canonical).size !== canonical.length) throw new Error('Duplicate MCP allow rule. Enter each rule once.');
+      allow = canonical;
+      break;
+    } catch (err) {
+      if (attempt >= 3) throw new Error(`MCP allow rules remained invalid after 3 attempts (${err instanceof Error ? err.message : String(err)}). No files were changed.`);
+      output(`  ${err instanceof Error ? err.message : String(err)} Try again.`);
+    }
+  }
+  if (!allow.length) output('No read-only allow rules: selected MCP tools use Claude Code default prompts.');
+  return { servers, allow };
+}
+
 export function planClaudeDeployment(
   targetOrProject: string | ClaudeTarget,
   agentsDirectory: string,
   commandsDirectory: string,
   priorManagedFiles: readonly ManagedFileEvidence[] = [],
   models: Record<NativeRole, string> = installedClaudeModels(targetOrProject),
-  /** The Operator preflight command substituted into role text (ADR-012 D7). Defaults to the checkout form. */
+  mcp: ClaudeMcpSelection = installedClaudeMcp(asTarget(targetOrProject)),
+  previousMcp: ClaudeMcpSelection = installedClaudeMcp(asTarget(targetOrProject)),
+  /** The Operator preflight command substituted into role text (ADR-014 D7). Defaults to the checkout form. */
   preflightCommand: string = defaultPreflightCommand
-): { files: ClaudeCodeDeploymentItem[]; mappings: Record<NativeRole, ClaudeRoleMapping>; settingsPath: string; models: Record<NativeRole, string>; skills: ProcedureFilePlan[] } {
+): { files: ClaudeCodeDeploymentItem[]; mappings: Record<NativeRole, ClaudeRoleMapping>; settingsPath: string; models: Record<NativeRole, string>; skills: ProcedureFilePlan[]; mcp: ClaudeMcpSelection } {
   const target = asTarget(targetOrProject);
   const { claudeDirectory, label } = target;
   const roles = loadRoleDefinitions(agentsDirectory, preflightCommand);
-  const mappings = mappingsFor(roles);
+  const mappings = mappingsFor(roles, mcp);
   const commands = loadWorkflowCommands(commandsDirectory);
 
   const priorByPath = new Map<string, ManagedFileEvidence>();
@@ -216,7 +312,7 @@ export function planClaudeDeployment(
   raw.push({
     relativePath: `${label}settings.json`,
     absolutePath: settingsPath,
-    content: mergeClaudeSettings(readIfExists(settingsPath)),
+    content: mergeClaudeSettings(readIfExists(settingsPath), mcp, previousMcp.servers),
     kind: 'config',
     merged: true,
   });
@@ -254,7 +350,7 @@ export function planClaudeDeployment(
     return { ...item, currentContent, status };
   });
   const skills = planProcedureDeployment(discoverProcedureSkills(fileURLToPath(new URL('../skills/', import.meta.url)), 'claude-code'), target.scope === 'global' ? claudeDirectory : target.memoryDirectory, priorManagedFiles, target.scope === 'global');
-  return { files, mappings, settingsPath, models, skills };
+  return { files, mappings, settingsPath, models, skills, mcp };
 }
 
 export async function installClaudeCode(options: ClaudeCodeInstallOptions): Promise<number> {
@@ -294,20 +390,21 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   }
 
   const snapshot = discoverReceiptChain(backupParent, join(target.claudeDirectory, 'settings.json'), 'claude-code');
-  const priorManagedFiles = snapshot.head?.receipt.version === 2 && snapshot.head.receipt.managedFiles
+  const priorManagedFiles = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.managedFiles
     ? snapshot.head.receipt.managedFiles
     : [];
+  const installedMcp = installedClaudeMcp(target, snapshot.head);
 
   let plan: ReturnType<typeof planClaudeDeployment>;
   try {
-    // Plan once with the installed models so malformed targets stop before any model prompt.
-    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, undefined, preflightRuntime.command);
+    // Plan once with the installed models and MCP selection so malformed targets stop before any prompt.
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, undefined, installedMcp, installedMcp, preflightRuntime.command);
   } catch (err) {
     error(err instanceof Error ? err.message : String(err));
     return 2;
   }
 
-  // Read-only planning of the runtime (ADR-012 D5). Install refuses a locally modified or unowned file here, before any prompt;
+  // Read-only planning of the runtime (ADR-014 D5). Install refuses a locally modified or unowned file here, before any prompt;
   // update reports it as a replacement candidate that needs an explicit yes (#265 H2).
   let runtimeDeployment: PreflightRuntimeDeployment;
   try {
@@ -324,9 +421,17 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     error(err instanceof Error && err.message.endsWith('No files were changed.') ? err.message : 'Claude Code model prompt was closed or rejected. No files were changed.');
     return 2;
   }
-  if (nativeRoles.some(role => models[role] !== plan.models[role])) {
+  let mcpSelection: ClaudeMcpSelection;
+  try {
+    mcpSelection = await askClaudeMcp(installedMcp, ask, output);
+  } catch (err) {
+    error(err instanceof Error && err.message.endsWith('No files were changed.') ? err.message : 'Claude Code MCP prompt was closed or rejected. No files were changed.');
+    return 2;
+  }
+  const mcpChanged = JSON.stringify(mcpSelection) !== JSON.stringify(plan.mcp);
+  if (mcpChanged || nativeRoles.some(role => models[role] !== plan.models[role])) {
     try {
-      plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, preflightRuntime.command);
+      plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, mcpSelection, installedMcp, preflightRuntime.command);
     } catch (err) {
       error(err instanceof Error ? err.message : String(err));
       return 2;
@@ -334,6 +439,8 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   }
   output('\nModel assignments (availability unverified):');
   for (const role of nativeRoles) output(`  ${role}: ${models[role]}`);
+  output(`\nExternal MCP (normalized): ${mcpSelection.servers.length ? mcpSelection.servers.map(claudeMcpToolEntry).join(', ') : 'none (no MCP server selected)'}`);
+  output(`MCP allow rules (permissions.allow): ${mcpSelection.allow.length ? mcpSelection.allow.join(', ') : 'none'}`);
 
   if (scope === 'project' && !existsSync(join(project!, 'AGENTS.md'))) {
     output('Warning: AGENTS.md was not found in this project. The @AGENTS.md reference in CLAUDE.md will add nothing until it exists.');
@@ -341,6 +448,8 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
 
   const selectedFilesToWrite: ClaudeCodeDeploymentItem[] = [];
   const selectedSkills = new Set<string>();
+  const externalPath = canonical(join(target.claudeDirectory, 'agents', 'external.md'));
+  let externalKept = false;
   output('\nFiles to deploy:');
   for (const f of plan.files) {
     const statusLabel = f.status === 'new'
@@ -360,7 +469,21 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
         selectedFilesToWrite.push(f);
       } else {
         output(`  Preserving customized file: ${f.relativePath}${f.kind === 'rules' ? '; the model entered for it was not applied' : ''}`);
+        if (canonical(f.absolutePath) === externalPath && mcpChanged) {
+          externalKept = true;
+          output('  MCP selection was not applied because external.md was kept: settings.json, CLAUDE.md, and the receipt keep the previously installed MCP selection.');
+        }
       }
+    }
+  }
+  if (externalKept) {
+    // External's tools live in the kept file, so the new selection must not reach any other file or the receipt.
+    mcpSelection = installedMcp;
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, installedMcp);
+    const acceptedCustomized = new Set(selectedFilesToWrite.filter(f => f.status === 'customized').map(f => canonical(f.absolutePath)));
+    selectedFilesToWrite.length = 0;
+    for (const f of plan.files) {
+      if (f.status === 'new' || f.status === 'outdated' || (f.status === 'customized' && acceptedCustomized.has(canonical(f.absolutePath)))) selectedFilesToWrite.push(f);
     }
   }
   output('\nReusable procedure skills:');
@@ -391,8 +514,9 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const configChanged = targetFinal !== (targetInitial ?? '');
   // A user-level install has no project whose Git exclude could hold harness scratch state.
   const exclude = scope === 'project' ? previewGitExclude(project, 'claude-code', output) : undefined;
+  const canonicalHook = scope === 'project' ? await promptCanonicalHook(project, 'claude-code', ask, output) : undefined;
   const filesChanged = selectedFilesToWrite.length > 0 || configChanged || selectedSkills.size > 0 || runtimeChanged;
-  if (!filesChanged && exclude?.status !== 'change') {
+  if (!filesChanged && exclude?.status !== 'change' && canonicalHook?.status !== 'change' && !options.hasPendingSharedLocations) {
     output('No selected file needs changes; no files, backups, or receipts were modified.');
     return 0;
   }
@@ -408,6 +532,8 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     output('Global scope writes your Claude Code user settings (CLI and Desktop): Lead becomes the default agent in every');
     output("session unless a project's .claude/settings.json selects another, and the deny/ask rules apply everywhere.");
     output("~/.claude/CLAUDE.md cannot import a project AGENTS.md; Lead is told to read the current project's AGENTS.md instead.");
+    output('Global MCP allow rules (permissions.allow) and deny/ask rules written to ~/.claude/settings.json apply to every Claude Code session on this machine, not only harness roles.');
+    output('Reversal: choose none for MCP to remove the harness MCP rules. Uninstall restores settings.json only if it is unchanged since install; a later hand edit blocks automatic restore.');
   }
 
   if (options.harnessVersion) output(`Harness version: ${formatVersionStamp(options.harnessVersion)}`);
@@ -417,9 +543,12 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     output('Installation canceled by user. No files written.');
     return 1;
   }
+  options.onBeforeApply?.();
   if (!filesChanged) {
     output('Harness files already match; no files, backups, or receipts were modified.');
     finishGitExclude(exclude, output, error);
+    if (!finishCanonicalHook(canonicalHook, output, error)) return 1;
+    if (options.onConfirmed?.() === false) return 1;
     return 0;
   }
 
@@ -470,7 +599,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     targetFinal,
     {},
     options.harnessVersion,
-    { host: 'claude-code', managedFiles: combinedManagedFiles }
+    { host: 'claude-code', managedFiles: combinedManagedFiles, claudeMcp: mcpSelection }
   );
   const pending = writePendingSuccessor(snapshot, successor);
   const receiptPath = pending.path;
@@ -506,7 +635,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   finalizeSuccessor(pending, targetFinal);
   finishGitExclude(exclude, output, error);
   if (updating && runtimeChanged) {
-    // ADR-012 (#265 H1): the receipt already lists the runtime files, so a failure here leaves a rerun to complete them.
+    // ADR-014 (#265 H1): the receipt already lists the runtime files, so a failure here leaves a rerun to complete them.
     try {
       const written = applyPreflightRuntimeDeployment(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths;
       output(`Preflight runtime written: ${preflightRuntime.folder} (${written.length} file(s)).`);
@@ -521,13 +650,15 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   } else if (runtimeChanged) {
     output(`Preflight runtime written: ${preflightRuntime.folder}`);
   }
+  if (!finishCanonicalHook(canonicalHook, output, error)) return 1;
+  if (options.onConfirmed?.() === false) return 1;
 
   output('\nClaude Code harness deployment complete (runtime not verified).');
   if (selectedSkills.size) output('Reusable procedure skills deployed.');
   output(`• ${memoryLabel(target)} Lead block and ${target.label}settings.json (agent: lead, gh pr merge denied) are configured.`);
   output(`• Subagents: ${claudeChildRoles.join(', ')} plus lead in ${target.label}agents.`);
   output(`• Workflow commands: ${workflowCommandIds.join(', ')} in ${target.label}commands.`);
-  output('• MCP configuration: none written; no MCP alias maps exactly to a Claude Code identity.');
+  output(`• External MCP: ${mcpSelection.servers.length ? mcpSelection.servers.map(claudeMcpToolEntry).join(', ') : 'none selected'}; read-only allow rules: ${mcpSelection.allow.length ? mcpSelection.allow.join(', ') : 'none'}. Every other role denies mcp__*.`);
   output('Withheld or unsupported on Claude Code:');
   for (const line of claudeDisclosures(plan.mappings)) output(`  - ${line}`);
   if (advisories.length) {
@@ -554,6 +685,7 @@ function listOf(value: unknown): string[] {
 export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Promise<ClaudeCodeDoctorResult> {
   const issues: string[] = [];
   const notes: string[] = [];
+  const warnings: string[] = [];
   const project = options.project ? resolve(options.project) : undefined;
   const markers = ['CLAUDE.md', join('.claude', 'settings.json'), join('.claude', 'agents', 'lead.md')];
   // A plain CLAUDE.md or settings.json is common without the harness, so only harness-owned markers
@@ -569,25 +701,36 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
     issues.push(project
       ? 'Claude Code harness is not installed in this project (no CLAUDE.md, .claude/settings.json, or .claude/agents/lead.md) or in ~/.claude.'
       : 'Claude Code harness is not installed in ~/.claude (no agents/lead.md or Lead block in CLAUDE.md).');
-    return { ok: false, issues, notes };
+    return { ok: false, issues, warnings, notes };
   }
   const target = projectInstalled ? claudeTarget('project', project!) : global!;
   if (target.scope === 'global') notes.push(`Inspecting the global Claude Code install in ${target.claudeDirectory}.`);
   const settingsLabel = `${target.label}settings.json`;
 
+  // The installed MCP selection comes from the active receipt; installs from before #279 fall back to External's files.
+  let head: ReceiptSnapshot['head'] = undefined;
+  try {
+    const recoveryDirectory = options.recoveryDirectory ?? process.env.ADVANCED_HARNESS_RECOVERY_DIR ?? join(options.home ?? homedir(), 'Projects', 'advanced-harness-backups');
+    head = discoverReceiptChain(recoveryDirectory, join(target.claudeDirectory, 'settings.json'), 'claude-code').head;
+  } catch (err) {
+    notes.push(`Recovery receipts could not be read; the MCP selection falls back to installed External files (${err instanceof Error ? err.message : String(err)}).`);
+  }
+  const mcp = installedClaudeMcp(target, head);
+  notes.push(`External MCP selection: ${mcp.servers.length ? mcp.servers.map(claudeMcpToolEntry).join(', ') : 'none'}; allow rules: ${mcp.allow.length ? mcp.allow.join(', ') : 'none'}.`);
+
   let plan: ReturnType<typeof planClaudeDeployment>;
   try {
-    // The expected Operator prompt names the installed runtime command for this scope (ADR-012 D7). Read-only.
+    // The expected Operator prompt names the installed runtime command for this scope (ADR-014 D7). Read-only.
     const preflightCommand = resolvePreflightCommand({
       host: 'claude-code',
       home: options.home ?? homedir(),
       scope: target.scope,
       ...(target.scope === 'project' ? { project: project! } : {}),
     }).command;
-    plan = planClaudeDeployment(target, options.agentsDirectory ?? defaultAgentsDirectory(), options.commandsDirectory ?? defaultCommandsDirectory(), [], undefined, preflightCommand);
+    plan = planClaudeDeployment(target, options.agentsDirectory ?? defaultAgentsDirectory(), options.commandsDirectory ?? defaultCommandsDirectory(), [], undefined, mcp, mcp, preflightCommand);
   } catch (err) {
     issues.push(`Cannot compile the expected Claude Code files: ${err instanceof Error ? err.message : String(err)}`);
-    return { ok: false, issues, notes };
+    return { ok: false, issues, warnings, notes };
   }
 
   for (const f of plan.files) {
@@ -622,6 +765,17 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
       issues.push(`${role}.md must not be able to spawn subagents.`);
     }
     if (role !== 'lead' && !disallowed.includes('Agent')) issues.push(`${role}.md must disallow Agent.`);
+    // #279: MCP tools are External-only. Any MCP entry in another role's tools allowlist is a leak, and every other role must deny mcp__*.
+    if (role !== 'external' && tools.some(tool => tool.startsWith('mcp__'))) issues.push(`${role}.md can see MCP tools; only External may have MCP access (ADR-013).`);
+    if (role !== 'external' && !disallowed.includes('mcp__*')) issues.push(`${role}.md must deny mcp__* in disallowedTools; only External may have MCP access (ADR-013).`);
+    if (role === 'external') {
+      for (const prefix of tools.filter(tool => tool.startsWith('mcp__'))) {
+        if (claudeMcpServerOfToolEntry(prefix) === undefined) warnings.push(`External tool entry "${prefix}" is a malformed MCP prefix; expected mcp__<server>__*.`);
+      }
+      for (const server of mcp.servers) {
+        if (!tools.includes(claudeMcpToolEntry(server))) warnings.push(`External has no MCP server prefix although MCP servers are recorded (${server}): ${claudeMcpToolEntry(server)} is missing from its tools; rerun the installer to apply the selection.`);
+      }
+    }
   }
 
   const settingsPath = join(target.claudeDirectory, 'settings.json');
@@ -640,6 +794,18 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
       const ask = Array.isArray(permissions.ask) ? permissions.ask.map(String) : [];
       for (const rule of claudeSettingsDeny) if (!deny.includes(rule)) issues.push(`${settingsLabel} is missing deny rule ${rule}.`);
       for (const rule of claudeSettingsAsk) if (!ask.includes(rule)) issues.push(`${settingsLabel} is missing ask rule ${rule}.`);
+      for (const entry of Array.isArray(permissions.allow) ? permissions.allow.map(String) : []) {
+        // Padded entries are trimmed only for prefix and server attribution; the round-trip below compares against the raw entry so padding is reported.
+        const rule = entry.trim();
+        // Only mcp__ rules under a recorded server are checked; user rules for other servers are not this harness's to judge.
+        if (!rule.startsWith('mcp__')) continue;
+        const restOfRule = rule.slice('mcp__'.length), split = restOfRule.indexOf('__');
+        if (!mcp.servers.includes(split < 0 ? restOfRule : restOfRule.slice(0, split))) continue;
+        // The installer's own validator decides; a rule it would not write (or would not accept) is malformed.
+        let accepted = false;
+        try { accepted = validateClaudeMcpAllowRule(rule, mcp.servers) === entry; } catch { accepted = false; }
+        if (!accepted) warnings.push(`${settingsLabel} permissions.allow entry "${entry}" is a malformed or server-wide MCP rule; use an exact tool or prefix glob.`);
+      }
       if (!issues.some(issue => issue.startsWith(settingsLabel))) notes.push(`${settingsLabel} selects lead, denies gh pr merge, sensitive-path Read/Edit, destructive Git, and git fetch --upload-pack/-u (ADR-005), and prompts for .env reads.`);
     }
   } else {
@@ -650,7 +816,7 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
   notes.push(...claudeAdvisories(plan.mappings).map(line => `Advisory (not enforced): ${line}`));
   notes.push('Discovery is checked by file presence and frontmatter only; Claude Code runtime discovery, agent: lead, and Agent(...) delegation are not verified (no claude CLI or session was invoked).');
   notes.push(`Expected Lead marker: ${claudeMarkers.start} ... ${claudeMarkers.end}`);
-  return { ok: issues.length === 0, issues, notes };
+  return { ok: issues.length === 0, issues, warnings, notes };
 }
 
 /**

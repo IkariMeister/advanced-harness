@@ -6,9 +6,10 @@ import { agentDirectories, askAssignments, chooseConfiguration, discoverConfigur
 import { DiagnosticError, printReport, verifyRuntime } from './native-diagnostics.ts';
 import { chooseModelCatalog, type ModelDiscovery } from './opencode-model-catalog.ts';
 import { assertSafeFilesystemPath, canonicalManagedPath } from './installation-receipt.ts';
-import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, receiptReconciliationOptions, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor } from './receipt-lineage.ts';
+import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, receiptReconciliationOptions, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor } from './receipt-lineage.ts';
 import type { PermissionRule, ReconciliationResult } from './permission-reconciliation.ts';
 import { finishGitExclude, previewGitExclude } from './git-exclude.ts';
+import { finishCanonicalHook, promptCanonicalHook } from './canonical-git-hook.ts';
 import { formatVersionStamp, readSourceVersion, toVersionStamp, type Runner } from './harness-version.ts';
 
 import { parseHostSelection, HOST_CAPABILITIES, describeBlockedHost, describeModelSupport, getHostAdapter, isCodexOnly, selectNativeHost, type HostId } from './host-registry.ts';
@@ -213,7 +214,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   const deployCommandsAnswer = (await ask('Install workflow slash commands (/start-issue, /review-pr, etc.)?', 'yes')).trim();
   const shouldDeployCommands = deployCommandsAnswer === '' || /^(y|yes)$/i.test(deployCommandsAnswer);
 
-  const existingManagedFiles = history.head?.receipt.version === 2 && history.head.receipt.managedFiles ? history.head.receipt.managedFiles : [];
+  const existingManagedFiles = history.head && isLineageReceipt(history.head.receipt) && history.head.receipt.managedFiles ? history.head.receipt.managedFiles : [];
   const runtimeDeployment = planPreflightRuntimeDeployment(preflightRuntime.plan, harnessRoot, preflightRuntime.folder, existingManagedFiles);
   const runtimeChanged = runtimeDeployment.hasWrites;
 
@@ -256,7 +257,8 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   }
   mergeProcedureManagedEvidence(combinedManagedFiles, procedureManagedEvidence(skillPlan, skillSelections));
 
-  const provenanceChanged = history.head?.receipt.version === 2 && nativeRoles.some(role => JSON.stringify(plans[role]?.provenance ?? []) !== JSON.stringify(history.head!.receipt.version === 2 ? history.head!.receipt.permissions.find(p => p.path[1] === role)?.owned ?? [] : []));
+  const headLineage = history.head && isLineageReceipt(history.head.receipt) ? history.head.receipt : undefined;
+  const provenanceChanged = headLineage !== undefined && nativeRoles.some(role => JSON.stringify(plans[role]?.provenance ?? []) !== JSON.stringify(headLineage.permissions.find(p => p.path[1] === role)?.owned ?? []));
   const configChanged = updated !== (original ?? '{}\n');
   const commandsChanged = commandFilesToWrite.length > 0;
   const skillsChanged = [...skillSelections].some(path => skillPlan.some(file => canonicalProcedurePath(file.path) === path && file.status !== 'current'));
@@ -290,12 +292,14 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   if (original !== undefined && configChanged) output(`A private configuration backup will be created under ${backupParent}. It may contain existing secrets; keep it local.`);
   output('After writing, runtime verification may start the OpenCode service. It will not restart/reload it or send paid model requests.');
   const exclude = previewGitExclude(project, 'opencode', output);
+  const canonicalHook = await promptCanonicalHook(project, 'opencode', ask, output);
   output(`Harness version: ${formatVersionStamp(stamp)}`);
   output(`Preflight runtime: ${preflightRuntime.folder} (${runtimeDeployment.files.filter(file => file.status === 'new').length} new, ${runtimeDeployment.files.filter(file => file.status === 'outdated').length} replaced, ${runtimeDeployment.files.filter(file => file.status === 'identical').length} unchanged).`);
   if (await ask('Type install to apply these changes', 'cancel') !== 'install') { output('Cancelled. No files were changed.'); return 0; }
   if (!receipt && !configChanged && !commandsChanged && !skillsChanged && !runtimeChanged) {
     output('Configuration and workflow commands already match; no configuration, backup, or receipt writes are needed.');
     finishGitExclude(exclude, output, errorOutput);
+    if (!finishCanonicalHook(canonicalHook, output, errorOutput)) return 1;
     return 0;
   }
   const pending = (deps.writePending ?? writePendingSuccessor)(history, receipt!);
@@ -356,6 +360,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   if (backup) output(`Backup: ${backup}`);
   output(`Private uninstall receipt retained at ${receiptPath}`);
   finishGitExclude(exclude, output, errorOutput);
+  if (!finishCanonicalHook(canonicalHook, output, errorOutput)) return 1;
   const directory = project ?? cwd;
   try {
     const saved = parseConfiguration(finalText, target);

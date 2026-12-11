@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto';
 import { basename, join, parse as pathParse, resolve } from 'node:path';
 import { modelReference, parseConfiguration } from './native-installer.ts';
 import { parse, parseTree, type Node, type ParseError } from 'jsonc-parser';
-import { readReceiptForRestore, validateV2Receipt, planV2Restore, type V2Receipt } from './receipt-lineage.ts';
+import { isLineageReceipt, isLineageReceiptVersion, readReceiptForRestore, validateV2Receipt, planV2Restore, type V2Receipt } from './receipt-lineage.ts';
 import { isSupportedHost, type HostId } from './host-registry.ts';
 
 export function effectiveReceiptHost(receipt: AnyReceipt): HostId {
-  if (receipt.version === 2 && 'host' in receipt && typeof receipt.host === 'string' && isSupportedHost(receipt.host)) {
+  if (isLineageReceipt(receipt) && 'host' in receipt && typeof receipt.host === 'string' && isSupportedHost(receipt.host)) {
     return receipt.host;
   }
   return 'opencode';
@@ -125,7 +125,7 @@ export function assertNoReceiptOverlap(directory: string, target: string, propos
     const other = readReceiptDocument(path, target, true);
     const pending = (other as InstallationReceipt).status === 'pending';
     const stillApplied = other.changes.some(change => JSON.stringify(configurationField(currentText, change.path)) === JSON.stringify(evidenceValue(change.after)));
-    if (!pending && !stillApplied && other.version !== 2) continue;
+    if (!pending && !stillApplied && !isLineageReceipt(other)) continue;
     const overlap = proposed.changes.map(change => JSON.stringify(change.path)).filter(key => other.changes.some(change => JSON.stringify(change.path) === key));
     if (overlap.length) throw new Error(`Outstanding receipt ${entry.name} overlaps fields ${overlap.map(key => JSON.parse(key).join('.')).join(', ')}; resolve it before installation.`);
   }
@@ -163,7 +163,7 @@ export function readReceiptDocument(path: string, target: string, allowPending =
   const receiptPath = assertSafeFilesystemPath(path, 'file');
   assertSafeFilesystemPath(target, 'file');
   const value = receiptValue(receiptPath);
-  if (value && typeof value === 'object' && (value as {version?: unknown}).version === 2) return validateV2Receipt(value, target, allowPending);
+  if (value && typeof value === 'object' && isLineageReceiptVersion((value as {version?: unknown}).version)) return validateV2Receipt(value, target, allowPending);
   return validateLegacyReceipt(value, target, allowPending);
 }
 
@@ -318,7 +318,7 @@ export function createReceipt(target: string, beforeText: string | undefined, af
 
 export function planUninstall(receipt: AnyReceipt, text: string): { updated: string; actions: string[]; conflicts: string[] } {
   if (!receipt.complete || ('status' in receipt && receipt.status === 'pending')) throw new Error('Pending receipt cannot be restored; resolve recovery first.');
-  if (receipt.version === 2) return planV2Restore(receipt, text);
+  if (isLineageReceipt(receipt)) return planV2Restore(receipt, text);
   return planLegacyUninstall(receipt, text);
 }
 
