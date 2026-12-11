@@ -55,8 +55,8 @@ test('Claude preflight reports ordered precedence conflicts and role-indexed map
   assert.equal(report.runtimeVerified, false);
   const mcpIndexes = external.flatMap((rule, index) => rule.capability === 'mcp.tool' ? [index] : []);
   assert.ok(mcpIndexes.length >= 2);
-  const services = mcpIndexes.filter(index => /^(jira|github)_/.test(external[index]!.binding.action));
-  assert.ok(services.length >= 2);
+  const services = mcpIndexes.filter(index => ['jira*', 'github*'].includes(external[index]!.binding.action));
+  assert.equal(services.length, 2);
   assert.ok(report.findings.some(item => item.role === 'external' && item.code === 'capability-mapping-unverified' && services.every(index => item.ruleIndexes.includes(index))));
   const wildcardConflict = Object.fromEntries(nativeRoles.map(role => [role, {
     ...definitions[role],
@@ -80,7 +80,7 @@ test('Claude preflight reports ordered precedence conflicts and role-indexed map
   assert.ok(!isolatedReport.findings.some(item => item.role === 'external' && item.code === 'precedence-conflict'));
   assert.ok(isolatedReport.findings.some(item => item.role === 'external' && item.code === 'capability-mapping-unverified'));
 
-  const skillScopedRoles = new Set(['lead', 'planner', 'implementer', 'reviewer', 'qa']);
+  const skillScopedRoles = new Set(['lead', 'planner', 'implementer', 'reviewer', 'qa', 'external']);
   const skillDetail = 'OpenCode skill.load permissions have no verified Claude per-skill binding in this preflight.';
   for (const role of nativeRoles) {
     const expectedIndexes = definitions[role].deployment.opencode.policy.rules.flatMap((rule, index) => rule.capability === 'skill.load' ? [index] : []);
