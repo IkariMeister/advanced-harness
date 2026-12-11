@@ -21,6 +21,7 @@ import {
   type ReceiptSnapshot,
 } from './receipt-lineage.ts';
 import {
+  claudeMcpServerOfToolEntry,
   claudeMcpServersFromTools,
   claudeMcpToolEntry,
   normalizeClaudeMcpServers,
@@ -167,24 +168,27 @@ export async function askClaudeModels(defaults: Record<NativeRole, string>, ask:
 /**
  * The MCP selection in force: the active receipt's claudeMcp first (version 3), then External's installed
  * mcp__<server>__* tools and typed allow rules for installs from before #279 (no receipt field).
- * Malformed fallback entries are dropped here; doctor reports them as warnings.
+ * The fallback keeps only what the shared validator accepts, with duplicates removed, so the result always
+ * validates; entries that are dropped here are reported by doctor as warnings.
  */
 export function installedClaudeMcp(target: ClaudeTarget, head?: ReceiptSnapshot['head']): ClaudeMcpSelection {
   if (head && isLineageReceipt(head.receipt) && head.receipt.claudeMcp) return structuredClone(head.receipt.claudeMcp);
   const external = readIfExists(join(target.claudeDirectory, 'agents', 'external.md'));
   const tools = external === undefined ? [] : listOf(frontmatterOf(external)?.tools);
-  const servers = claudeMcpServersFromTools(tools).filter(server => !server.includes('__') && server !== 'mcp');
+  const servers = claudeMcpServersFromTools(tools);
   const settings = readIfExists(join(target.claudeDirectory, 'settings.json'));
-  let allow: string[] = [];
+  const allow: string[] = [];
   if (servers.length && settings !== undefined) {
     try {
       const parsed = JSON.parse(settings) as { permissions?: { allow?: unknown } } | null;
       const rules = Array.isArray(parsed?.permissions?.allow) ? parsed!.permissions!.allow as unknown[] : [];
-      allow = rules.flatMap(rule => {
-        if (typeof rule !== 'string') return [];
-        try { return [validateClaudeMcpAllowRule(rule, servers)]; } catch { return []; }
-      });
-    } catch { allow = []; }
+      for (const rule of rules) {
+        if (typeof rule !== 'string') continue;
+        let accepted: string;
+        try { accepted = validateClaudeMcpAllowRule(rule, servers); } catch { continue; }
+        if (!allow.includes(accepted)) allow.push(accepted);
+      }
+    } catch { allow.length = 0; }
   }
   return { servers, allow };
 }
@@ -215,6 +219,8 @@ export async function askClaudeMcp(installed: ClaudeMcpSelection, ask: Ask, outp
     output('No MCP server selected for External; External has no MCP tools and no MCP allow rules are written.');
     return { servers: [], allow: [] };
   }
+  // Printed before the allow-rule prompt so the human types rules against the normalized names.
+  output(`Selected MCP servers (normalized): ${servers.join(', ')}. Each allow rule must name one of these as mcp__<server>__<tool>.`);
   const retained = installed.allow.filter(rule => { try { validateClaudeMcpAllowRule(rule, servers); return true; } catch { return false; } });
   if (retained.length !== installed.allow.length) output('Previous MCP allow rules for servers no longer selected were dropped.');
   let allow: string[] = [];
@@ -392,6 +398,8 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
 
   const selectedFilesToWrite: ClaudeCodeDeploymentItem[] = [];
   const selectedSkills = new Set<string>();
+  const externalPath = canonical(join(target.claudeDirectory, 'agents', 'external.md'));
+  let externalKept = false;
   output('\nFiles to deploy:');
   for (const f of plan.files) {
     const statusLabel = f.status === 'new'
@@ -411,7 +419,21 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
         selectedFilesToWrite.push(f);
       } else {
         output(`  Preserving customized file: ${f.relativePath}${f.kind === 'rules' ? '; the model entered for it was not applied' : ''}`);
+        if (canonical(f.absolutePath) === externalPath && mcpChanged) {
+          externalKept = true;
+          output('  MCP selection was not applied because external.md was kept: settings.json, CLAUDE.md, and the receipt keep the previously installed MCP selection.');
+        }
       }
+    }
+  }
+  if (externalKept) {
+    // External's tools live in the kept file, so the new selection must not reach any other file or the receipt.
+    mcpSelection = installedMcp;
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, installedMcp);
+    const acceptedCustomized = new Set(selectedFilesToWrite.filter(f => f.status === 'customized').map(f => canonical(f.absolutePath)));
+    selectedFilesToWrite.length = 0;
+    for (const f of plan.files) {
+      if (f.status === 'new' || f.status === 'outdated' || (f.status === 'customized' && acceptedCustomized.has(canonical(f.absolutePath)))) selectedFilesToWrite.push(f);
     }
   }
   output('\nReusable procedure skills:');
@@ -642,12 +664,16 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
       issues.push(`${role}.md must not be able to spawn subagents.`);
     }
     if (role !== 'lead' && !disallowed.includes('Agent')) issues.push(`${role}.md must disallow Agent.`);
-    // #279: MCP tools are External-only. Any MCP entry in another role's tools allowlist is a leak.
-    if (role !== 'external' && tools.some(tool => tool.startsWith('mcp__'))) issues.push(`${role}.md can see MCP tools; only External may have MCP access (ADR-0013).`);
+    // #279: MCP tools are External-only. Any MCP entry in another role's tools allowlist is a leak, and every other role must deny mcp__*.
+    if (role !== 'external' && tools.some(tool => tool.startsWith('mcp__'))) issues.push(`${role}.md can see MCP tools; only External may have MCP access (ADR-013).`);
+    if (role !== 'external' && !disallowed.includes('mcp__*')) issues.push(`${role}.md must deny mcp__* in disallowedTools; only External may have MCP access (ADR-013).`);
     if (role === 'external') {
-      const prefixes = tools.filter(tool => tool.startsWith('mcp__'));
-      if (!prefixes.length && mcp.servers.length) warnings.push(`External has no MCP server prefix although MCP servers are recorded (${mcp.servers.join(', ')}); rerun the installer to apply the selection.`);
-      for (const prefix of prefixes) if (!/^mcp__[a-zA-Z0-9_-]+__\*$/.test(prefix)) warnings.push(`External tool entry "${prefix}" is a malformed MCP prefix; expected mcp__<server>__*.`);
+      for (const prefix of tools.filter(tool => tool.startsWith('mcp__'))) {
+        if (claudeMcpServerOfToolEntry(prefix) === undefined) warnings.push(`External tool entry "${prefix}" is a malformed MCP prefix; expected mcp__<server>__*.`);
+      }
+      for (const server of mcp.servers) {
+        if (!tools.includes(claudeMcpToolEntry(server))) warnings.push(`External has no MCP server prefix although MCP servers are recorded (${server}): ${claudeMcpToolEntry(server)} is missing from its tools; rerun the installer to apply the selection.`);
+      }
     }
   }
 
@@ -667,12 +693,17 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
       const ask = Array.isArray(permissions.ask) ? permissions.ask.map(String) : [];
       for (const rule of claudeSettingsDeny) if (!deny.includes(rule)) issues.push(`${settingsLabel} is missing deny rule ${rule}.`);
       for (const rule of claudeSettingsAsk) if (!ask.includes(rule)) issues.push(`${settingsLabel} is missing ask rule ${rule}.`);
-      for (const rule of Array.isArray(permissions.allow) ? permissions.allow.map(String) : []) {
+      for (const entry of Array.isArray(permissions.allow) ? permissions.allow.map(String) : []) {
+        // Padded entries are trimmed only for prefix and server attribution; the round-trip below compares against the raw entry so padding is reported.
+        const rule = entry.trim();
         // Only mcp__ rules under a recorded server are checked; user rules for other servers are not this harness's to judge.
         if (!rule.startsWith('mcp__')) continue;
         const restOfRule = rule.slice('mcp__'.length), split = restOfRule.indexOf('__');
         if (!mcp.servers.includes(split < 0 ? restOfRule : restOfRule.slice(0, split))) continue;
-        if (!/^mcp__[a-zA-Z0-9_-]+__[A-Za-z0-9_.-]+\*?$/.test(rule) || /^mcp__[a-zA-Z0-9_-]+__\*$/.test(rule)) warnings.push(`${settingsLabel} permissions.allow entry "${rule}" is a malformed or server-wide MCP rule; use an exact tool or prefix glob.`);
+        // The installer's own validator decides; a rule it would not write (or would not accept) is malformed.
+        let accepted = false;
+        try { accepted = validateClaudeMcpAllowRule(rule, mcp.servers) === entry; } catch { accepted = false; }
+        if (!accepted) warnings.push(`${settingsLabel} permissions.allow entry "${entry}" is a malformed or server-wide MCP rule; use an exact tool or prefix glob.`);
       }
       if (!issues.some(issue => issue.startsWith(settingsLabel))) notes.push(`${settingsLabel} selects lead, denies gh pr merge, sensitive-path Read/Edit, destructive Git, and git fetch --upload-pack/-u (ADR-005), and prompts for .env reads.`);
     }

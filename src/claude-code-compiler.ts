@@ -215,7 +215,7 @@ export function mapClaudeRolePolicy(role: NativeRole, policy: CapabilityPolicy, 
   const tools = [...ordered, ...mcpTools, ...(delegateSpec ? [delegateSpec] : [])];
   const allowedNames = new Set(tools.map(tool => tool.replace(/\(.*$/, '')));
   const disallowedTools: string[] = claudeManagedTools.filter(tool => !allowedNames.has(tool));
-  // Every non-External role is denied all MCP tools, whether or not a server is selected (ADR-0013).
+  // Every non-External role is denied all MCP tools, whether or not a server is selected (ADR-013).
   if (role !== 'external') disallowedTools.push('mcp__*');
   return { role, tools, disallowedTools, mapped, unsupported, advisory };
 }
@@ -326,7 +326,8 @@ export function mergeClaudeSettings(existing: string | undefined, selection: Cla
   rules.ask = unionStrings(rules.ask, claudeSettingsAsk);
   const retiring = previousServers.map(server => `mcp__${server}__`);
   const current = Array.isArray(rules.allow) ? rules.allow.map(String) : [];
-  const retained = current.filter(rule => !retiring.some(prefix => rule.startsWith(prefix)));
+  // Compare trimmed values: a whitespace-padded entry under a retired server is still that server's rule (N2, #279).
+  const retained = current.filter(rule => !retiring.some(prefix => rule.trim().startsWith(prefix)));
   const nextAllow = [...retained, ...checked.allow.filter(rule => !retained.includes(rule))];
   if (nextAllow.length || rules.allow !== undefined) rules.allow = nextAllow;
   settings.permissions = rules;
