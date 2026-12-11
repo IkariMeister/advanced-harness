@@ -5,7 +5,7 @@ import { applyEdits, modify } from 'jsonc-parser';
 import { configurationField, createReceipt, modifyJsonc, assertSafeFilesystemPath } from './installation-receipt.ts';
 import { parseConfiguration, saveInstallation, type Ask, type NativeRole } from './native-installer.ts';
 import { reconcilePermissions, type PermissionRule, type ReconciliationResult } from './permission-reconciliation.ts';
-import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, receiptReconciliationOptions, recoverFailedSuccessor, revalidatePendingSuccessor, revalidateReceiptSnapshot, writePendingSuccessor, type ReceiptSnapshot, type V2Receipt } from './receipt-lineage.ts';
+import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, receiptReconciliationOptions, recoverFailedSuccessor, revalidatePendingSuccessor, revalidateReceiptSnapshot, writePendingSuccessor, type ReceiptSnapshot, type V2Receipt } from './receipt-lineage.ts';
 
 export const prFeedbackPermissionRules: readonly PermissionRule[] = [
   { action: 'shell', resource: 'gh pr view', effect: 'allow' },
@@ -47,7 +47,7 @@ export type PrFeedbackPermissionDependencies = {
   finalize?: typeof finalizeSuccessor;
 };
 
-/** Read-only preview. It accepts only an active, complete v2 receipt chain that manages External permissions. */
+/** Read-only preview. It accepts only an active, complete v2 or v3 lineage receipt chain that manages External permissions. */
 export function previewPrFeedbackPermissions(target: string, recoveryDirectory = resolve(homedir(), 'Projects', 'advanced-harness-backups')): PrFeedbackPermissionPreview {
   target = assertSafeFilesystemPath(target, 'file');
   if (!existsSync(target) || !lstatSync(target).isFile()) throw new Error('Select an existing regular OpenCode configuration file.');
@@ -58,7 +58,7 @@ export function previewPrFeedbackPermissions(target: string, recoveryDirectory =
 
   const snapshot = discoverReceiptChain(recoveryDirectory, target);
   const head = snapshot.head?.receipt;
-  if (!head || head.version !== 2 || head.status !== 'complete' || !head.complete) throw new Error('A complete active v2 installation receipt chain is required. No changes made.');
+  if (!isLineageReceipt(head) || head.status !== 'complete' || !head.complete) throw new Error('A complete active v2 or v3 installation receipt chain is required. No changes made.');
   const externalEvidence = head.permissions.find(entry => same(entry.path, permissionPath));
   const externalChange = head.changes.find(change => same(change.path, permissionPath));
   if (!externalEvidence || !externalChange || !same(externalEvidence.order, permissions) || !same(externalChange.after, { value: permissions })) {

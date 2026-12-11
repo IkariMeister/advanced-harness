@@ -102,12 +102,13 @@ otherwise remains compile-only and is covered by `npm test`.
 
 | ID | Case | Expected |
 | --- | --- | --- |
-| CC-01 | Enter at `Type yes to install` (default `no`) | Exit 1, "No files written", tree unchanged |
-| CC-02 | `yes` | `CLAUDE.md` Lead block, `.claude/settings.json` (`agent: lead`, `gh pr merge` denied, `git fetch --upload-pack`/`-u` denied, `gh`/`git push`/`git pull`/`git clone` not settings rules), 8 agents, 7 commands, canonical procedure skill under `.claude/skills/`, `AGENTS.md` untouched, no OpenCode calls; Operator `tools` include `Bash` and implementer, reviewer, and qa do not; the `Advisory on Claude Code (instruction only, not enforced):` header prints before `Type yes to install`; prints `Harness version:` and the install receipt's `harnessVersion.commit` equals `HEAD` |
+| CC-01 | Enter at `Type yes to install` (default `no`); MCP prompts answered with Enter (none) | Exit 1, "No files written", tree unchanged |
+| CC-02 | Select one MCP server (`github`) with allow rule `mcp__github__get_*`, then `yes` (#279) | External `tools` include `mcp__github__*`; Operator `tools` have no `mcp__`; `settings.json` `permissions.allow` is exactly `["mcp__github__get_*"]`; every non-External role's `disallowedTools` includes `mcp__*`; install receipt `version` is 3 and its `claudeMcp` is exactly `{ servers: ["github"], allow: ["mcp__github__get_*"] }`; `CLAUDE.md` Lead block, `.claude/settings.json` (`agent: lead`, `gh pr merge` denied, `git fetch --upload-pack`/`-u` denied, `gh`/`git push`/`git pull`/`git clone` not settings rules), 8 agents, 7 commands, canonical procedure skill under `.claude/skills/`, `AGENTS.md` untouched, no OpenCode calls; Operator `tools` include `Bash` and implementer, reviewer, and qa do not; the `Advisory on Claude Code (instruction only, not enforced):` header prints before `Type yes to install`; prints `Harness version:` and the install receipt's `harnessVersion.commit` equals `HEAD` |
 | CC-03 | `harness:doctor --host claude-code` | Exit 0, `HEALTHY (Installed: Yes)` |
 | CC-04 | Receipt-backed uninstall (`--host claude-code --scope project`) | Exit 0; agents, commands, procedure skills, `settings.json`, and `CLAUDE.md` removed; `AGENTS.md` equals its pristine content |
 | CC-05 | Install, edit `CLAUDE.md` outside the harness block, Enter at `Type uninstall to continue`, then `uninstall` | Cancel leaves the project tree unchanged; uninstall exits 0, previews the block-only removal, and leaves only the edit in `CLAUDE.md` |
 | CC-06 | Install, edit the `CLAUDE.md` harness block, uninstall | Exit 1 before the prompt, "harness block edited or missing"; project tree unchanged |
+| CC-07 | Install with the External MCP prompt answered `none` (no server selected), then `yes` | Exit 0; External `tools` have no `mcp__` entry; every other role's `disallowedTools` include `mcp__*`; `settings.json` has no `mcp__` allow rule; install receipt `version` is 3 and `claudeMcp` is absent or empty |
 
 ### SMK-AG: Antigravity project lifecycle (`smoke/claude-antigravity.smoke.ts`)
 

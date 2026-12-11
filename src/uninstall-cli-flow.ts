@@ -2,7 +2,7 @@ import { lstatSync, readdirSync, rmdirSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, join, sep } from 'node:path';
 import type { AnyReceipt } from './installation-receipt.ts';
 import { planUninstall } from './installation-receipt.ts';
-import { applyManagedFilePlan, planV2Restore, prepareManagedFilePlan } from './receipt-lineage.ts';
+import { applyManagedFilePlan, isLineageReceipt, planV2Restore, prepareManagedFilePlan } from './receipt-lineage.ts';
 import type { HostId } from './host-registry.ts';
 import { finishGitExclude, previewGitExclude, type GitExcludeOwner } from './git-exclude.ts';
 import { finishCanonicalHook, previewCanonicalHookRemoval, type CanonicalHookOwner } from './canonical-git-hook.ts';
@@ -31,7 +31,7 @@ export async function runUninstallFlow(input: {
     }
     return 1;
   }
-  if (input.receipt.version === 2 && input.receipt.managedFiles?.length) {
+  if (isLineageReceipt(input.receipt) && input.receipt.managedFiles?.length) {
     const managed = planV2Restore(input.receipt, input.current);
     if (managed.conflicts.length) {
       input.error(`Uninstall blocked by managed-file conflicts: ${managed.conflicts.join(', ')}. No configuration, managed-file, receipt, or backup writes made.`);
@@ -58,7 +58,7 @@ export async function runUninstallFlow(input: {
     input.error('Uninstall plan changed during confirmation. No writes made; review and retry.');
     return 1;
   }
-  if (input.receipt.version === 2 && input.receipt.managedFiles?.length) {
+  if (isLineageReceipt(input.receipt) && input.receipt.managedFiles?.length) {
     const managed = planV2Restore(input.receipt, input.current);
     if (managed.conflicts.length) {
       input.error(`Uninstall blocked because managed-file evidence changed during confirmation: ${managed.conflicts.join(', ')}. No writes made.`);
@@ -66,7 +66,7 @@ export async function runUninstallFlow(input: {
     }
   }
   let managedExecution: ReturnType<typeof prepareManagedFilePlan> | undefined;
-  if (input.receipt.version === 2 && input.receipt.managedFiles?.length && input.backupParent) {
+  if (isLineageReceipt(input.receipt) && input.receipt.managedFiles?.length && input.backupParent) {
     try { managedExecution = prepareManagedFilePlan(input.receipt, input.backupParent); }
     catch (err) { input.error(`Uninstall preflight failed; no writes made: ${String(err)}`); return 1; }
   }
@@ -77,7 +77,7 @@ export async function runUninstallFlow(input: {
     input.save(plan.updated);
     saved = true;
   }
-  if (input.receipt.version === 2 && input.receipt.managedFiles?.length && input.backupParent) {
+  if (isLineageReceipt(input.receipt) && input.receipt.managedFiles?.length && input.backupParent) {
     try {
       const fileResult = applyManagedFilePlan(input.receipt, input.backupParent, managedExecution);
       for (const mod of fileResult.modified) input.output(`Managed file restored: ${mod}`);
@@ -105,7 +105,7 @@ export async function runUninstallFlow(input: {
 // top-level .claude and .agents containers are never pruned: the receipt cannot prove they were absent
 // before install, so they are left in place even when empty. Non-empty directories are never touched.
 export function pruneInstalledDirectories(receipt: AnyReceipt, pruneRoot: string): string[] {
-  if (receipt.version !== 2 || !receipt.managedFiles?.length) return [];
+  if (!isLineageReceipt(receipt) || !receipt.managedFiles?.length) return [];
   const root = resolve(pruneRoot);
   const containers = [join(root, '.claude'), join(root, '.agents')];
   const candidates = new Set<string>();
