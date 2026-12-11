@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { installCodex, planCodexUninstall } from '../src/codex-adapter.ts';
@@ -12,7 +12,8 @@ import { runUninstallFlow } from '../src/uninstall-cli-flow.ts';
 import { selectUninstallTarget, uninstallPruneRoot } from '../src/uninstall-target.ts';
 
 function sandbox(t: { after(fn: () => void): void }) {
-  const root = mkdtempSync(join(tmpdir(), 'codex-uninstall-'));
+  // Canonical root: on macOS the temp directory is reached through a symlink.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'codex-uninstall-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, 'home'); mkdirSync(home);
   return { root, home, codex: join(home, '.codex'), recovery: join(root, 'recovery'), output: [] as string[], errors: [] as string[] };
