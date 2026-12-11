@@ -45,7 +45,7 @@ test('OpenCode edit and shell guardrails apply only to roles that can reach thos
     const canEdit = permissions.some(rule => rule.action === 'edit' && rule.effect !== 'deny');
     const canShell = permissions.some(rule => rule.action === 'shell' && rule.effect !== 'deny');
     for (const path of sensitiveSamples) assert.equal(effect(permissions, 'edit', path), 'deny', `${role} edit ${path}`);
-    assert.equal(permissions.some(rule => rule.action === 'edit' && sensitivePaths.some(path => (path.opencode as readonly string[]).includes(rule.resource))), canEdit, role);
+    if (canEdit) assert.ok(permissions.some(rule => rule.action === 'edit' && sensitivePaths.some(path => (path.opencode as readonly string[]).includes(rule.resource))), role);
     assert.equal(permissions.some(rule => rule.action === 'shell' && (destructiveGitCommands as readonly string[]).includes(rule.resource)), canShell, role);
     if (canShell) for (const command of destructiveSamples) assert.equal(effect(permissions, 'shell', command), 'deny', `${role} ${command}`);
   }

@@ -8,7 +8,10 @@ import { loadNativeDefinitions, nativeRoles, parseConfiguration, type ConfigSour
 const definitions = loadNativeDefinitions(fileURLToPath(new URL('../agents/', import.meta.url)));
 // These fixtures represent fresh native installation with attributable universal defaults.
 // Legacy/no-evidence behavior is tested separately below; matching alone grants no ownership.
-const nativeEvidence = { permissions: Object.fromEntries(nativeRoles.map(role => [role, { prior: [{ rule: { action: '*', resource: '*', effect: 'deny' as const }, sources: [`native:${role}`] }], previousOrder: [{ action: '*', resource: '*', effect: 'deny' as const }] }])) };
+const nativeEvidence = { permissions: Object.fromEntries(nativeRoles.map(role => {
+  const rule = { action: '*', resource: '*', effect: role === 'external' ? 'ask' as const : 'deny' as const };
+  return [role, { prior: [{ rule, sources: [`native:${role}`] }], previousOrder: [rule] }];
+})) };
 const updateConnectionConfig = (...args: Parameters<typeof updateConnections>) => updateConnections(args[0], args[1], args[2], args[3], args[4] ?? nativeEvidence);
 const updateIntegrationConfig = (...args: Parameters<typeof updateIntegrations>) => updateIntegrations(args[0], args[1], args[2], args[3] ?? nativeEvidence);
 function source(value: Record<string, unknown>, path = 'global.jsonc'): ConfigSource { return { path, value, text: JSON.stringify(value) }; }
@@ -22,8 +25,11 @@ function fixture() {
 }
 
 test('unattributed universal deny is never silently overridden by a selected alias', () => {
-  const { value, sources, draft } = fixture();
-  assert.throws(() => updateIntegrations(JSON.stringify(value), sources, draft), /Cannot override existing restriction/);
+  const { value, draft } = fixture();
+  const external = definitions.external;
+  const permissions = external.permissions as { action: string; resource: string; effect: string }[];
+  const restricted = { ...value, agents: { ...definitions, external: { ...external, permissions: permissions.map(rule => rule.action === '*' && rule.resource === '*' ? { ...rule, effect: 'deny' } : rule) } } };
+  assert.throws(() => updateIntegrations(JSON.stringify(restricted), [source(restricted)], draft), /Cannot override existing restriction/);
 });
 
 test('configuration discovery uses whole-server replacement, preserves secret fields without printing them', () => {
