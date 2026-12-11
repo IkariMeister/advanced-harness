@@ -88,7 +88,7 @@ export const HOST_MODEL_PRESETS: Record<HostId, Record<NativeRole, HostRolePrese
   'claude-code': {
     lead: { model: 'sonnet', tier: 'sonnet', notes: 'Lead orchestrator coordinating via marked CLAUDE.md block' },
     operator: { model: 'haiku', tier: 'haiku', notes: 'Fast local Git, worktree and memory operations' },
-    external: { model: 'haiku', tier: 'haiku', notes: 'MCP tools, remote git, GitHub CLI' },
+    external: { model: 'haiku', tier: 'haiku', notes: 'MCP tools (only servers selected at install), remote git, GitHub CLI' },
     researcher: { model: 'sonnet', tier: 'sonnet', notes: 'Codebase exploration with read-only tools' },
     planner: { model: 'opus', tier: 'opus', notes: 'Deep architecture and implementation planning' },
     implementer: { model: 'sonnet', tier: 'sonnet', notes: 'Source and test implementation' },
@@ -197,7 +197,7 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
     disclosures: [
       'Lead is the project default agent (.claude/settings.json agent: lead) and delegates only to 7 child subagents in .claude/agents via Agent(...) tool scoping.',
       'Per-role tools use tools/disallowedTools allowlists. Implementer, Reviewer, and QA have no Bash tool because per-role Bash scoping cannot be expressed exactly. Operator has Bash for local Git/worktrees (ADR-005): its git fetch --upload-pack/-u denies are project settings deny rules for every role; its git push, git pull, git clone and gh denies are advisory, and Operator Bash calls use Claude\'s default prompts.',
-      'MCP aliases (jira, github, figma, stitch) and OpenCode Code Mode have no verified Claude identity; no .mcp.json is written and External has no MCP tools.',
+      'MCP is External-only and only for MCP server prefixes the human selects at install (mcp__<server>__* tools plus typed read-only allow rules); every other role denies mcp__*. No .mcp.json is written and no server or tool is discovered. Selected allow rules in settings.json apply to every Claude session on the machine in global scope. MCP aliases (jira, github, figma, stitch) and OpenCode Code Mode have no verified Claude identity.',
       'Claude permission evaluation is deny > ask > allow; source ordered-last-match exceptions are downgraded to Claude prompts, never to allows.',
       'Project .claude/settings.json denies Read/Edit of sensitive paths (keystores, signing/local properties, google-services.json, private keys, ~/.ssh, ~/.aws, gh credentials) and Bash git reset --hard, git clean, force pushes, and git fetch --upload-pack/-u for every session and subagent.',
       'Project scope or global ~/.claude scope (CLI and Desktop). Claude Code runtime discovery, agent selection, and model aliases are not verified by this harness.',
@@ -391,7 +391,7 @@ export interface HostAdapter {
   host: HostId;
   install(options: HostAdapterInstallOptions): Promise<void | number>;
   update?(options: HostAdapterUpdateOptions): Promise<void | number>;
-  doctor?(options: HostAdapterDoctorOptions): Promise<{ ok: boolean; issues: string[]; notes: string[] }>;
+  doctor?(options: HostAdapterDoctorOptions): Promise<{ ok: boolean; issues: string[]; warnings?: string[]; notes: string[] }>;
 }
 
 const registeredAdapters = new Map<HostId, HostAdapter>();

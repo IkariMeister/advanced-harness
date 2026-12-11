@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { assertSafeFilesystemPath } from './installation-receipt.ts';
 import { compileProcedureSkills, type ProcedureSkillArtifact, type ProcedureSkillHost } from './procedure-skills.ts';
 import type { ManagedFileEvidence } from './receipt-lineage.ts';
-import { discoverReceiptChain } from './receipt-lineage.ts';
+import { discoverReceiptChain, isLineageReceipt, isLineageReceiptVersion } from './receipt-lineage.ts';
 import { isSupportedHost, type HostId } from './host-registry.ts';
 
 export type ProcedureFilePlan = {
@@ -74,7 +74,7 @@ export function assertNoForeignManagedFileClaims(recoveryDirectory: string, host
     const raw: unknown = JSON.parse(readFileSync(assertSafeFilesystemPath(receiptPath, 'file'), 'utf8'));
     if (!raw || typeof raw !== 'object' || typeof (raw as {target?: unknown}).target !== 'string') throw new Error(`Invalid recovery receipt ${name}; resolve it before deploying procedure skills.`);
     const target = resolve((raw as {target: string}).target);
-    const rawHost = (raw as {version?: unknown; host?: unknown}).version === 2 ? (raw as {host?: unknown}).host : undefined;
+    const rawHost = isLineageReceiptVersion((raw as {version?: unknown}).version) ? (raw as {host?: unknown}).host : undefined;
     const receiptHost: HostId = rawHost && isSupportedHost(rawHost) ? rawHost : 'opencode';
     const entry = targets.get(target) ?? new Set<HostId>();
     entry.add(receiptHost); targets.set(target, entry);
@@ -83,7 +83,7 @@ export function assertNoForeignManagedFileClaims(recoveryDirectory: string, host
   for (const [target, hosts] of targets) for (const owner of hosts) {
     if (owner === host) continue;
     const chain = discoverReceiptChain(recoveryDirectory, target, owner);
-    for (const file of chain.head?.receipt.version === 2 ? chain.head.receipt.managedFiles ?? [] : []) {
+    for (const file of chain.head && isLineageReceipt(chain.head.receipt) ? chain.head.receipt.managedFiles ?? [] : []) {
       if (!('absent' in file.after && file.after.absent)) protectedPaths.add(canonical(file.path));
     }
   }

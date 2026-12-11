@@ -6,7 +6,7 @@ import { makeTempRoot } from './temp-directory.ts';
 import { runInstallerFlow } from '../src/installer-flow.ts';
 import { saveInstallation } from '../src/native-installer.ts';
 import { effectiveReceiptHost } from '../src/installation-receipt.ts';
-import { discoverReceiptChain, readReceiptForRestore } from '../src/receipt-lineage.ts';
+import { discoverReceiptChain, isLineageReceipt, readReceiptForRestore } from '../src/receipt-lineage.ts';
 import { runUninstallFlow } from '../src/uninstall-cli-flow.ts';
 import { selectUninstallTarget, uninstallPruneRoot } from '../src/uninstall-target.ts';
 import type { HostId } from '../src/host-registry.ts';
@@ -290,7 +290,7 @@ test('edits a harness update recorded as installed content still survive uninsta
   writeFileSync(path, readFileSync(path, 'utf8').replace('# Team', '# Team\n\nAdded before the update.').replace(leadEnd, `older block\n${leadEnd}`));
   await install(f, 'claude-code', 'project');
   const chain = discoverReceiptChain(f.recovery, join(f.project, '.claude', 'settings.json'), 'claude-code');
-  const recorded = chain.head!.receipt.version === 2 ? chain.head!.receipt.managedFiles!.find(file => file.path === path)! : undefined;
+  const recorded = isLineageReceipt(chain.head!.receipt) ? chain.head!.receipt.managedFiles!.find(file => file.path === path)! : undefined;
   assert.ok(recorded && 'content' in recorded.after && recorded.after.content!.includes('Added before the update.'), 'the update recorded the edit as installed content');
   assert.equal(readFileSync(path, 'utf8'), (recorded!.after as { content: string }).content, 'the file matches its recorded installed state');
   assert.equal(await uninstall(f, 'claude-code', projectArgs(f), 'uninstall'), 0, f.errors.join('\n'));

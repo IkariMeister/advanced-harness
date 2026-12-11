@@ -7,6 +7,18 @@ import { reconcilePermissions, type AttributedRule, type PermissionRule, type Re
 
 import { isSupportedHost, type HostId } from './host-registry.ts';
 import { planInstructionBlockRestore } from './instruction-block-restore.ts';
+import { validateClaudeMcpSelection, type ClaudeMcpSelection } from './claude-mcp.ts';
+
+/**
+ * Lineage receipt versions. Version 3 is version 2 plus the optional `claudeMcp` selection, written only for
+ * Claude Code (#279, ADR-013). Every reader that accepts version 2 accepts version 3 through these helpers.
+ * Decision (#279 F2): a version 3 receipt whose host is not `claude-code` is rejected, and `claudeMcp` is rejected
+ * for any host other than `claude-code`, because createSuccessorReceipt writes version 3 only for Claude Code.
+ */
+export type LineageReceiptVersion = 2 | 3;
+export const isLineageReceiptVersion = (version: unknown): version is LineageReceiptVersion => version === 2 || version === 3;
+/** Narrows an in-memory receipt to a lineage receipt (version 2 or 3). */
+export const isLineageReceipt = (receipt: AnyReceipt | undefined): receipt is V2Receipt => receipt !== undefined && isLineageReceiptVersion(receipt.version);
 
 export type HarnessVersionStamp = { version: string; commit: string; dirty?: boolean };
 /** `legacyMigration` records a consented refresh of `opaque.after` in this receipt only (#160). */
@@ -19,12 +31,14 @@ export type ManagedFileEvidence = {
   after: { absent: true } | { digest?: string; content?: string; contentBase64?: string };
 };
 export type V2Receipt = Omit<InstallationReceipt, 'version' | 'status'> & {
-  version: 2; id: string; status: 'pending' | 'complete';
+  version: LineageReceiptVersion; id: string; status: 'pending' | 'complete';
   host?: HostId | undefined;
   predecessor: { file: string; identity: string; digest: string } | null;
   permissions: PermissionEvidence[];
   managedFiles?: ManagedFileEvidence[] | undefined;
   harnessVersion?: HarnessVersionStamp | undefined;
+  /** Version 3 only: the Claude Code MCP selection recorded by the installer (doctor and update read it first). */
+  claudeMcp?: ClaudeMcpSelection | undefined;
 };
 type Entry = { file: string; text: string; identity: string; digest: string; receipt: AnyReceipt };
 export type ReceiptSnapshot = { directory: string; target: string; host?: HostId | undefined; fingerprint: string; entries: Entry[]; head?: Entry | undefined };
@@ -42,13 +56,19 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const validated = new WeakMap<object, { snapshot: ReceiptSnapshot; serialized: string }>();
 
 export function validateV2Receipt(value: unknown, target: string, allowPending = false): V2Receipt {
-  if (!record(value) || Object.keys(value).some(k => !['version', 'id', 'target', 'complete', 'status', 'provenance', 'changes', 'createdContainers', 'predecessor', 'permissions', 'harnessVersion', 'host', 'managedFiles'].includes(k))) throw new Error('Unsupported v2 receipt fields.');
-  const { id, predecessor, permissions, harnessVersion, host, managedFiles, ...base } = value;
+  if (!record(value) || Object.keys(value).some(k => !['version', 'id', 'target', 'complete', 'status', 'provenance', 'changes', 'createdContainers', 'predecessor', 'permissions', 'harnessVersion', 'host', 'managedFiles', 'claudeMcp'].includes(k))) throw new Error('Unsupported lineage receipt fields.');
+  const { id, predecessor, permissions, harnessVersion, host, managedFiles, claudeMcp, ...base } = value;
   validateLegacyReceipt({ ...base, version: 1, ...(managedFiles ? { managedFiles } : {}) }, target, allowPending);
-  if (value.version !== 2 || value.provenance !== 'installer' || !['pending', 'complete'].includes(String(value.status)) || typeof id !== 'string' || !uuid.test(id) || !Array.isArray(permissions)) throw new Error('Invalid v2 receipt identity/status.');
+  if (!isLineageReceiptVersion(value.version) || value.provenance !== 'installer' || !['pending', 'complete'].includes(String(value.status)) || typeof id !== 'string' || !uuid.test(id) || !Array.isArray(permissions)) throw new Error('Invalid v2/v3 receipt identity/status.');
+  if (value.version === 3 && host !== 'claude-code') throw new Error('Receipt version 3 is valid only for Claude Code receipts (host claude-code).');
+  if (claudeMcp !== undefined) {
+    if (value.version !== 3) throw new Error('claudeMcp is valid only in receipt version 3.');
+    if (host !== 'claude-code') throw new Error('claudeMcp is valid only for Claude Code receipts (host claude-code).');
+    validateClaudeMcpSelection(claudeMcp);
+  }
   if (host !== undefined && !isSupportedHost(host)) throw new Error(`Invalid receipt host: ${String(host)}`);
   if (managedFiles !== undefined) {
-    if (!Array.isArray(managedFiles)) throw new Error('Invalid managedFiles array in v2 receipt.');
+    if (!Array.isArray(managedFiles)) throw new Error('Invalid managedFiles array in lineage receipt.');
     for (const f of managedFiles) {
       if (!record(f) || typeof f.path !== 'string' || !['config', 'instructions', 'rules', 'skills', 'settings', 'commands'].includes(String(f.kind)) || !record(f.before) || !record(f.after)) {
         throw new Error('Invalid managedFiles evidence item.');
@@ -120,10 +140,10 @@ function inventory(directory: string, target: string, host?: HostId, ignore?: st
     try { raw = JSON.parse(text); } catch { throw new Error(`Malformed recovery receipt: ${file}`); }
     if (!record(raw) || typeof raw.target !== 'string') throw new Error(`Invalid recovery receipt: ${file}`);
     if (canonicalTarget(raw.target) !== canonicalTarget(target)) continue;
-    const receiptHost: HostId = (raw.version === 2 && raw.host && isSupportedHost(raw.host)) ? (raw.host as HostId) : 'opencode';
+    const receiptHost: HostId = (isLineageReceiptVersion(raw.version) && raw.host && isSupportedHost(raw.host)) ? (raw.host as HostId) : 'opencode';
     if (host && receiptHost !== host) continue;
     const receipt = readReceiptDocument(path, target, true);
-    entries.push({ file, text, receipt, digest: hash(text), identity: receipt.version === 2 ? receipt.id : `v1:${file}` });
+    entries.push({ file, text, receipt, digest: hash(text), identity: isLineageReceipt(receipt) ? receipt.id : `v1:${file}` });
   }
   return { entries, fingerprint: hash(JSON.stringify(signatures)) };
 }
@@ -136,10 +156,13 @@ export function discoverReceiptChain(directory: string, target: string, host?: H
   const children = new Map<string, string>();
   for (const entry of entries) {
     if (!entry.receipt.complete || ('status' in entry.receipt && entry.receipt.status === 'pending')) throw new Error(`Pending recovery receipt ${entry.file}; resolve before writing or restoring.`);
-    if (entry.receipt.version !== 2 || !entry.receipt.predecessor) continue;
+    if (!isLineageReceipt(entry.receipt) || !entry.receipt.predecessor) continue;
     const ref = entry.receipt.predecessor, parent = byFile.get(ref.file);
     if (!parent || parent.identity !== ref.identity || parent.digest !== ref.digest) throw new Error('Missing or altered receipt predecessor.');
     if (children.has(parent.file)) throw new Error('Forked receipt lineage.');
+    // Version regression (3 -> 2) would silently drop claudeMcp evidence and is refused rather than read as a v2 successor.
+    if (isLineageReceipt(parent.receipt) && parent.receipt.version === 3 && entry.receipt.version === 2) throw new Error('Receipt version regressed from 3 to 2; no write permitted.');
+    if (isLineageReceipt(parent.receipt) && parent.receipt.claudeMcp !== undefined && entry.receipt.claudeMcp === undefined) throw new Error('Successor lost claudeMcp evidence.');
     children.set(parent.file, entry.file);
     for (const old of parent.receipt.changes) {
       const next = entry.receipt.changes.find(c => key(c.path) === key(old.path));
@@ -171,11 +194,11 @@ export function revalidateReceiptSnapshot(snapshot: ReceiptSnapshot, ignore?: st
 export function readReceiptForRestore(path: string, target: string, allowPending = false): AnyReceipt {
   const receipt = readReceiptDocument(path, target, allowPending);
   if (allowPending && !receipt.complete) return receipt;
-  const host: HostId = (receipt.version === 2 && receipt.host && isSupportedHost(receipt.host)) ? receipt.host : 'opencode';
+  const host: HostId = (isLineageReceipt(receipt) && receipt.host && isSupportedHost(receipt.host)) ? receipt.host : 'opencode';
   // Unlinked v1 files retain backward-compatible standalone reading.
   const hasV2 = readdirSync(dirname(resolve(path))).some(file => /^native-install-.*\.json$/.test(file) && file !== basename(path) && (() => {
     const raw = JSON.parse(readFileSync(assertSafeFilesystemPath(join(dirname(resolve(path)), file), 'file'), 'utf8')) as { version?: unknown; target?: unknown; host?: unknown };
-    return raw.version === 2 && typeof raw.target === 'string' && canonicalTarget(raw.target) === canonicalTarget(target) && ((raw.host && isSupportedHost(raw.host)) ? raw.host : 'opencode') === host;
+    return isLineageReceiptVersion(raw.version) && typeof raw.target === 'string' && canonicalTarget(raw.target) === canonicalTarget(target) && ((raw.host && isSupportedHost(raw.host)) ? raw.host : 'opencode') === host;
   })());
   if (receipt.version === 1 && !hasV2) return receipt;
   const snapshot = discoverReceiptChain(dirname(resolve(path)), target, host);
@@ -186,7 +209,7 @@ export function readReceiptForRestore(path: string, target: string, allowPending
 
 export function revalidateRestoreReceipt(receipt: AnyReceipt): void {
   const saved = validated.get(receipt);
-  if (receipt.version === 2 && !saved) throw new Error('Read the active v2 receipt through validated discovery before restoring.');
+  if (isLineageReceipt(receipt) && !saved) throw new Error('Read the active v2/v3 receipt through validated discovery before restoring.');
   if (saved) {
     if (JSON.stringify(receipt) !== saved.serialized) throw new Error('In-memory receipt evidence changed.');
     revalidateReceiptSnapshot(saved.snapshot);
@@ -202,21 +225,26 @@ export function receiptReconciliationOptions(snapshot: ReceiptSnapshot): NativeR
     const value = unwrap(change.after);
     if (typeof value === 'string') (result.managedFields![role] ??= {})[field] = value;
   }
-  if (receipt.version === 2) for (const p of receipt.permissions) result.permissions![p.path[1] as NativeRole] = { prior: p.owned, previousOrder: p.order };
+  if (isLineageReceipt(receipt)) for (const p of receipt.permissions) result.permissions![p.path[1] as NativeRole] = { prior: p.owned, previousOrder: p.order };
   return result;
 }
 
-export function createSuccessorReceipt(snapshot: ReceiptSnapshot, before: string | undefined, after: string, plans: Partial<Record<NativeRole, ReconciliationResult>>, harnessVersion?: HarnessVersionStamp, extra?: { host?: HostId; managedFiles?: ManagedFileEvidence[]; legacyMigrations?: Partial<Record<NativeRole, PermissionRule[]>> }): V2Receipt {
+export function createSuccessorReceipt(snapshot: ReceiptSnapshot, before: string | undefined, after: string, plans: Partial<Record<NativeRole, ReconciliationResult>>, harnessVersion?: HarnessVersionStamp, extra?: { host?: HostId; managedFiles?: ManagedFileEvidence[]; legacyMigrations?: Partial<Record<NativeRole, PermissionRule[]>>; claudeMcp?: ClaudeMcpSelection }): V2Receipt {
   revalidateReceiptSnapshot(snapshot);
   const delta = createReceipt(snapshot.target, before, after), parent = snapshot.head;
-  const stamp = harnessVersion ?? (parent?.receipt.version === 2 ? parent.receipt.harnessVersion : undefined);
+  const stamp = harnessVersion ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.harnessVersion : undefined);
+  // Claude Code receipts are written as version 3; every other host keeps writing version 2.
+  const host: HostId = extra?.host ?? snapshot.host ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.host : undefined) ?? 'opencode';
+  const version: LineageReceiptVersion = host === 'claude-code' ? 3 : 2;
+  if (extra?.claudeMcp !== undefined && version !== 3) throw new Error('claudeMcp is recorded only for Claude Code receipts.');
+  const claudeMcp = version === 3 ? (extra?.claudeMcp ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.claudeMcp : undefined)) : undefined;
   const changes = structuredClone(parent?.receipt.changes ?? []);
   for (const change of delta.changes) {
     const old = changes.find(c => equal(c.path, change.path));
     if (old) old.after = change.after; else changes.push(change);
   }
   // Migration evidence belongs to the receipt that performed it, so it is never inherited.
-  const permissions: PermissionEvidence[] = parent?.receipt.version === 2 ? structuredClone(parent.receipt.permissions).map(({ legacyMigration: _, ...p }) => p) : [];
+  const permissions: PermissionEvidence[] = parent && isLineageReceipt(parent.receipt) ? structuredClone(parent.receipt.permissions).map(({ legacyMigration: _, ...p }) => p) : [];
   for (const change of changes.filter(c => c.path.at(-1) === 'permissions')) {
     const role = change.path[1] as NativeRole;
     const plan = plans[role];
@@ -244,10 +272,8 @@ export function createSuccessorReceipt(snapshot: ReceiptSnapshot, before: string
   }
   const containers = [...(parent?.receipt.createdContainers ?? [])];
   for (const path of delta.createdContainers) if (!containers.some(p => equal(p, path))) containers.push(path);
-  const parentHost = parent?.receipt.version === 2 ? parent.receipt.host : undefined;
-  const host: HostId = extra?.host ?? snapshot.host ?? parentHost ?? 'opencode';
-  const managedFiles = extra?.managedFiles ?? (parent?.receipt.version === 2 ? parent.receipt.managedFiles : undefined);
-  const receipt: V2Receipt = { version: 2, id: randomUUID(), target: snapshot.target, complete: true, status: 'complete', provenance: 'installer', host, predecessor: parent ? { file: parent.file, identity: parent.identity, digest: parent.digest } : null, changes, createdContainers: containers, permissions, ...(managedFiles ? { managedFiles: structuredClone(managedFiles) } : {}), ...(stamp ? { harnessVersion: structuredClone(stamp) } : {}) };
+  const managedFiles = extra?.managedFiles ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.managedFiles : undefined);
+  const receipt: V2Receipt = { version, id: randomUUID(), target: snapshot.target, complete: true, status: 'complete', provenance: 'installer', host, predecessor: parent ? { file: parent.file, identity: parent.identity, digest: parent.digest } : null, changes, createdContainers: containers, permissions, ...(managedFiles ? { managedFiles: structuredClone(managedFiles) } : {}), ...(stamp ? { harnessVersion: structuredClone(stamp) } : {}), ...(claudeMcp ? { claudeMcp: structuredClone(claudeMcp) } : {}) };
   return validateV2Receipt(receipt, snapshot.target);
 }
 

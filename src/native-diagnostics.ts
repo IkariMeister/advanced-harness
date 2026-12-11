@@ -209,6 +209,8 @@ export interface HostDiagnosticReport {
   ok: boolean;
   installed: boolean;
   issues: string[];
+  /** Non-blocking findings, printed separately from issues; they never change ok. */
+  warnings?: string[];
   notes: string[];
   disclosures: string[];
   rolePresets: Record<NativeRole, HostRolePreset>;
@@ -290,7 +292,8 @@ export async function diagnoseHost(
     const res = await adapter.doctor({ project, home, globalDirectory: options.globalDirectory, ...(options.scope ? { scope: options.scope } : {}) });
     issues.push(...res.issues);
     notes.push(...res.notes);
-    return { host, displayName: cap.displayName, ok: res.ok && procedureSkills.issues.length === 0, installed, issues, notes, disclosures: cap.disclosures, permissionCapabilities: hostPermissionMatrix[host], rolePresets: presets, procedureSkills, ...(sourcePolicy ? { sourcePolicy } : {}) };
+    const warnings = res.warnings ?? [];
+    return { host, displayName: cap.displayName, ok: res.ok && procedureSkills.issues.length === 0, installed, issues, ...(warnings.length ? { warnings } : {}), notes, disclosures: cap.disclosures, permissionCapabilities: hostPermissionMatrix[host], rolePresets: presets, procedureSkills, ...(sourcePolicy ? { sourcePolicy } : {}) };
   }
 
   return {
@@ -318,6 +321,10 @@ export function printHostDiagnosticReport(report: HostDiagnosticReport): void {
   if (report.issues.length) {
     console.log('Issues:');
     for (const issue of report.issues) console.log(`  FAIL: ${issue}`);
+  }
+  if (report.warnings?.length) {
+    console.log('Warnings (non-blocking):');
+    for (const warning of report.warnings) console.log(`  WARN: ${warning}`);
   }
   if (report.procedureSkills) {
     console.log(`Procedure skills: ${report.procedureSkills.status} (static validation only)`);

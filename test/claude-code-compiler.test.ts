@@ -36,7 +36,7 @@ const toolNames = (role: string) => mappings[role as keyof typeof mappings].tool
 
 test('lead receives only read, question, and exact child delegation; no edit or shell', () => {
   assert.deepEqual(mappings.lead.tools, ['Read', 'Glob', 'Grep', 'AskUserQuestion', 'Agent(operator, external, researcher, planner, implementer, reviewer, qa)']);
-  assert.deepEqual(mappings.lead.disallowedTools, ['Edit', 'Write', 'Bash', 'WebFetch', 'WebSearch']);
+  assert.deepEqual(mappings.lead.disallowedTools, ['Edit', 'Write', 'Bash', 'WebFetch', 'WebSearch', 'mcp__*']);
 });
 
 test('child roles cannot spawn agents and receive only their mapped tools', () => {
