@@ -4,7 +4,7 @@ title: "Advanced Harness Glossary"
 status: draft
 description: "Canonical terminology used across Advanced Harness documentation."
 sources:
-  - resource: "https://github.com/IkariMeister/advanced-harness/blob/56d22d68403aba98edac255fa5f510374c26ddc9/docs/glossary.md"
+  - resource: "https://github.com/IkariMeister/advanced-harness/blob/52c6228cf215b9d4b548dd9be9ee158dcca14535/docs/glossary.md"
 ---
 # Glossary
 
@@ -91,6 +91,7 @@ To add or change a term, edit this file in the same change that first uses the n
 | **plugin-provided MCP server** | An MCP server a Codex plugin supplies, with no `[mcp_servers.<name>]` table in `config.toml`. Role processes run with Codex plugins disabled (`--disable plugins`, issue #209), so these servers are not listed by the role launcher and not selectable for External. | An MCP server defined in `config.toml`, which External can use when it is selected at install. |
 | **MCP server prefix** | The Claude Code tool-name prefix `mcp__<server>__` for one MCP server. On Claude Code the installer writes `mcp__<server>__*` to External's tools only for servers the human selects at install, and writes the human's read-only allow rules; other roles deny `mcp__*` (#279, ADR-013). The prefix is never discovered or guessed. | The OpenCode MCP service alias (`jira`, `github`, `figma`, `stitch`) in project or global integration settings, which has no verified Claude Code identity. |
 | **receipt version 3** | The Claude Code installation receipt version (#279, ADR-013): the version 2 lineage schema plus the optional `claudeMcp` selection. Written only for Claude Code installs; harness versions before #279 do not read it. | Receipt version 2, which other hosts still write; receipt version 1 (legacy). |
+| **Antigravity plugin** | A native Google Antigravity plugin bundle (`plugins/<name>/plugin.json`, Agent Plugins 1.1.0, v2.39.0+) packaging `rules/AGENTS.md`, `agents/<role>.md`, `skills/<name>/SKILL.md`, root `hooks.json`, and optional `mcp_config.json` as one toggleable unit under `.agents/plugins/` or `~/.gemini/config/plugins/`. Proposed for Antigravity installs in [ADR-017](https://github.com/IkariMeister/advanced-harness/blob/4cced7b31a2deaf5559d5199c4f4eb90da5facd0/docs/adr/0017-antigravity-native-plugin-packaging.md); not yet implemented. | Loose-file Antigravity installation (`.agents/{rules,agents,skills,hooks.json}`); Codex [plugin-provided MCP server](#hosts-installation-and-permissions). |
 | **thread binding** | The role launcher's record, one file per Codex thread in `~/.codex/advanced-harness/role-threads/`, of the role that started the thread. A non-Implementer binding holds the plain role name; an Implementer binding also holds the **task worktree**'s Git identity. A resume must name a thread bound to the same role, and for Implementer to the same worktree. | The Codex conversation itself; a Codex profile. |
 | **model tier** | The capability class assigned to a role (economical, mid-tier, strong, frontier). It is a tier, not a provider model ID. | Review tier; `reasoningTier`. |
 | **`reasoningTier`** | A host preset field for reasoning effort (for example `low`). | Model tier; review tier. |
@@ -106,7 +107,7 @@ To add or change a term, edit this file in the same change that first uses the n
 | --- | --- | --- |
 | **Lead status states** | Working, Checking, Ready, Needs your decision (see [`agents/lead.md`](https://github.com/IkariMeister/advanced-harness/blob/7646b4e34439f60d2c28272a32a381e213a1f55d/agents/lead.md)). | GitHub issue state. |
 | **approval** | An explicit human decision in the conversation. A conversational workflow rule, not an enforced security gate. | Host permission. |
-| **ADR status** | Proposed, Accepted, Rejected, or Superseded by ADR-NNN (see the [ADR lifecycle](https://github.com/IkariMeister/advanced-harness/blob/5cd8f4d90b99087058559ae0bfc0fd0486d6a23b/docs/adr/README.md#status-lifecycle)). A Proposed ADR does not authorize implementation. | Issue status. |
+| **ADR status** | Proposed, Accepted, Rejected, or Superseded by ADR-NNN (see the [ADR lifecycle](https://github.com/IkariMeister/advanced-harness/blob/5d48995f6b0ecd7be80ace5f7effef1a909aa661/docs/adr/README.md#status-lifecycle)). A Proposed ADR does not authorize implementation. | Issue status. |
 | **ADR acceptance** | The human's approval that makes an ADR's decision the project's direction, recorded in the ADR header and index. It changes no tooling, roles, or defaults and authorizes no implementation. | Plan approval. |
 | **Backlog ID** | Stable `BH-NNN` identifier of a backlog item, kept across issue edits. | GitHub issue number. |
 | **milestone** | A GitHub milestone grouping planned work. Milestones are re-planned after each one closes, so issues reference work by Backlog ID or issue number, not milestone name. | Release. |
