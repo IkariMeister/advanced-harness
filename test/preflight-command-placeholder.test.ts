@@ -10,10 +10,12 @@ import {
   defaultPreflightGuide,
   installedPreflightCommand,
   installedPreflightGuide,
+  installedPreflightLocation,
   loadRoleDefinition,
   loadRoleDefinitions,
   openCodePreflightCommand,
   preflightGuidePlaceholder,
+  preflightLocationPlaceholder,
   preflightPlaceholder,
   substitutePreflightCommand
 } from '../src/role-definitions.ts';
@@ -73,7 +75,7 @@ test('default loader output keeps the previous npm preflight patterns and prompt
     assert.ok(!definitions[role].instructions.includes(preflightGuidePlaceholder), `${role} instructions guide substituted`);
   }
   assert.deepEqual(nativePatternValues(definitions.operator.deployment.opencode.policy.rules).filter(value => value.includes('harness:preflight')), previousPreflightPatterns);
-  assert.ok(definitions.operator.instructions.includes('Run `npm run harness:preflight -- --worktree <path> --base <confirmed-base> --task <key> --json`, targeting'));
+  assert.ok(definitions.operator.instructions.includes('Run `npm run harness:preflight -- --worktree <path> --base <confirmed-base> --task <key> --json` from the confirmed harness checkout, targeting'));
   assert.ok(definitions.operator.instructions.includes(defaultPreflightGuide));
   const compiled = compileOpenCodeRole(definitions.operator);
   assert.deepEqual(compiled.diagnostics, []);
@@ -96,6 +98,9 @@ test('placeholder substitution happens after YAML parse and fills instructions a
 test('an unfilled or empty preflight placeholder fails closed', () => {
   assert.throws(() => loadRoleDefinition(leadSource.replace(/description: .+/, 'description: "Run {{harness-preflight}} first"'), 'lead'), /Unfilled preflight placeholder/);
   assert.throws(() => loadRoleDefinition(leadSource.replace(/description: .+/, 'description: "Read {{harness-preflight-guide}} first"'), 'lead'), /Unfilled preflight placeholder/);
+  assert.throws(() => loadRoleDefinition(leadSource.replace(/description: .+/, 'description: "Run {{harness-preflight-location}}"'), 'lead'), /Unfilled preflight placeholder/);
+  assert.equal(installedPreflightLocation(defaultPreflightCommand), ' from the confirmed harness checkout');
+  assert.equal(installedPreflightLocation(installedCommand), '');
   assert.throws(() => substitutePreflightCommand(`run ${preflightPlaceholder}`, ''), /must not be empty/);
   assert.throws(() => substitutePreflightCommand(`run ${preflightPlaceholder}`, '   '), /must not be empty/);
   assert.throws(() => loadRoleDefinition(leadSource, 'lead', 'lead.md', ''), /must not be empty/);

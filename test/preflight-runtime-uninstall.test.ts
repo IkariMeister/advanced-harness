@@ -324,7 +324,12 @@ test('uninstall reports prior content recorded, no recorded digest, not active o
   assert.equal(existsSync(manifest), false);
 });
 
-test('uninstall distinguishes zero-byte owned files from absent after-states and uses platform path identity (F-04)', t => {
+function isCaseInsensitiveFs(directory: string): boolean {
+  writeFileSync(join(directory, '.case-probe.txt'), '');
+  return existsSync(join(directory, '.CASE-PROBE.TXT'));
+}
+
+test('uninstall distinguishes zero-byte owned files from absent after-states and uses platform path identity (F-04, R2-01, R2-08)', t => {
   const root = makeTempRoot('preflight-uninstall-empty-and-case-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const folder = join(root, '.advanced-harness', 'preflight', 'opencode-global');
@@ -347,14 +352,54 @@ test('uninstall distinguishes zero-byte owned files from absent after-states and
     { path: casedFile.replace(/casecheck\.ts$/, 'CaseCheck.TS'), kind: 'preflight-runtime', before: { absent: true }, after: { digest: caseDigest } },
   ];
 
-  // On win32, CaseCheck.TS in receipt matches casecheck.ts on disk; zero-byte absentAfterEmpty is kept as not active ownership.
-  const winPlan = planPreflightRuntimeUninstall(managed, 'win32');
-  assert.equal(winPlan.remove.some(item => item.path === emptyOwned), true, 'owned zero-byte file is removed');
-  assert.deepEqual(winPlan.kept, [{ path: absentAfterEmpty, reason: 'not active ownership' }]);
-  assert.equal(winPlan.kept.some(item => item.reason === 'not receipt-owned'), false, 'CaseCheck.TS owns casecheck.ts on win32');
-  const linuxPlan = planPreflightRuntimeUninstall(managed, 'linux');
-  assert.equal(linuxPlan.kept.some(item => item.reason === 'not active ownership' && item.path === absentAfterEmpty), true);
-  // Note: on a case-insensitive host filesystem (macOS APFS), existsSync('CaseCheck.TS') matches casecheck.ts while
-  // canonicalManagedPath('linux') distinguishes the strings, so linuxPlan reports CaseCheck.TS vs casecheck.ts separately.
-  assert.equal(linuxPlan.kept.some(item => item.reason === 'not receipt-owned'), true);
+  // Zero-byte owned vs absent after-state works identically on every OS.
+  const neutralPlan = planPreflightRuntimeUninstall(managed);
+  assert.equal(neutralPlan.remove.some(item => item.path === emptyOwned), true, 'owned zero-byte file is removed');
+  assert.equal(neutralPlan.kept.some(item => item.path === absentAfterEmpty && item.reason === 'not active ownership'), true);
+
+  if (isCaseInsensitiveFs(root)) {
+    // Disk-reading win32 check with mismatched on-disk vs receipt casing requires a case-insensitive host filesystem.
+    const winPlan = planPreflightRuntimeUninstall(managed, 'win32');
+    assert.deepEqual(winPlan.kept, [{ path: absentAfterEmpty, reason: 'not active ownership' }]);
+    assert.equal(winPlan.kept.some(item => item.reason === 'not receipt-owned'), false, 'CaseCheck.TS owns casecheck.ts on win32');
+    const linuxPlan = planPreflightRuntimeUninstall(managed, 'linux');
+    assert.equal(linuxPlan.kept.some(item => item.reason === 'not receipt-owned'), true);
+  }
+});
+
+test('uninstall runtimeFoldersOf and applyPreflightRuntimeUninstall prefix checks group case-insensitively on win32 on any OS (R2-08)', t => {
+  const root = makeTempRoot('preflight-uninstall-win32-folders-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const lowerFolder = join(root, '.advanced-harness', 'preflight', 'opencode-global');
+  const upperFolder = join(root.toUpperCase(), '.advanced-harness', 'preflight', 'opencode-global');
+  const manifestPath = resolve(join(lowerFolder, 'runtime.json'));
+  const digest = createHash('sha256').update('{"v":1}\n').digest('hex');
+
+  // Two runtime.json entries whose parent folder differs only in home casing group into one folder on win32, two on linux.
+  const groupingEvidence: ManagedFileEvidence[] = [
+    { path: join(lowerFolder, 'runtime.json'), kind: 'preflight-runtime', before: { absent: true }, after: { digest } },
+    { path: join(upperFolder, 'runtime.json'), kind: 'preflight-runtime', before: { absent: true }, after: { digest } },
+  ];
+  assert.equal(planPreflightRuntimeUninstall(groupingEvidence, 'win32').folders.length, 1);
+  assert.equal(planPreflightRuntimeUninstall(groupingEvidence, 'linux').folders.length, 2);
+
+  // applyPreflightRuntimeUninstall with file.path (real disk case) inside plan.folders[0] (uppercased home) works on win32.
+  mkdirSync(lowerFolder, { recursive: true });
+  writeFileSync(manifestPath, '{"v":1}\n');
+  const syntheticWinPlan = {
+    remove: [{ path: manifestPath, digest }],
+    kept: [],
+    folders: [upperFolder],
+    actions: [],
+  };
+  const winApplied = applyPreflightRuntimeUninstall(syntheticWinPlan, 'win32');
+  assert.deepEqual(winApplied.removed, [manifestPath]);
+  assert.equal(winApplied.kept.some(item => item.reason === 'not under the runtime folder layout'), false);
+
+  // On linux, differing folder case does not match canonicalManagedPath prefix.
+  mkdirSync(lowerFolder, { recursive: true });
+  writeFileSync(manifestPath, '{"v":1}\n');
+  const linuxApplied = applyPreflightRuntimeUninstall(syntheticWinPlan, 'linux');
+  assert.deepEqual(linuxApplied.removed, []);
+  assert.deepEqual(linuxApplied.kept, [{ path: manifestPath, reason: 'not under the runtime folder layout' }]);
 });

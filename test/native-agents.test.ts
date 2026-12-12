@@ -171,15 +171,15 @@ test('Operator owns narrow preflight handoff while Reviewer and QA consume evide
   const reviewer = template('reviewer').replace(/\s+/g, ' ');
   const qa = template('qa').replace(/\s+/g, ' ');
   assert.match(operator, /\{\{harness-preflight\}\} --worktree <path> --base <confirmed-base> --task <key> --json/);
-  assert.match(definitions.operator.system, /npm run harness:preflight -- --worktree <path> --base <confirmed-base> --task <key> --json/, 'loaded prompt substitutes the default preflight command');
-  assert.doesNotMatch(operator, /from the confirmed harness checkout/);
+  assert.match(definitions.operator.system, /`npm run harness:preflight -- --worktree <path> --base <confirmed-base> --task <key> --json` from the confirmed harness checkout/, 'default Operator prompt names the confirmed harness checkout (R2-03)');
+  assert.match(operator, /\{\{harness-preflight-location\}\}/);
   assert.match(operator, /\{\{harness-preflight\}\} --version/);
   assert.match(operator, /https:\/\/github\.com\/IkariMeister\/advanced-harness\/blob\/main\/docs\/preflight\.md#operator-evidence-handoff/);
   assert.match(operator, /authoritative instructions are \{\{harness-preflight-guide\}\}/);
   assert.match(operator, /If that guide or the runtime version cannot be confirmed, report this to Lead and stop/);
   assert.match(operator, /If shell is not offered, the command is denied, or its permission prompt is declined/);
   assert.match(operator, /human may run this exact command and supply an attributed result/);
-  assert.match(operator, /worktree, branch, HEAD, and working-change state/);
+  assert.match(operator, /`--version` output \(when using an installed runtime\), worktree, branch, HEAD, and working-change state/);
   assert.match(operator, /ordered literal-pattern ASK guards cover identified command separators, substitutions, control characters, and redirections/i);
   assert.match(operator, /quoted literal characters and are not a shell parser or sandbox/);
   assert.match(operator, /on Claude Code, the installed command runs at Claude Code's default Bash prompt/i);
@@ -188,10 +188,11 @@ test('Operator owns narrow preflight handoff while Reviewer and QA consume evide
   for (const role of [reviewer, qa]) {
     assert.match(role, /https:\/\/github\.com\/IkariMeister\/advanced-harness\/blob\/main\/docs\/preflight\.md#operator-evidence-handoff/);
     assert.match(role, /authoritative instructions are \{\{harness-preflight-guide\}\}/);
-    assert.match(role, /version confirmation uses `\{\{harness-preflight\}\} --version` with no harness checkout required/);
+    assert.match(role, /consume Operator's relayed `--version` output for `\{\{harness-preflight\}\} --version`/);
+    assert.match(role, /without executing `--version`/);
     assert.match(role, /If the version or guide cannot be confirmed, ask Lead and stop; do not fetch another version/);
     assert.match(role, /Operator'?s? exact command|Consume the exact Operator command/i);
-    assert.match(role, /do not (?:run|execute) the Git-backed wrapper/i);
+    assert.match(role, /do not (?:run|execute) `--version`, the Git-backed wrapper/i);
   }
   const guide = readFileSync(new URL('../docs/preflight.md', import.meta.url), 'utf8');
   assert.equal((guide.match(/^## Publication handoff and manual smoke$/gm) ?? []).length, 1);
@@ -214,12 +215,12 @@ test('Lead and External distinguish automated evidence from authorization and ve
   const lead = template('lead').replace(/\s+/g, ' ');
   const external = template('external').replace(/\s+/g, ' ');
   assert.match(lead, /require the Operator handoff described in \{\{harness-preflight-guide\}\}/);
-  assert.match(lead, /confirm the runtime version with `\{\{harness-preflight\}\} --version`/);
+  assert.match(lead, /Operator runs `\{\{harness-preflight\}\} --version` and relays its output/);
   assert.match(lead, /https:\/\/github\.com\/IkariMeister\/advanced-harness\/blob\/main\/docs\/preflight\.md#operator-evidence-handoff/);
   assert.match(lead, /If the version or guide cannot be confirmed, stop and ask rather than fetching/);
   assert.match(lead, /A human exception is an explicit conversational message quoted with current evidence identity and waived checks/);
   assert.match(external, /Before publishing, use \{\{harness-preflight-guide\}\}/);
-  assert.match(external, /confirm the runtime version with `\{\{harness-preflight\}\} --version`/);
+  assert.match(external, /require Operator's relayed `--version` output for `\{\{harness-preflight\}\} --version`/);
   assert.match(external, /https:\/\/github\.com\/IkariMeister\/advanced-harness\/blob\/main\/docs\/preflight\.md#publication-handoff-and-manual-smoke/);
   assert.match(external, /compare expected prior remote branch\/PR head with authoritative remote state/);
   assert.match(external, /do not treat legitimate newer unpublished local HEAD as stale solely because it differs from prior remote HEAD/);

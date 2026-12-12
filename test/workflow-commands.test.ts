@@ -47,7 +47,7 @@ test('publication workflows require current Operator preflight evidence separate
       assert.match(text, /https:\/\/github\.com\/IkariMeister\/advanced-harness\/blob\/main\/docs\/preflight\.md#operator-evidence-handoff/i, name);
       assert.match(text, /installed `docs\/preflight\.md` named in the installed prompts/i, name);
       assert.match(text, /matching confirmed harness checkout/i, name);
-      assert.match(text, /version confirmation uses `--version` on the installed command/i, name);
+      assert.match(text, /Operator runs `--version` on the installed command/i, name);
       assert.match(text, /stop and ask Lead, never fetch silently/i, name);
       assert.match(text, /worktree, branch, HEAD, and working-change identity/i, name);
       assert.match(text, /scoped exception quotes the explicit human message/i, name);
@@ -77,7 +77,7 @@ test('publication workflows require current Operator preflight evidence separate
   ]) assert.match(guide, requirement);
   const reviewer = await readFile(new URL('../agents/reviewer.md', import.meta.url), 'utf8');
   const qa = await readFile(new URL('../agents/qa.md', import.meta.url), 'utf8');
-  for (const role of [reviewer, qa]) assert.match(role, /do not (?:run|execute) the Git-backed wrapper/i);
+  for (const role of [reviewer, qa]) assert.match(role, /do not (?:run|execute) `--version`, the Git-backed wrapper/i);
 });
 
 test('generated workflow body parity detects drift but ignores generated frontmatter', async () => {

@@ -163,8 +163,8 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
     isolationModel: 'native-subagents',
     permissionModel: 'native-allow-ask-deny',
     configLocations: {
-      project: ['.opencode/opencode.json', '.opencode/opencode.jsonc', 'opencode.json', 'opencode.jsonc'],
-      global: ['opencode.json', 'opencode.jsonc'],
+      project: ['.opencode/opencode.json', '.opencode/opencode.jsonc', 'opencode.json', 'opencode.jsonc', '~/.advanced-harness/preflight/opencode-project-<project ID>'],
+      global: ['opencode.json', 'opencode.jsonc', '~/.advanced-harness/preflight/opencode-global'],
     },
     ghPrMergeGuard: 'Explicit deny rule in agents.*.permissions matching gh pr merge / gh.exe pr merge',
     modelSupport: {
@@ -177,6 +177,7 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
       'Permissions enforced natively by OpenCode runtime (allow, ask, deny).',
       'Permission dialogs authorize tool operations, not conversational plans.',
       'Security guardrails are appended last to each role: read/edit deny for keystores, signing/local properties, google-services.json, private keys, and ~/.ssh, ~/.aws, gh credentials; shell deny for git reset --hard, git clean, and force pushes. Home-path matching on Windows separators is unverified.',
+      'Deploys a self-contained preflight runtime into ~/.advanced-harness/preflight/opencode-project-<project ID> (project) or ~/.advanced-harness/preflight/opencode-global (global); Operator allows the installed node preflight command while ordered literal-pattern ASK guards cover shell separators, substitutions, control characters, and redirections (ADR-014).',
     ],
   },
   'claude-code': {
@@ -185,8 +186,8 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
     isolationModel: 'native-subagents',
     permissionModel: 'settings-permissions-and-disallowed-tools',
     configLocations: {
-      project: ['CLAUDE.md', '.claude/agents', '.claude/commands', '.claude/settings.json'],
-      global: ['~/.claude/settings.json', '~/.claude.json'],
+      project: ['CLAUDE.md', '.claude/agents', '.claude/commands', '.claude/settings.json', '~/.advanced-harness/preflight/claude-code-project-<project ID>'],
+      global: ['~/.claude/settings.json', '~/.claude.json', '~/.advanced-harness/preflight/claude-code-global'],
     },
     ghPrMergeGuard: 'Project .claude/settings.json denies Bash(gh pr merge) and gh.exe variants; prefix patterns are a workflow guardrail, not a sandbox.',
     modelSupport: {
@@ -201,6 +202,7 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
       'Claude permission evaluation is deny > ask > allow; source ordered-last-match exceptions are downgraded to Claude prompts, never to allows.',
       'Project .claude/settings.json denies Read/Edit of sensitive paths (keystores, signing/local properties, google-services.json, private keys, ~/.ssh, ~/.aws, gh credentials) and Bash git reset --hard, git clean, force pushes, and git fetch --upload-pack/-u for every session and subagent.',
       'Project scope or global ~/.claude scope (CLI and Desktop). Claude Code runtime discovery, agent selection, and model aliases are not verified by this harness.',
+      'Deploys a self-contained preflight runtime into ~/.advanced-harness/preflight/claude-code-project-<project ID> (project; embedded absolute home paths in .claude/agents/ are machine-specific if committed) or ~/.advanced-harness/preflight/claude-code-global (global); adds no preflight allow rule, so Operator runs the installed command at Claude Code\'s default Bash prompt (ADR-014).',
     ],
   },
   antigravity: {
@@ -209,8 +211,8 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
     isolationModel: 'lead-driven-subagents',
     permissionModel: 'hooks-and-subagent-tool-groups',
     configLocations: {
-      project: ['.agents/rules', '.agents/agents', '.agents/skills', '.agents/scripts/antigravity-merge-guard.mjs', '.agents/hooks.json', '.agents/mcp_config.json'],
-      global: ['~/.gemini/config/rules', '~/.gemini/config/agents', '~/.gemini/config/skills', '~/.gemini/config/scripts/antigravity-merge-guard.mjs', '~/.gemini/config/hooks.json', '~/.gemini/config/mcp_config.json'],
+      project: ['.agents/rules', '.agents/agents', '.agents/skills', '.agents/scripts/antigravity-merge-guard.mjs', '.agents/hooks.json', '.agents/mcp_config.json', '~/.advanced-harness/preflight/antigravity-project-<project ID>'],
+      global: ['~/.gemini/config/rules', '~/.gemini/config/agents', '~/.gemini/config/skills', '~/.gemini/config/scripts/antigravity-merge-guard.mjs', '~/.gemini/config/hooks.json', '~/.gemini/config/mcp_config.json', '~/.advanced-harness/preflight/antigravity-global'],
     },
     ghPrMergeGuard: 'PreToolUse lifecycle hook (scripts/antigravity-merge-guard.mjs) inspects run_command calls and blocks gh pr merge / gh.exe pr merge with deny',
     modelSupport: {
@@ -223,6 +225,7 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
       'Declarative frontmatter has no MCP allowlist, and run_command is not a write boundary; External MCP exclusivity and source-edit restrictions remain instruction-only.',
       'PreToolUse hook guards direct run_command calls; command patterns are workflow conventions, not a sandbox against indirect scripts, aliases, or separate processes.',
       'The same hook denies destructive Git (reset --hard, clean, force pushes). Sensitive-path read/edit denial is instruction-level only: Antigravity file-tool hook payloads are unverified.',
+      'Deploys a self-contained preflight runtime into ~/.advanced-harness/preflight/antigravity-project-<project ID> (project; embedded absolute home paths in .agents/agents/ are machine-specific if committed) or ~/.advanced-harness/preflight/antigravity-global (global); PreToolUse hooks guard destructive Git and gh pr merge without a per-command preflight allowlist (ADR-014).',
     ],
   },
   codex: {
@@ -232,7 +235,7 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
     permissionModel: 'execpolicy-and-sandbox',
     configLocations: {
       project: [],
-      global: ['~/.codex/.advanced-harness-state.json', '~/.codex/advanced-harness'],
+      global: ['~/.codex/.advanced-harness-state.json', '~/.codex/advanced-harness', '~/.advanced-harness/preflight/codex-global'],
     },
     ghPrMergeGuard: 'Codex rules forbid identifiable direct gh pr merge forms; indirect/API routes are not universally blocked.',
     modelSupport: {
@@ -247,6 +250,7 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
       'Workflow skills are installed as ~/.agents/skills/<name>/SKILL.md; invocation binding remains caller-specific.',
       'A codex exec launch through the launcher that you permit at the host prompt, and Codex agent reload semantics, are not yet runtime-verified by this harness.',
       'Codex rules forbid direct git reset --hard, git clean, and force-push prefixes, including bundled short flags (-uf, -vuf) and force flags right after origin/upstream; force flags after other remotes, after a refspec, or as --force-with-lease=<ref>, and +refspec pushes, are not matched. Enforcement of these rules for danger-full-access roles is unverified. Operator\'s remote-Git denies (git push, git pull, git clone, gh) are instruction-only on Codex. Sensitive-path reads are instruction-level only.',
+      'Global role-process installs deploy a self-contained preflight runtime into ~/.advanced-harness/preflight/codex-global with danger-full-access Operator execution and no preflight-specific guard; shared-agents installs deploy no runtime (ADR-014).',
     ],
   },
   cursor: {

@@ -31,14 +31,14 @@ import {
 import { saveInstallation, type Ask } from './native-installer.ts';
 import { nativeRoles, type NativeRole } from './native-role-types.ts';
 import { discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims, type ProcedureFilePlan } from './procedure-deployment.ts';
-import { defaultPreflightCommand, loadRoleDefinitions } from './role-definitions.ts';
+import { loadRoleDefinitions } from './role-definitions.ts';
 import {
   applyPreflightRuntimeDeployment,
   confirmPreflightRuntimeUpdate,
   diagnosePreflightRuntime,
+  isPreflightRuntimeUnchanged,
   planPreflightRuntimeDeployment,
   preflightPreflightRuntimeDeployment,
-  preflightRuntimeFilesUnchanged,
   preparePreflightRuntime,
   resolvePreflightCommand,
   type PreflightRuntime,
@@ -270,8 +270,8 @@ export function planClaudeDeployment(
   models: Record<NativeRole, string> = installedClaudeModels(targetOrProject),
   mcp: ClaudeMcpSelection = installedClaudeMcp(asTarget(targetOrProject)),
   previousMcp: ClaudeMcpSelection = installedClaudeMcp(asTarget(targetOrProject)),
-  /** The Operator preflight command substituted into role text (ADR-014 D7). Defaults to the checkout form. */
-  preflightCommand: string = defaultPreflightCommand
+  /** The Operator preflight command substituted into role text (ADR-014 D7). Required so callers never fall back silently. */
+  preflightCommand: string
 ): { files: ClaudeCodeDeploymentItem[]; mappings: Record<NativeRole, ClaudeRoleMapping>; settingsPath: string; models: Record<NativeRole, string>; skills: ProcedureFilePlan[]; mcp: ClaudeMcpSelection } {
   const target = asTarget(targetOrProject);
   const { claudeDirectory, label } = target;
@@ -480,7 +480,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   if (externalKept) {
     // External's tools live in the kept file, so the new selection must not reach any other file or the receipt.
     mcpSelection = installedMcp;
-    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, installedMcp);
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, installedMcp, preflightRuntime.command);
     const acceptedCustomized = new Set(selectedFilesToWrite.filter(f => f.status === 'customized').map(f => canonical(f.absolutePath)));
     selectedFilesToWrite.length = 0;
     for (const f of plan.files) {
@@ -531,6 +531,9 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   if (advisories.length) {
     output('Advisory on Claude Code (instruction only, not enforced):');
     for (const line of advisories) output(`  - ${line}`);
+  }
+  if (scope === 'project') {
+    output('Note (project scope): generated .claude/agents/ files embed an absolute path under your home directory for the installed preflight runtime, which is machine-specific if committed for teammates or CI (ADR-014).');
   }
   if (scope === 'global') {
     output('Global scope writes your Claude Code user settings (CLI and Desktop): Lead becomes the default agent in every');
@@ -626,7 +629,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
       runtimeWrittenCount = (options.applyPreflightRuntime ?? applyPreflightRuntimeDeployment)(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths.length;
     }
   } catch (err) {
-    const runtimeFilesUnchanged = !runtimeWriteStarted || preflightRuntimeFilesUnchanged(runtimeDeployment);
+    const runtimeFilesUnchanged = isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted);
     const allUnchanged = runtimeFilesUnchanged && plan.files.every(f => readIfExists(f.absolutePath) === f.currentContent || !selectedFilesToWrite.includes(f)) && plan.skills.every(file => {
       const now = existsSync(file.path) ? readFileSync(file.path) : undefined;
       return !selectedSkills.has(canonical(file.path)) || (now === undefined ? file.current === undefined : file.current !== undefined && now.equals(file.current));

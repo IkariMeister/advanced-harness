@@ -20,10 +20,14 @@ export interface RoleDefinition {
 export const preflightPlaceholder = '{{harness-preflight}}';
 /** Template token in role sources standing for the authoritative preflight handoff guide location. */
 export const preflightGuidePlaceholder = '{{harness-preflight-guide}}';
+/** Template token expanding to checkout location phrasing when using `defaultPreflightCommand`, else empty. */
+export const preflightLocationPlaceholder = '{{harness-preflight-location}}';
 /** Preflight command used when no installed command is supplied (repository and non-OpenCode output). */
 export const defaultPreflightCommand = 'npm run harness:preflight --';
 /** Handoff guide location used when no installed preflight runtime command is supplied. */
 export const defaultPreflightGuide = '`docs/preflight.md` in the matching confirmed harness checkout';
+/** Checkout location suffix used only for the checkout-bound default npm command. */
+export const defaultPreflightLocation = ' from the confirmed harness checkout';
 /** Characters a supplied preflight path may never contain: quotes, OpenCode glob characters, and shell-control characters. */
 const forbiddenPreflightCharacters = /[*?&`\r\n><$;|{}"]/;
 const absoluteForwardSlashPath = /^(?:\/|[A-Za-z]:\/)/;
@@ -52,6 +56,12 @@ export function installedPreflightGuide(command: string): string {
   const node = /^node "([^"]+)\/scripts\/preflight\.ts"$/.exec(command);
   if (node) return `\`${node[1]}/docs/preflight.md\``;
   return defaultPreflightGuide;
+}
+
+/** Checkout location phrase when `command` is the default npm form; empty when targeting a self-contained runtime. */
+export function installedPreflightLocation(command: string): string {
+  checkPreflightCommand(command);
+  return command === defaultPreflightCommand ? defaultPreflightLocation : '';
 }
 
 /** Previous name of `installedPreflightCommand`, kept so existing callers keep working. Same function object. */
@@ -90,11 +100,14 @@ export function substitutePreflightCommand(value: string, command: string): stri
   checkPreflightCommand(command);
   return value
     .split(preflightPlaceholder).join(command)
-    .split(preflightGuidePlaceholder).join(installedPreflightGuide(command));
+    .split(preflightGuidePlaceholder).join(installedPreflightGuide(command))
+    .split(preflightLocationPlaceholder).join(installedPreflightLocation(command));
 }
 
 function assertFilled(value: string, source: string): string {
-  if (value.includes(preflightPlaceholder) || value.includes(preflightGuidePlaceholder)) throw new Error(`Unfilled preflight placeholder in ${source}`);
+  if (value.includes(preflightPlaceholder) || value.includes(preflightGuidePlaceholder) || value.includes(preflightLocationPlaceholder)) {
+    throw new Error(`Unfilled preflight placeholder in ${source}`);
+  }
   return value;
 }
 

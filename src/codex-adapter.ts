@@ -12,7 +12,7 @@ import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts
 import { threadIdPattern } from './codex-role-launcher.mjs';
 import { codexChildRoles, codexProfileName, codexRolePolicies, codexRoleLauncherSource, compileCodexLeadBlock, compileCodexRoleProfile, compileCodexRoleStatusSchema, codexLeadBlockRecord, extractCodexLeadBlock, mergeCodexLeadBlock, removeCodexLeadBlock, type CodexLeadBlockRecord } from './codex-role-processes.ts';
 import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, type HarnessVersionStamp, type ManagedFileEvidence } from './receipt-lineage.ts';
-import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preflightRuntimeFilesUnchanged, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
+import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, isPreflightRuntimeUnchanged, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
 
 type PlannedFile = { path: string; content: string; before: string | undefined; kind: string };
 const quote = (text: string): string => JSON.stringify(text);
@@ -1060,7 +1060,7 @@ export async function installCodex(options: {
     completed = true;
   } catch (error) {
     // Runtime files are outside the rollback set, so if any runtime file was already written, keep pending evidence instead of rolling back.
-    if (runtimeWriteStarted && runtimeDeployment && !preflightRuntimeFilesUnchanged(runtimeDeployment)) {
+    if (!isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted)) {
       options.error(`Codex configuration, artifact, or preflight runtime writes may have partially succeeded; pending recovery evidence retained at ${pending.path}. Review the affected files and the preflight runtime folder before rerunning.`);
       throw error;
     }

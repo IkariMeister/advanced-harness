@@ -1437,6 +1437,24 @@ test('PR-F3: declining the overwrite of a customized external.md keeps the insta
   assert.deepEqual(head?.receipt.version === 3 ? head.receipt.claudeMcp : undefined, { servers: ['github'], allow: ['mcp__github__get_*'] });
 });
 
+test('R2-02: declining overwrite of customized external.md while changing MCP keeps the installed preflight command on regenerated roles', async t => {
+  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*'));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const customized = `${readFileSync(externalFilePath(h), 'utf8')}\nTeam addition.\n`;
+  writeFileSync(externalFilePath(h), customized);
+  const run = await runWith(h, question => {
+    if (question.startsWith('External MCP server names')) return 'jira';
+    if (question.startsWith('Read-only MCP allow rules')) return 'mcp__jira__search*';
+    if (question.startsWith('Overwrite customized/unowned file .claude/agents/external.md')) return 'no';
+    return question.startsWith('Type yes') ? 'yes' : '';
+  });
+  assert.equal(run.status, 0, run.errors.join('\n'));
+  const expectedCommand = `node "${claudeProjectFolder(h)}/scripts/preflight.ts"`;
+  const operator = readFileSync(join(h.project, '.claude', 'agents', 'operator.md'), 'utf8');
+  assert.ok(operator.includes(expectedCommand), 'operator.md keeps the installed preflight command');
+  assert.equal(operator.includes('npm run harness:preflight'), false, 'operator.md must not fall back to checkout npm form');
+});
+
 test('PR-F4: normalized server names are printed before the allow-rule prompt, and an unselected-server error lists them', async t => {
   let printedBeforeAllowPrompt = false;
   const h = harness(t, question => {

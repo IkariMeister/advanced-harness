@@ -15,7 +15,7 @@ import { formatVersionStamp, readSourceVersion, toVersionStamp, type Runner } fr
 import { parseHostSelection, HOST_CAPABILITIES, describeBlockedHost, describeModelSupport, getHostAdapter, isCodexOnly, selectNativeHost, type HostId } from './host-registry.ts';
 import { loadWorkflowCommands, planCommandDeployment, filterCommandPlanForExecution, applyCommandDeployment, preflightCommandDeployment, type CommandDeploymentPlan, type CommandFilePlan } from './command-deployment.ts';
 import { canonicalProcedurePath, discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, mergeProcedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims } from './procedure-deployment.ts';
-import { prepareOpenCodePreflightRuntime, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, applyPreflightRuntimeDeployment } from './preflight-runtime-install.ts';
+import { prepareOpenCodePreflightRuntime, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, applyPreflightRuntimeDeployment, isPreflightRuntimeUnchanged } from './preflight-runtime-install.ts';
 import { isPreviousNpmPreflightRule } from './role-definitions.ts';
 
 export interface InstallerFlowOptions { scope?: string; project?: string; config?: string; opencode?: string; host?: string; context?: string }
@@ -315,12 +315,14 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
     preflightProcedureFiles(skillPlan.filter(file => skillSelections.has(canonicalProcedurePath(file.path))));
     for (const file of skillPlan) assertSafeFilesystemPath(file.path, 'file');
     if (runtimeChanged) preflightPreflightRuntimeDeployment(runtimeDeployment);
-    if (configChanged) {
-      backup = (deps.save ?? saveInstallation)(target, original, updated, backupParent);
-    }
+    // ADR-014 D5: runtime files are written before config save and receipt finalization so a runtime failure never
+    // leaves saved configuration pointing at an absent runtime.
     if (runtimeChanged) {
       runtimeWriteStarted = true;
       applyPreflightRuntimeDeployment(runtimeDeployment);
+    }
+    if (configChanged) {
+      backup = (deps.save ?? saveInstallation)(target, original, updated, backupParent);
     }
     if (commandFilesToWrite.length > 0) {
       (deps.applyCommands ?? applyCommandDeployment)(commandFilesToWrite, commandsTargetDir);
@@ -343,7 +345,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
       return f.status === 'current' ? current?.equals(f.content) : current === undefined ? f.current === undefined : f.current?.equals(current);
     });
     const skillFailureMayHaveBackupOrWrites = err instanceof Error && err.message.includes('Procedure skill deployment may be partial');
-    if (configMatchesOriginal && commandFilesUnchanged && skillFilesUnchanged && !skillFailureMayHaveBackupOrWrites && !runtimeWriteStarted) {
+    if (configMatchesOriginal && commandFilesUnchanged && skillFilesUnchanged && !skillFailureMayHaveBackupOrWrites && isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted)) {
       recoverFailedSuccessor(pending, original);
     } else {
       errorOutput(`Configuration or command writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}.`);

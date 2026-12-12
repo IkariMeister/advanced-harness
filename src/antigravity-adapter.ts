@@ -37,7 +37,7 @@ import {
   type AntigravityTier,
 } from './antigravity-compiler.ts';
 import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts';
-import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preflightRuntimeFilesUnchanged, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
+import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, isPreflightRuntimeUnchanged, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
 import { HOST_CAPABILITIES, HOST_MODEL_PRESETS, type HostRolePreset } from './host-registry.ts';
 import { antigravityGlobalModelPreferencesPath, antigravityPreferenceEvidence, assertAntigravityPreferencePredecessorState, assertNoAntigravityPreferenceDeploymentOverlap, planAntigravityModelPreferenceWrites, preflightAntigravityPreferenceWrites } from './antigravity-model-preferences.ts';
 import { discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims, type ProcedureFilePlan } from './procedure-deployment.ts';
@@ -611,6 +611,9 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
 
   const exclude = previewGitExclude(scope === 'project' ? project : undefined, 'antigravity', output);
   const canonicalHook = scope === 'project' ? await promptCanonicalHook(project, 'antigravity', ask, output) : undefined;
+  if (scope === 'project') {
+    output('Note (project scope): generated .agents/agents/ files embed an absolute path under your home directory for the installed preflight runtime, which is machine-specific if committed for teammates or CI (ADR-014).');
+  }
   if (options.harnessVersion) output(`Harness version: ${formatVersionStamp(options.harnessVersion)}`);
   // Enter does not apply a default here: only an explicit yes writes files.
   output('');
@@ -724,7 +727,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
       const current = existsSync(file.path) ? readFileSync(file.path) : undefined;
       return current === undefined ? file.current === undefined : file.current !== undefined && current.equals(file.current);
     });
-    const runtimeFilesUnchanged = !runtimeWriteStarted || preflightRuntimeFilesUnchanged(runtimeDeployment);
+    const runtimeFilesUnchanged = isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted);
 
     if (runtimeFilesUnchanged && targetUnchanged && allFilesUnchanged && !(err instanceof Error && err.message.includes('Procedure skill deployment may be partial'))) {
       recoverFailedSuccessor(pending, targetInitial);

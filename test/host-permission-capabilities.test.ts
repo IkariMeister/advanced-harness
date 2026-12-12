@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { diagnoseHost } from '../src/native-diagnostics.ts';
-import { supportedHosts } from '../src/host-registry.ts';
+import { HOST_CAPABILITIES, supportedHosts } from '../src/host-registry.ts';
 import { formatHostPermissionRow, hostPermissionMatrix, permissionBoundaryStatuses, permissionCapabilities, type HostPermissionRow } from '../src/host-permission-capabilities.ts';
 
 const documentation = readFileSync(new URL('../docs/host-permission-capabilities.md', import.meta.url), 'utf8');
@@ -62,4 +62,20 @@ test('healthy installation does not promote unsupported or unverified boundaries
   assert.equal(report.permissionCapabilities, hostPermissionMatrix.cursor);
   assert.ok(Object.values(report.permissionCapabilities.capabilities).every(cell => cell.status === 'unsupported'));
   assert.ok(formatHostPermissionRow(hostPermissionMatrix.codex).join('\n').includes(': unverified'));
+});
+
+test('HOST_CAPABILITIES.configLocations covers installed preflight runtime folders for every deploying host and scope (R2-05)', () => {
+  const expected: Array<readonly ['opencode' | 'claude-code' | 'antigravity' | 'codex', 'project' | 'global', string]> = [
+    ['opencode', 'project', '~/.advanced-harness/preflight/opencode-project-<project ID>'],
+    ['opencode', 'global', '~/.advanced-harness/preflight/opencode-global'],
+    ['claude-code', 'project', '~/.advanced-harness/preflight/claude-code-project-<project ID>'],
+    ['claude-code', 'global', '~/.advanced-harness/preflight/claude-code-global'],
+    ['antigravity', 'project', '~/.advanced-harness/preflight/antigravity-project-<project ID>'],
+    ['antigravity', 'global', '~/.advanced-harness/preflight/antigravity-global'],
+    ['codex', 'global', '~/.advanced-harness/preflight/codex-global'],
+  ];
+  for (const [host, scope, location] of expected) {
+    assert.ok(HOST_CAPABILITIES[host].configLocations[scope].includes(location), `${host} ${scope} configLocations missing ${location}`);
+    assert.ok(HOST_CAPABILITIES[host].disclosures.some(line => line.includes('preflight') && line.includes(host)), `${host} disclosures missing preflight runtime note`);
+  }
 });

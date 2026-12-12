@@ -532,7 +532,12 @@ test('a zero-byte file is distinct from an absent file in deployment planning an
   assert.deepEqual(evidence.before, { absent: true });
 });
 
-test('platform-aware canonical path identity treats differently cased runtime entries as owned on win32 and distinct on linux (F-04)', t => {
+function isCaseInsensitiveFs(directory: string): boolean {
+  writeFileSync(join(directory, '.case-probe.txt'), '');
+  return existsSync(join(directory, '.CASE-PROBE.TXT'));
+}
+
+test('platform-aware canonical path identity treats differently cased runtime entries as owned on win32 and distinct on linux (F-04, R2-01)', t => {
   const root = makeTempRoot('preflight-case-id-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const folder = preflightRuntimeFolder({ host: 'opencode', scope: 'global', home: root });
@@ -551,11 +556,17 @@ test('platform-aware canonical path identity treats differently cased runtime en
         : entry
   );
 
+  // planPreflightRuntimeDeployment checks planned lowercase paths on disk and matches receipt keys by platform canonical identity,
+  // so this win32 vs linux assertion runs identically on Linux CI as well as macOS and Windows.
   const winUpdate = planPreflightRuntimeDeployment(plan, repoRoot, folder, alternateCaseManaged, { mode: 'update', platform: 'win32' });
   assert.equal(winUpdate.files.find(file => file.relativePath === 'scripts/preflight.ts')?.status, 'identical');
-  assert.equal(preflightRuntimeStatus(folder, alternateCaseManaged, 'win32'), 'present');
-
   const linuxUpdate = planPreflightRuntimeDeployment(plan, repoRoot, folder, alternateCaseManaged, { mode: 'update', platform: 'linux' });
   assert.equal(linuxUpdate.files.find(file => file.relativePath === 'scripts/preflight.ts')?.status, 'foreign');
+
   assert.equal(preflightRuntimeStatus(folder, alternateCaseManaged, 'linux'), 'unmatched');
+  if (isCaseInsensitiveFs(root)) {
+    // preflightRuntimeStatus calls existsSync/readFileSync on entry.path directly, so mismatched disk vs receipt casing
+    // can only resolve when the host filesystem itself is case-insensitive.
+    assert.equal(preflightRuntimeStatus(folder, alternateCaseManaged, 'win32'), 'present');
+  }
 });

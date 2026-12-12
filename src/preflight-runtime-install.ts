@@ -203,6 +203,14 @@ export function preflightRuntimeFilesUnchanged(deployment: PreflightRuntimeDeplo
   return true;
 }
 
+/**
+ * True when no runtime write started or every file the deployment planned to write is still in its pre-write state.
+ * Shared across install and update flows to distinguish an untouched runtime folder from a partial write.
+ */
+export function isPreflightRuntimeUnchanged(deployment: PreflightRuntimeDeployment | undefined, writeStarted: boolean): boolean {
+  return !writeStarted || !deployment || preflightRuntimeFilesUnchanged(deployment);
+}
+
 /** One preview line for a planned preflight runtime file (ADR-014 D5, #265 H1). Pure formatting, shared by every host. */
 export function formatPreflightRuntimeFileLine(file: PreflightRuntimeFileDeployment): string {
   switch (file.status) {
@@ -388,8 +396,15 @@ function isInstalledRuntimeFolder(folder: string): boolean {
 }
 
 /** Folders whose receipt-owned runtime.json identifies them as an installed runtime folder. */
-function runtimeFoldersOf(owned: readonly ManagedFileEvidence[]): string[] {
-  return [...new Set(owned.filter(entry => basename(entry.path) === PREFLIGHT_RUNTIME_MANIFEST_PATH).map(entry => dirname(entry.path)))].sort();
+function runtimeFoldersOf(owned: readonly ManagedFileEvidence[], platform: NodeJS.Platform = process.platform): string[] {
+  const unique = new Map<string, string>();
+  for (const entry of owned) {
+    if (basename(entry.path) !== PREFLIGHT_RUNTIME_MANIFEST_PATH) continue;
+    const folder = dirname(entry.path);
+    const key = canonicalManagedPath(folder, platform);
+    if (!unique.has(key)) unique.set(key, folder);
+  }
+  return [...unique.values()].sort();
 }
 
 /** Every regular file under a directory. Symbolic links are reported as files and never followed. */
@@ -412,10 +427,10 @@ function isStrictlyInside(path: string, folder: string, platform: NodeJS.Platfor
  * parent up to the runtime folder (and the folder itself) must be a real directory, not a symbolic link or junction.
  * Returns false instead of throwing, so the caller can keep the item.
  */
-function runtimeRemovalPathIsSafe(path: string, leaf: 'file' | 'directory', folder: string): boolean {
+function runtimeRemovalPathIsSafe(path: string, leaf: 'file' | 'directory', folder: string, platform: NodeJS.Platform = process.platform): boolean {
   try {
     assertSafeFilesystemPath(path, leaf);
-    for (let dir = dirname(path); isStrictlyInside(dir, folder); dir = dirname(dir)) assertSafeFilesystemPath(dir, 'directory');
+    for (let dir = dirname(path); isStrictlyInside(dir, folder, platform); dir = dirname(dir)) assertSafeFilesystemPath(dir, 'directory');
     assertSafeFilesystemPath(folder, 'directory');
     return true;
   } catch {
@@ -431,7 +446,7 @@ function runtimeRemovalPathIsSafe(path: string, leaf: 'file' | 'directory', fold
  */
 export function planPreflightRuntimeUninstall(managedFiles: readonly ManagedFileEvidence[], platform: NodeJS.Platform = process.platform): PreflightRuntimeUninstallPlan {
   const owned = managedFiles.filter(entry => entry.kind === 'preflight-runtime');
-  const derived = runtimeFoldersOf(owned);
+  const derived = runtimeFoldersOf(owned, platform);
   const folders = derived.filter(isInstalledRuntimeFolder);
   const remove: { path: string; digest: string }[] = [];
   const kept: PreflightRuntimeKeep[] = [];
@@ -493,11 +508,11 @@ function removeEmptyDirectory(directory: string): boolean {
  * removal; a file that changed since planning is kept and reported, not removed. Directories are removed only when they
  * are empty after removal and lie strictly inside a planned installed runtime folder, which is also removed only when empty.
  */
-export function applyPreflightRuntimeUninstall(plan: PreflightRuntimeUninstallPlan): { removed: string[]; kept: PreflightRuntimeKeep[]; removedFolders: string[] } {
+export function applyPreflightRuntimeUninstall(plan: PreflightRuntimeUninstallPlan, platform: NodeJS.Platform = process.platform): { removed: string[]; kept: PreflightRuntimeKeep[]; removedFolders: string[] } {
   const removed: string[] = [];
   const kept = [...plan.kept];
   for (const file of plan.remove) {
-    const folder = plan.folders.find(candidate => isStrictlyInside(file.path, candidate));
+    const folder = plan.folders.find(candidate => isStrictlyInside(file.path, candidate, platform));
     try {
       const present = lstatSync(file.path, { throwIfNoEntry: false });
       if (!present) continue;
@@ -506,7 +521,7 @@ export function applyPreflightRuntimeUninstall(plan: PreflightRuntimeUninstallPl
         continue;
       }
       // Re-checked before unlink: a symbolic link or junction in the path, or a different file kind, keeps the item.
-      if (!runtimeRemovalPathIsSafe(file.path, 'file', folder) || !present.isFile() || present.isSymbolicLink() || sha256Hex(readFileSync(file.path)) !== file.digest) {
+      if (!runtimeRemovalPathIsSafe(file.path, 'file', folder, platform) || !present.isFile() || present.isSymbolicLink() || sha256Hex(readFileSync(file.path)) !== file.digest) {
         kept.push({ path: file.path, reason: 'changed before removal' });
         continue;
       }
@@ -518,20 +533,20 @@ export function applyPreflightRuntimeUninstall(plan: PreflightRuntimeUninstallPl
   }
   const removedFolders: string[] = [];
   for (const folder of plan.folders) {
-    const prefix = `${folder}${sep}`;
+    const canonicalPrefix = `${canonicalManagedPath(folder, platform)}${sep}`;
     const directories = new Set<string>();
     let removedFromFolder = false;
     for (const path of removed) {
-      if (!path.startsWith(prefix)) continue;
+      if (!canonicalManagedPath(path, platform).startsWith(canonicalPrefix)) continue;
       removedFromFolder = true;
-      for (let dir = dirname(path); dir.startsWith(prefix); dir = dirname(dir)) directories.add(dir);
+      for (let dir = dirname(path); canonicalManagedPath(dir, platform).startsWith(canonicalPrefix); dir = dirname(dir)) directories.add(dir);
     }
     // A runtime folder this uninstall did not empty (for example, one that was already empty) is left in place.
     if (!removedFromFolder) continue;
     for (const dir of [...directories].sort((a, b) => b.length - a.length)) {
-      if (runtimeRemovalPathIsSafe(dir, 'directory', folder)) removeEmptyDirectory(dir);
+      if (runtimeRemovalPathIsSafe(dir, 'directory', folder, platform)) removeEmptyDirectory(dir);
     }
-    if (runtimeRemovalPathIsSafe(folder, 'directory', folder) && removeEmptyDirectory(folder)) removedFolders.push(folder);
+    if (runtimeRemovalPathIsSafe(folder, 'directory', folder, platform) && removeEmptyDirectory(folder)) removedFolders.push(folder);
   }
   return { removed, kept, removedFolders };
 }

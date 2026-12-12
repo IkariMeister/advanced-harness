@@ -49,9 +49,9 @@ import { canonicalProcedurePath, discoverProcedureSkills, planProcedureDeploymen
 import {
   applyPreflightRuntimeDeployment,
   confirmPreflightRuntimeUpdate,
+  isPreflightRuntimeUnchanged,
   planPreflightRuntimeDeployment,
   preflightPreflightRuntimeDeployment,
-  preflightRuntimeFilesUnchanged,
   prepareOpenCodePreflightRuntime,
   type PreflightRuntimeFileDeployment
 } from './preflight-runtime-install.ts';
@@ -662,6 +662,12 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     preflightProcedureFiles(selectedSkillItems);
     for (const file of skillPlan) assertSafeFilesystemPath(file.path, 'file');
     if (runtimeChanged) preflightPreflightRuntimeDeployment(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates });
+    // ADR-014 D5: write runtime files before saving config and finalizing the successor receipt so a runtime write
+    // failure cannot leave Operator configuration pointing at a missing runtime.
+    if (runtimeChanged) {
+      runtimeWriteStarted = true;
+      runtimeWrittenCount = (deps.applyPreflightRuntime ?? applyPreflightRuntimeDeployment)(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths.length;
+    }
     if (configChanged) {
       backup = (deps.save ?? saveInstallation)(target, original, updated, backupParent);
     }
@@ -677,11 +683,6 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       );
     }
     if (selectedSkillItems.length) applyProcedureFiles(skillPlan, skillSelections, backupParent, path => output(`Procedure skill backup: ${path}`));
-    // ADR-014 D5: runtime files are written before finalizing the successor receipt, matching install.
-    if (runtimeChanged) {
-      runtimeWriteStarted = true;
-      runtimeWrittenCount = (deps.applyPreflightRuntime ?? applyPreflightRuntimeDeployment)(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths.length;
-    }
   } catch (err) {
     const configMatchesOriginal = (existsSync(target) ? readFileSync(target, 'utf8') : undefined) === original;
     const commandFilesUnchanged = selectedCommandItems.every(item => {
@@ -694,7 +695,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       const current = existsSync(file.path) ? readFileSync(file.path) : undefined;
       return file.status === 'current' ? current?.equals(file.content) : current === undefined ? file.current === undefined : file.current?.equals(current);
     });
-    const runtimeFilesUnchanged = !runtimeWriteStarted || preflightRuntimeFilesUnchanged(runtimeDeployment);
+    const runtimeFilesUnchanged = isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted);
     const skillFailureMayHaveBackupOrWrites = err instanceof Error && err.message.includes('Procedure skill deployment may be partial');
     if (configMatchesOriginal && commandFilesUnchanged && skillFilesUnchanged && runtimeFilesUnchanged && !skillFailureMayHaveBackupOrWrites) {
       recoverFailedSuccessor(pending, original);

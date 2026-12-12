@@ -5,11 +5,14 @@
 This is the single authoritative publication handoff contract. It is workflow
 guidance, not an enforced code gate. Installed preflight runtimes include a copy of
 [`docs/preflight.md`](#publication-handoff-and-manual-smoke) (`<runtime folder>/docs/preflight.md`),
-so installed role prompts read that installed guide and check the runtime version with
-`<preflight command> --version` without needing a harness checkout. When running from
-the harness checkout instead, use `docs/preflight.md` in the matching confirmed harness
-checkout. If the guide or version cannot be confirmed, stop and ask Lead; do not
-silently fetch another version. The link is repository navigation for the source tree;
+so installed role prompts read that installed guide and Operator runs
+`<preflight command> --version` and relays its output in the handoff without needing
+a harness checkout. Lead, Reviewer, and External compare that relayed `--version` output
+against `<runtime folder>/runtime.json` or the active install receipt `harnessVersion`
+without executing shell commands; QA and Reviewer never execute `--version` or the wrapper.
+When running from the harness checkout instead, use `docs/preflight.md` in the matching
+confirmed harness checkout. If the guide or version cannot be confirmed, stop and ask Lead;
+do not silently fetch another version. The link is repository navigation for the source tree;
 installed-role lookup must use the installed guide (or local confirmed checkout when
 running from a checkout) rather than this link target as a version-selection mechanism.
 
@@ -23,12 +26,15 @@ npm run harness:preflight -- --worktree <task-worktree-path> --base <confirmed-b
 ```
 
 A host that deploys the installed preflight runtime runs the installed form instead,
-`node "<runtime folder>/scripts/preflight.ts"` with the same arguments, and confirms its
-version with `node "<runtime folder>/scripts/preflight.ts" --version` without needing
-the harness checkout (see "Installed preflight runtime and update" below).
+`node "<runtime folder>/scripts/preflight.ts"` with the same arguments, and runs
+`node "<runtime folder>/scripts/preflight.ts" --version` to include the runtime version
+stamp in the handoff without needing the harness checkout (see "Installed preflight runtime
+and update" below).
 
-Operator relays the exact command, JSON, exit status, worktree, branch, HEAD, and
-working-change state. Reviewer and QA consume the handoff and do not run the
+Operator relays the exact command, `--version` output (when running an installed runtime),
+JSON, exit status, worktree, branch, HEAD, and working-change state. Lead and Reviewer compare
+the relayed `--version` output against `<runtime folder>/runtime.json` (or install receipt
+`harnessVersion`); Reviewer and QA consume the handoff and never run `--version` or the
 Git-backed wrapper. If shell is not offered, the command is denied, or its permission
 prompt is declined, report the exact outcome and escalate to Lead; do not bypass by
 another role or tool route. A human may run the exact command and provide an
