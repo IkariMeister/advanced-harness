@@ -77,8 +77,9 @@ test('child tiers accept a listed number or a tier name, Lead is not prompted, a
   });
   assert.equal(prompts.some(question => tierPrompt(question) === 'lead'), false);
   assert.ok(output.some(line => /Exact per-role model binding and model discovery are unsupported/.test(line)));
+  assert.ok(output.includes('\nRole tiers (harness-configured tiers; exact-ID Antigravity host acceptance and routing unverified):'));
   assert.ok(output.includes('  lead: inherit (session model)'));
-  assert.ok(output.includes('  qa (runtime tier pro, not changed by preferences): unconfigured'));
+  assert.ok(output.includes('  qa (harness-configured tier pro, not changed by preferences; exact-ID host acceptance and routing unverified): unconfigured'));
   const doctor = await diagnoseAntigravity({ project: box.project, home: box.home });
   assert.ok(doctor.notes.some(note => note.includes('planner=flash') && note.includes('qa=pro')), doctor.notes.join('\n'));
 });
