@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { askIntegrations, checkConnections, checkGh, configuredServers, discoveryPrompt, normalizedServer, parseIntegrations, updateConnectionConfig as updateConnections, updateIntegrationConfig as updateIntegrations, validateEndpoint, validateIntegrations, type IntegrationDraft, type IntegrationProfile } from '../src/integration-setup.ts';
 import { loadNativeDefinitions, nativeRoles, parseConfiguration, type ConfigSource } from '../src/native-installer.ts';
+import { reconcilePermissions, type PermissionRule } from '../src/permission-reconciliation.ts';
 
 const definitions = loadNativeDefinitions(fileURLToPath(new URL('../agents/', import.meta.url)));
 // These fixtures represent fresh native installation with attributable universal defaults.
@@ -369,4 +370,20 @@ test('gh runtime check queries Jira MCP only and retains backend-specific discov
   assert.match(discoveryPrompt(ghProfile), /GitHub uses gh CLI/);
   assert.match(discoveryPrompt(ghProfile), /Do not run gh yet/);
   assert.ok(!discoveryPrompt(ghProfile).includes('MCP alias undefined'));
+});
+
+test('updating an existing External install with prior * deny reconciles to * ask plus edit/subagent/skill denies without conflicts', () => {
+  const prior = [{ action: '*', resource: '*', effect: 'deny' as const }];
+  const desired = definitions.external.permissions as PermissionRule[];
+  const plan = reconcilePermissions({
+    existing: prior,
+    prior: prior.map(rule => ({ rule, sources: ['native:external'] })),
+    previousOrder: prior,
+    desired: desired.map(rule => ({ rule, sources: ['native:external'] })),
+    retiringSources: ['native:external'],
+  });
+  assert.ok(plan.rules.some(r => r.action === '*' && r.resource === '*' && r.effect === 'ask'));
+  assert.ok(plan.rules.some(r => r.action === 'edit' && r.resource === '*' && r.effect === 'deny'));
+  assert.ok(plan.rules.some(r => r.action === 'subagent' && r.resource === '*' && r.effect === 'deny'));
+  assert.ok(plan.rules.some(r => r.action === 'skill' && r.resource === '*' && r.effect === 'deny'));
 });

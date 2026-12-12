@@ -84,7 +84,7 @@ test('native operational roles expose shell and keep edit defaults role-scoped',
   assert.ok(hasRule('external', 'edit', '*', 'deny'));
   assert.ok(!permissionRules('external').some(rule => rule.action === 'edit' && rule.effect !== 'deny'), 'no later rule may re-allow edit for external');
   const figmaRule = permissionRules('external').findLast(rule => globMatch(rule.action, 'figma-dev-mode-mcp-server_get_code'));
-  assert.equal(figmaRule?.effect, 'ask', 'hyphenated figma-dev-mode-mcp-server tool resolves to ask');
+  assert.equal(figmaRule?.effect, 'ask', 'hyphenated figma-dev-mode-mcp-server tool resolves to ask via * ask catch-all / figma*');
 });
 
 test('External source permission exceptions are narrowly scoped and merge stays denied', () => {

@@ -450,7 +450,7 @@ test('skill.load normalizes, lowers, rejects mismatched bindings, and scopes ski
 });
 
 test('mcp.tool capability mapping is restricted to external and rejects malformed patterns', () => {
-  for (const bad of ['_*', 'a*b', '']) {
+  for (const bad of ['_*', 'a*b', '', 'shell*', 'skill*', 'edit*', 'read*']) {
     const res = normalizeOpenCodePolicy('external', [{ action: bad, resource: '*', effect: 'ask' }]);
     assert.equal(res.diagnostics[0]?.code, 'unknown-capability', `expected unknown-capability for ${JSON.stringify(bad)}`);
   }
