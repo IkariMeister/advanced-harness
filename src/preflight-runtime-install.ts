@@ -216,7 +216,7 @@ export function isPreflightRuntimeUnchanged(deployment: PreflightRuntimeDeployme
  * Names both the runtime folder and pending receipt path with concrete recovery steps.
  */
 export function formatPartialRuntimeRecoveryMessage(targetLabel: string, runtimeFolder: string, receiptPath: string): string {
-  return `${targetLabel} writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}. To recover: inspect ${runtimeFolder} (only unowned or modified files block a rerun), resolve the pending receipt at ${receiptPath} (see docs/installation.md), then rerun.`;
+  return `${targetLabel} writes may have partially succeeded; pending recovery evidence retained at ${receiptPath} (runtime folder: ${runtimeFolder}). The pending receipt blocks a rerun and needs manual handling before rerunning.`;
 }
 
 /** One preview line for a planned preflight runtime file (ADR-014 D5, #265 H1). Pure formatting, shared by every host. */

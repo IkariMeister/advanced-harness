@@ -1061,7 +1061,7 @@ export async function installCodex(options: {
   } catch (error) {
     // Runtime files are outside the rollback set, so if any runtime file was already written, keep pending evidence instead of rolling back.
     if (!isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted)) {
-      options.error(formatPartialRuntimeRecoveryMessage('Codex configuration, artifact, or preflight runtime', preflightRuntime!.folder, pending.path));
+      options.error(formatPartialRuntimeRecoveryMessage('Codex configuration, artifact, or preflight runtime', preflightRuntime?.folder ?? 'unknown', pending.path));
       throw error;
     }
     const restore =(path: string, before: string | undefined, expected: string): boolean => {

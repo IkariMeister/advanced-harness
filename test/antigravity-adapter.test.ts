@@ -1081,7 +1081,7 @@ test('Antigravity update runtime write failures roll back cleanly before write a
     }),
     /simulated mid-write I\/O error/
   );
-  assert.ok(partialErrors.some(line => line.includes('pending recovery evidence retained at')), partialErrors.join('\n'));
+  assert.ok(partialErrors.some(line => line.includes('pending recovery evidence retained at') && line.includes('needs manual handling before rerunning') && !line.includes('only unowned or modified files block a rerun')), partialErrors.join('\n'));
   assert.ok(readdirSync(partial.recovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(partial.recovery, file), 'utf8')).status === 'pending'));
 });
 
