@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { installCodex, planCodexUninstall } from '../src/codex-adapter.ts';
 import { preflightRuntimeFolder } from '../src/preflight-runtime-install.ts';
-import { recordThread } from '../src/codex-role-launcher.mjs';
+import { recordThread, threadTempName } from '../src/codex-role-launcher.mjs';
 import { effectiveReceiptHost } from '../src/installation-receipt.ts';
 import { saveInstallation } from '../src/native-installer.ts';
 import { discoverReceiptChain, readReceiptForRestore } from '../src/receipt-lineage.ts';
@@ -13,12 +13,15 @@ import { runUninstallFlow } from '../src/uninstall-cli-flow.ts';
 import { selectUninstallTarget, uninstallPruneRoot } from '../src/uninstall-target.ts';
 
 function sandbox(t: { after(fn: () => void): void }) {
-  const root = mkdtempSync(join(tmpdir(), 'codex-uninstall-'));
+  // Canonical root: on macOS the temp directory is reached through a symlink.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'codex-uninstall-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, 'home'); mkdirSync(home);
   return { root, home, codex: join(home, '.codex'), recovery: join(root, 'recovery'), output: [] as string[], errors: [] as string[] };
 }
 type Box = ReturnType<typeof sandbox>;
+// Absolute on this platform: the launcher accepts only absolute Implementer paths.
+const fixtureIdentity = { top: join(tmpdir(), 'fixture', 'worktree'), gitDir: join(tmpdir(), 'fixture', 'repo', '.git', 'worktrees', 'wt'), commonDir: join(tmpdir(), 'fixture', 'repo', '.git') };
 
 const install = async (box: Box, mcp = '', tools = '') => {
   const ask = async (question: string) => question.startsWith('Existing Codex MCP server') ? mcp
@@ -72,6 +75,52 @@ test('Codex uninstall restores a pre-existing config.toml and AGENTS.md byte for
   assert.equal(readFileSync(join(box.codex, 'AGENTS.md'), 'utf8'), '# Personal Codex notes\n');
   assert.deepEqual(readdirSync(box.codex).sort(), ['AGENTS.md', 'config.toml'], 'profiles, launcher, schema, rules and state are removed');
   assert.equal(existsSync(join(box.home, '.agents', 'skills')), false, 'installer-created skill directories are pruned');
+});
+
+test('Codex uninstall backs up recognized legacy/new thread records and preserves unexpected entries', async t => {
+  const box = sandbox(t);
+  await install(box);
+  const threads = join(box.codex, 'advanced-harness', 'role-threads');
+  mkdirSync(threads, { recursive: true });
+  writeFileSync(join(threads, 'thread-old'), 'reviewer\n');
+  const implementerRecord = JSON.stringify({ role: 'implementer', worktree: fixtureIdentity.top, gitDir: fixtureIdentity.gitDir, commonDir: fixtureIdentity.commonDir }) + '\n';
+  writeFileSync(join(threads, 'thread-new'), implementerRecord);
+  writeFileSync(join(threads, 'thread-ambiguous'), JSON.stringify({ role: 'reviewer', note: 'user data' }) + '\n');
+  writeFileSync(join(threads, 'notes.txt'), 'preserve me');
+  assert.equal(await uninstall(box), 0, box.errors.join('\n'));
+  assert.equal(existsSync(join(threads, 'notes.txt')), true);
+  assert.equal(readFileSync(join(threads, 'notes.txt'), 'utf8'), 'preserve me');
+  assert.equal(readFileSync(join(threads, 'thread-ambiguous'), 'utf8'), JSON.stringify({ role: 'reviewer', note: 'user data' }) + '\n');
+  assert.equal(existsSync(join(threads, 'thread-old')), false, 'thread-old was removed from role-threads');
+  assert.equal(existsSync(join(threads, 'thread-new')), false, 'thread-new was removed from role-threads');
+  const backupLine = box.output.find(line => line.startsWith('Private backup of role thread bindings: '));
+  assert.ok(backupLine, box.output.join('\n'));
+  const backup = backupLine.slice('Private backup of role thread bindings: '.length);
+  assert.equal(readFileSync(join(backup, 'thread-old'), 'utf8'), 'reviewer\n');
+  assert.equal(readFileSync(join(backup, 'thread-new'), 'utf8'), implementerRecord);
+  assert.equal(existsSync(join(backup, 'thread-ambiguous')), false, 'entries that are kept are not backed up as bindings');
+});
+
+test('Codex uninstall keeps thread files the launcher would not accept, and reports each one (P270-04, P270-05)', async t => {
+  const box = sandbox(t);
+  await install(box);
+  const threads = join(box.codex, 'advanced-harness', 'role-threads');
+  recordThread(threads, 'thread-1', 'reviewer');
+  const kept: Record<string, string> = {
+    'thread-quoted': '"reviewer"\n',
+    'thread-object': '{"role":"reviewer"}\n',
+    'thread-lead': 'lead\n',
+    'thread-relative': JSON.stringify({ role: 'implementer', worktree: 'relative', gitDir: 'relative/wt', commonDir: 'relative' }) + '\n',
+    '.tmp-123-abc': 'reviewer\n',
+    [threadTempName()]: 'reviewer\n',
+  };
+  for (const [name, contents] of Object.entries(kept)) writeFileSync(join(threads, name), contents);
+  assert.equal(await uninstall(box), 0, box.errors.join('\n'));
+  assert.equal(existsSync(join(threads, 'thread-1')), false, 'the recognized binding is removed');
+  for (const [name, contents] of Object.entries(kept)) {
+    assert.equal(readFileSync(join(threads, name), 'utf8'), contents, `${name} is left as found`);
+    assert.ok(box.output.some(line => line.startsWith(`Kept ${join(threads, name)}`)), `${name} is reported as kept`);
+  }
 });
 
 test('MCP servers named like Object.prototype members keep their own records through update and uninstall', async t => {
@@ -155,7 +204,7 @@ test('Codex uninstall also removes the launcher thread bindings and their empty 
   const box = sandbox(t);
   await install(box);
   const bindings = join(box.codex, 'advanced-harness', 'role-threads');
-  recordThread(bindings, 'thread-1', 'implementer');
+  recordThread(bindings, 'thread-1', 'implementer', fixtureIdentity);
   recordThread(bindings, 'thread-2', 'reviewer');
   assert.equal(await uninstall(box), 0, box.errors.join('\n'));
   assert.equal(existsSync(bindings), false);
@@ -185,7 +234,7 @@ test('Codex uninstall keeps and reports files in the bindings directory that are
   const box = sandbox(t);
   await install(box);
   const bindings = join(box.codex, 'advanced-harness', 'role-threads');
-  recordThread(bindings, 'thread-1', 'implementer');
+  recordThread(bindings, 'thread-1', 'implementer', fixtureIdentity);
   writeFileSync(join(bindings, 'notes.txt'), 'mine\n');
   writeFileSync(join(bindings, 'thread-2'), 'not-a-role\n');
   assert.equal(await uninstall(box), 0, box.errors.join('\n'));
@@ -203,7 +252,7 @@ test('a binding changed after review stops the Codex step before any write', asy
   await install(box);
   const target = selectUninstallTarget({ host: 'codex', scope: 'global', home: box.home, cwd: box.root });
   const bindings = join(box.codex, 'advanced-harness', 'role-threads');
-  recordThread(bindings, 'thread-1', 'implementer');
+  recordThread(bindings, 'thread-1', 'implementer', fixtureIdentity);
   const step = planCodexUninstall(target, box.recovery);
   writeFileSync(join(bindings, 'thread-1'), 'reviewer\n');
   const config = readFileSync(join(box.codex, 'config.toml'), 'utf8');
@@ -218,7 +267,7 @@ test('a failed Codex step keeps the state manifest, reports completed work and b
   await install(box);
   const target = selectUninstallTarget({ host: 'codex', scope: 'global', home: box.home, cwd: box.root });
   const bindings = join(box.codex, 'advanced-harness', 'role-threads');
-  recordThread(bindings, 'thread-1', 'implementer');
+  recordThread(bindings, 'thread-1', 'implementer', fixtureIdentity);
   recordThread(bindings, 'thread-2', 'reviewer');
   const config = readFileSync(join(box.codex, 'config.toml'), 'utf8');
   let calls = 0;
@@ -515,7 +564,7 @@ test('a binding directory replaced by a link is refused, leaving its destination
   await install(box);
   const target = selectUninstallTarget({ host: 'codex', scope: 'global', home: box.home, cwd: box.root });
   const threads = join(box.codex, 'advanced-harness', 'role-threads');
-  recordThread(threads, 'thread-1', 'implementer');
+  recordThread(threads, 'thread-1', 'implementer', fixtureIdentity);
   const step = planCodexUninstall(target, box.recovery);
   const outside = join(box.root, 'outside-threads');
   mkdirSync(outside);

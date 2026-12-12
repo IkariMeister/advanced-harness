@@ -113,3 +113,9 @@ from other projects do not apply unless the glossary adopts them.
   generic user directories. Validate declarative `tools` allowlists against the exact
   expected per-role set, and detect legacy Lead rules by structural markers rather than
   bare command names that may appear in negative prose.
+
+## Documentation and ADRs
+
+- In Markdown prose and command fences, `npm run docs:check` validates backticked paths starting with repository top-level directories (`docs/`, `agents/`, `commands/`, `skills/`, `src/`, `test/`, `scripts/`, `smoke/`, `e2e/`, `.github/`) against existing repo files. Prefix generated install-time paths that do not exist in the repo (such as `./scripts/antigravity-merge-guard.mjs` or `<plugin_dir>/scripts/antigravity-merge-guard.mjs`) or place them in a non-command fence such as `json`.
+- Before numbering a new ADR, inspect open pull requests for `docs/adr/` files so concurrent PRs do not claim colliding ADR numbers.
+- After rebasing or otherwise rewriting commits on a branch that changes a knowledge bundle source (`docs/glossary.md`, ADR-003, or `docs/opencode-native-workflow.md`) or a document those sources link to, rerun `npm run knowledge:generate` on a clean tree and commit the result. The bundle pins source links to commit SHAs (see `docs/knowledge-bundle-generation.md`).

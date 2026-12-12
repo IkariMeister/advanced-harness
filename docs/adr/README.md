@@ -18,6 +18,8 @@ This directory contains proposed and accepted architecture decisions for Advance
 | [ADR-012](0012-evaluation-runner-bindings-and-outcome-model.md) | Evaluation Runner Bindings and Outcome Model | Proposed | EDD evaluation runner: scenario bindings, evaluation outcomes, repeatability, and isolation evidence |
 | [ADR-013](0013-claude-code-external-mcp-exposure.md) | Expose MCP Tools to External Only on Claude Code Through Installer-Selected Server Prefixes | Proposed | Claude Code MCP exposure for the External role, selected at install (#279) |
 | [ADR-014](0014-self-contained-installed-preflight-runtime.md) | Self-Contained Installed Preflight Runtime | Proposed | Where installed preflight runs from: a receipt-managed runtime copied at install |
+| [ADR-015](0015-codex-implementer-linked-worktree-boundary.md) | Bind Codex Implementer to a Linked Worktree | Proposed | Implementer launch directory and resume identity boundary |
+| [ADR-017](0017-antigravity-native-plugin-packaging.md) | Package Google Antigravity Installation as a Native Plugin | Proposed | Native Antigravity plugin packaging vs. loose-file installation, coexistence, hooks, migration, and rollback |
 
 The November 2026 ADR review took place on 2026-11-15; ADR-004, ADR-007, and ADR-008 were accepted on 2026-11-16.
 
