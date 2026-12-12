@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -70,6 +70,7 @@ export interface AntigravityAdapterInstallOptions {
 export interface AntigravityDoctorResult {
   ok: boolean;
   issues: string[];
+  warnings?: string[];
   notes: string[];
 }
 
@@ -760,8 +761,62 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   return 0;
 }
 
+const ANTIGRAVITY_RULES_TOKEN_BUDGET = 20_000;
+const ANTIGRAVITY_RULES_WARN_THRESHOLD = 16_000;
+const ANTIGRAVITY_BYTES_PER_TOKEN = 4;
+
+/**
+ * Estimates combined always-on rule size against Antigravity's 20,000-token defaultRulesBudget
+ * without modifying files or making network calls.
+ */
+function checkAntigravityRulesBudget(options: {
+  project?: string | undefined;
+  globalDir: string;
+  scope?: 'global' | 'project' | undefined;
+}): string | undefined {
+  const candidates: string[] = [];
+  if (options.project && options.scope !== 'global') {
+    candidates.push(join(options.project, 'AGENTS.md'), join(options.project, 'GEMINI.md'));
+    const projectRulesDir = join(options.project, '.agents', 'rules');
+    if (existsSync(projectRulesDir)) {
+      for (const entry of readdirSync(projectRulesDir).sort()) {
+        if (entry.endsWith('.md')) candidates.push(join(projectRulesDir, entry));
+      }
+    }
+  }
+  if (options.scope !== 'project') {
+    const globalRulesDir = join(options.globalDir, 'rules');
+    if (existsSync(globalRulesDir)) {
+      for (const entry of readdirSync(globalRulesDir).sort()) {
+        if (entry.endsWith('.md')) candidates.push(join(globalRulesDir, entry));
+      }
+    }
+  }
+
+  let totalBytes = 0;
+  let fileCount = 0;
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    const stat = statSync(filePath);
+    if (!stat.isFile()) continue;
+    totalBytes += stat.size;
+    fileCount += 1;
+  }
+
+  if (fileCount === 0) return undefined;
+  const estimatedTokens = Math.ceil(totalBytes / ANTIGRAVITY_BYTES_PER_TOKEN);
+  if (estimatedTokens >= ANTIGRAVITY_RULES_TOKEN_BUDGET) {
+    return `Combined always-on rules (~${estimatedTokens.toLocaleString('en-US')} estimated tokens across ${fileCount} file(s), ${totalBytes.toLocaleString('en-US')} bytes) exceed Antigravity's 20,000-token defaultRulesBudget; over-budget rules may be demoted to file-path pointers.`;
+  }
+  if (estimatedTokens >= ANTIGRAVITY_RULES_WARN_THRESHOLD) {
+    return `Combined always-on rules (~${estimatedTokens.toLocaleString('en-US')} estimated tokens across ${fileCount} file(s), ${totalBytes.toLocaleString('en-US')} bytes) approach Antigravity's 20,000-token defaultRulesBudget; over-budget rules may be demoted to file-path pointers.`;
+  }
+  return undefined;
+}
+
 export async function diagnoseAntigravity(options: { project?: string | undefined; globalDirectory?: string | undefined; home?: string | undefined; platform?: NodeJS.Platform | undefined; scope?: 'global' | 'project' | undefined }): Promise<AntigravityDoctorResult> {
   const issues: string[] = [];
+  const warnings: string[] = [];
   const notes: string[] = [];
   const platform = options.platform ?? process.platform;
   const home = options.home ?? process.env.USERPROFILE ?? process.env.HOME ?? '';
@@ -972,6 +1027,9 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
     }
   }
 
+  const budgetWarning = checkAntigravityRulesBudget({ project, globalDir, scope: options.scope });
+  if (budgetWarning) warnings.push(budgetWarning);
+
   notes.push('Declarative subagent tool allowlists and role boundaries are unverified until tested live in Antigravity.');
   notes.push('PreToolUse hook guards direct run_command calls; subshells, aliases, or separate processes are not sandboxed.');
   notes.push('Interactive skill execution and hook enforcement are unverified until tested live in TUI.');
@@ -979,6 +1037,7 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
   return {
     ok: issues.length === 0,
     issues,
+    ...(warnings.length ? { warnings } : {}),
     notes,
   };
 }
