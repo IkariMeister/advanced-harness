@@ -130,6 +130,15 @@ policy:
       binding:
         host: opencode
         action: skill
+    - capability: skill.load
+      resource:
+        kind: native-pattern
+        host: opencode
+        value: harness-procedure-no-ai-slop
+      effect: allow
+      binding:
+        host: opencode
+        action: skill
 ---
 
 Review the human-approved implementation for correctness, regressions, maintainability,
