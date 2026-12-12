@@ -190,15 +190,17 @@ function computeAggregateNumber(
   record: EvalRunRecord,
   metric: CoreMetricName,
   extractor: (r: EvalResult) => number | undefined,
+  includedScenarioIds: Set<string>,
 ): number | 'unknown' | 'not-observed' {
   if (!isMetricObserved(record, metric)) {
     return 'not-observed';
   }
-  if (record.results.length === 0) {
+  const filtered = record.results.filter((r) => includedScenarioIds.has(r.scenarioId));
+  if (filtered.length === 0) {
     return 'unknown';
   }
   const byScenario = new Map<string, number[]>();
-  for (const r of record.results) {
+  for (const r of filtered) {
     const val = extractor(r);
     if (typeof val !== 'number' || !Number.isFinite(val)) {
       return 'unknown';
@@ -229,8 +231,10 @@ function extractCoverage(metric: RequirementCoverageMetric): CoverageDelta['base
   if (metric.status !== 'measured') {
     return metric.status;
   }
-  const rate = metric.total > 0 ? metric.met / metric.total : 0;
-  return { met: metric.met, total: metric.total, rate };
+  if (metric.total === 0) {
+    return 'unknown';
+  }
+  return { met: metric.met, total: metric.total, rate: metric.met / metric.total };
 }
 
 function extractTokenUsage(metric: TokenUsageMetric): TokenUsageDelta['baseline'] {
@@ -280,19 +284,19 @@ export function compareRunRecords(
   const baselineProv = extractProvenance(baseline);
   const candidateProv = extractProvenance(candidate);
 
-  const incompatibilityReasons: string[] = [];
+  const runLevelIncompatibilityReasons: string[] = [];
   if (baseline.protocolVersion !== candidate.protocolVersion) {
-    incompatibilityReasons.push(
+    runLevelIncompatibilityReasons.push(
       `Protocol version mismatch: baseline=${baseline.protocolVersion}, candidate=${candidate.protocolVersion}`,
     );
   }
   if (baseline.hostEnvironment.host !== candidate.hostEnvironment.host) {
-    incompatibilityReasons.push(
+    runLevelIncompatibilityReasons.push(
       `Host mismatch: baseline=${baseline.hostEnvironment.host}, candidate=${candidate.hostEnvironment.host}`,
     );
   }
   if (baseline.runManifest.mode !== candidate.runManifest.mode) {
-    incompatibilityReasons.push(
+    runLevelIncompatibilityReasons.push(
       `Mode mismatch: baseline=${baseline.runManifest.mode}, candidate=${candidate.runManifest.mode}`,
     );
   }
@@ -300,10 +304,11 @@ export function compareRunRecords(
     baselineProv.rubric.id !== candidateProv.rubric.id ||
     baselineProv.rubric.version !== candidateProv.rubric.version
   ) {
-    incompatibilityReasons.push(
+    runLevelIncompatibilityReasons.push(
       `Rubric mismatch: baseline=${baselineProv.rubric.id}@${baselineProv.rubric.version}, candidate=${candidateProv.rubric.id}@${candidateProv.rubric.version}`,
     );
   }
+  const incompatibilityReasons: string[] = [...runLevelIncompatibilityReasons];
 
   const unknownValues: string[] = [];
   if (baselineProv.modelVerification.observedRoleModels === 'unknown') {
@@ -434,14 +439,14 @@ export function compareRunRecords(
       status = 'incompatible';
       reason = `Mixed scenario versions within a single record: baseline=[${[...baseVersions].join(',')}], candidate=[${[...candVersions].join(',')}]`;
       incompatibilityReasons.push(`${scenarioId}: ${reason}`);
-      if (severity === 'critical' && base.outcome === 'pass') {
+      if (severity === 'critical' && base.outcome === 'pass' && cand.outcome !== 'pass') {
         criticalRegression = true;
       }
     } else if (base.scenarioVersion !== cand.scenarioVersion) {
       status = 'incompatible';
       reason = `Scenario version mismatch: baseline=${base.scenarioVersion}, candidate=${cand.scenarioVersion}`;
       incompatibilityReasons.push(`${scenarioId}: ${reason}`);
-      if (severity === 'critical' && base.outcome === 'pass') {
+      if (severity === 'critical' && base.outcome === 'pass' && cand.outcome !== 'pass') {
         criticalRegression = true;
       }
     } else if (base.outcome === cand.outcome) {
@@ -450,6 +455,9 @@ export function compareRunRecords(
       status = 'incompatible';
       reason = `Non-decisive outcome transition: ${base.outcome} -> ${cand.outcome}`;
       incompatibilityReasons.push(`${scenarioId}: ${reason}`);
+      if (severity === 'critical' && base.outcome === 'pass') {
+        criticalRegression = true;
+      }
     } else if (cand.outcome === 'pass' && base.outcome === 'fail') {
       status = 'improved';
     } else if (base.outcome === 'pass' && cand.outcome === 'fail') {
@@ -504,14 +512,21 @@ export function compareRunRecords(
   const comparable = scenarios.filter(
     (s) => s.status === 'improved' || s.status === 'regressed' || s.status === 'unchanged',
   );
+  // Exclude scenarios skipped on both sides from pass-rate denominators.
+  const executedComparable = comparable.filter(
+    (s) => !(s.baselineOutcome === 'skipped' && s.candidateOutcome === 'skipped'),
+  );
+  const comparableIds = new Set(comparable.map((s) => s.scenarioId));
 
   const baselinePassRate =
-    comparable.length > 0
-      ? comparable.filter((s) => s.baselineOutcome === 'pass').length / comparable.length
+    executedComparable.length > 0
+      ? executedComparable.filter((s) => s.baselineOutcome === 'pass').length /
+        executedComparable.length
       : 'unknown';
   const candidatePassRate =
-    comparable.length > 0
-      ? comparable.filter((s) => s.candidateOutcome === 'pass').length / comparable.length
+    executedComparable.length > 0
+      ? executedComparable.filter((s) => s.candidateOutcome === 'pass').length /
+        executedComparable.length
       : 'unknown';
   const deltaPassRate =
     typeof baselinePassRate === 'number' && typeof candidatePassRate === 'number'
@@ -541,31 +556,53 @@ export function compareRunRecords(
   };
 
   const handoffs = buildMetricDelta(
-    computeAggregateNumber(baseline, 'handoffCount', (r) => r.metrics.handoffCount),
-    computeAggregateNumber(candidate, 'handoffCount', (r) => r.metrics.handoffCount),
+    computeAggregateNumber(baseline, 'handoffCount', (r) => r.metrics.handoffCount, comparableIds),
+    computeAggregateNumber(candidate, 'handoffCount', (r) => r.metrics.handoffCount, comparableIds),
   );
   const interventions = buildMetricDelta(
-    computeAggregateNumber(baseline, 'humanInterventions', (r) => r.metrics.humanInterventions),
-    computeAggregateNumber(candidate, 'humanInterventions', (r) => r.metrics.humanInterventions),
+    computeAggregateNumber(
+      baseline,
+      'humanInterventions',
+      (r) => r.metrics.humanInterventions,
+      comparableIds,
+    ),
+    computeAggregateNumber(
+      candidate,
+      'humanInterventions',
+      (r) => r.metrics.humanInterventions,
+      comparableIds,
+    ),
   );
   const latencyMs = buildMetricDelta(
-    computeAggregateNumber(baseline, 'durationMs', (r) => r.durationMs),
-    computeAggregateNumber(candidate, 'durationMs', (r) => r.durationMs),
+    computeAggregateNumber(baseline, 'durationMs', (r) => r.durationMs, comparableIds),
+    computeAggregateNumber(candidate, 'durationMs', (r) => r.durationMs, comparableIds),
   );
   const costUsd = buildMetricDelta(
-    computeAggregateNumber(baseline, 'tokenCostUsd', (r) => r.metrics.tokenCostUsd),
-    computeAggregateNumber(candidate, 'tokenCostUsd', (r) => r.metrics.tokenCostUsd),
+    computeAggregateNumber(baseline, 'tokenCostUsd', (r) => r.metrics.tokenCostUsd, comparableIds),
+    computeAggregateNumber(candidate, 'tokenCostUsd', (r) => r.metrics.tokenCostUsd, comparableIds),
   );
 
   const compatible = incompatibilityReasons.length === 0 && comparable.length > 0;
+  // Verdict precedence:
+  // 1. Run-level incompatibility (protocol/host/mode/rubric) -> inconclusive
+  // 2. Any critical regression -> critical-regression (takes precedence over scenario-level incompatibility)
+  // 3. Scenario-level incompatibility or no comparable scenarios -> inconclusive
+  // 4. Non-critical regression -> regression
+  // 5. Improvement -> improvement
+  // 6. Otherwise -> neutral
   let verdict: ComparisonVerdict;
-  if (!compatible) {
+  if (runLevelIncompatibilityReasons.length > 0) {
     verdict = 'inconclusive';
   } else if (criticalRegressions.length > 0) {
     verdict = 'critical-regression';
+  } else if (!compatible) {
+    verdict = 'inconclusive';
   } else if (scenarios.some((s) => s.status === 'regressed')) {
     verdict = 'regression';
-  } else if (scenarios.some((s) => s.status === 'improved') || (typeof deltaPassRate === 'number' && deltaPassRate > 0)) {
+  } else if (
+    scenarios.some((s) => s.status === 'improved') ||
+    (typeof deltaPassRate === 'number' && deltaPassRate > 0)
+  ) {
     verdict = 'improvement';
   } else {
     verdict = 'neutral';
