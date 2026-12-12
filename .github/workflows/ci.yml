@@ -329,7 +329,7 @@ jobs:
             set -euo pipefail
             ip link set lo up
             exec sudo -n -u "$1" env \
-              "HARNESS_E2E_OPENCODE=$2" HARNESS_E2E_NETNS=1 \
+              "HARNESS_E2E_OPENCODE=/nonexistent/opencode" HARNESS_E2E_NETNS=1 \
               "PATH=$3" "HOME=$4" \
               "$5" run eval:opencode -- --set development --repeat 2 --out "$6"
           ' bash "$runner_user" "$HARNESS_E2E_OPENCODE" "$PATH" "$HOME" "$npm_bin" "$eval_out"
