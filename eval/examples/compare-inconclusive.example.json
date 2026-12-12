@@ -16,13 +16,13 @@
     "host": "opencode",
     "hostVersion": "2.3.0",
     "os": "Ubuntu 24.04 (WSL2 Linux 6.6.114.1, rootless unshare -rn)",
-    "networkEnforcement": "netns",
-    "hermetic": true,
+    "networkEnforcement": "not-applicable",
+    "hermetic": false,
     "notes": "SYNTHETIC EXAMPLE derived from bh051-eight-role-opencode-deterministic-2026-11-21. Synthetic inconclusive candidate: rubricVersion changed to 2.0.0 against the committed eight-role baseline."
   },
   "modelVerification": {
     "status": "loopback-fixture",
-    "evidence": "OpenCode 2.3.0 ran against the local 127.0.0.1 loopback model fixture (provider harness-loopback). Requests are attributed by bare model ID only; no live model inference, entitlement, or token cost was executed.",
+    "evidence": "SYNTHETIC EXAMPLE: derived from bh051-eight-role-opencode-deterministic-2026-11-21; no live or loopback binary was executed for this synthetic record.",
     "observedRoleModels": {
       "lead": "lead",
       "operator": "operator",
