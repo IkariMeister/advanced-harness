@@ -775,41 +775,56 @@ function checkAntigravityRulesBudget(options: {
   scope?: 'global' | 'project' | undefined;
 }): string | undefined {
   const candidates: string[] = [];
+  let incomplete = false;
+
+  const collectRulesDir = (rulesDir: string) => {
+    if (!existsSync(rulesDir)) return;
+    try {
+      for (const entry of readdirSync(rulesDir).sort()) {
+        if (entry.endsWith('.md')) candidates.push(join(rulesDir, entry));
+      }
+    } catch {
+      incomplete = true;
+    }
+  };
+
   if (options.project && options.scope !== 'global') {
     candidates.push(join(options.project, 'AGENTS.md'), join(options.project, 'GEMINI.md'));
-    const projectRulesDir = join(options.project, '.agents', 'rules');
-    if (existsSync(projectRulesDir)) {
-      for (const entry of readdirSync(projectRulesDir).sort()) {
-        if (entry.endsWith('.md')) candidates.push(join(projectRulesDir, entry));
-      }
-    }
+    collectRulesDir(join(options.project, '.agents', 'rules'));
   }
   if (options.scope !== 'project') {
-    const globalRulesDir = join(options.globalDir, 'rules');
-    if (existsSync(globalRulesDir)) {
-      for (const entry of readdirSync(globalRulesDir).sort()) {
-        if (entry.endsWith('.md')) candidates.push(join(globalRulesDir, entry));
-      }
-    }
+    collectRulesDir(join(options.globalDir, 'rules'));
   }
 
   let totalBytes = 0;
   let fileCount = 0;
   for (const filePath of candidates) {
     if (!existsSync(filePath)) continue;
-    const stat = statSync(filePath);
-    if (!stat.isFile()) continue;
-    totalBytes += stat.size;
-    fileCount += 1;
+    try {
+      const stat = statSync(filePath);
+      if (!stat.isFile()) continue;
+      totalBytes += stat.size;
+      fileCount += 1;
+    } catch {
+      incomplete = true;
+    }
   }
 
-  if (fileCount === 0) return undefined;
+  if (fileCount === 0) {
+    return incomplete
+      ? 'Aggregate always-on rules budget estimate is incomplete because one or more rule paths could not be inspected.'
+      : undefined;
+  }
   const estimatedTokens = Math.ceil(totalBytes / ANTIGRAVITY_BYTES_PER_TOKEN);
+  const incompleteSuffix = incomplete ? ' (estimate is incomplete because one or more rule paths could not be inspected)' : '';
   if (estimatedTokens >= ANTIGRAVITY_RULES_TOKEN_BUDGET) {
-    return `Combined always-on rules (~${estimatedTokens.toLocaleString('en-US')} estimated tokens across ${fileCount} file(s), ${totalBytes.toLocaleString('en-US')} bytes) exceed Antigravity's 20,000-token defaultRulesBudget; over-budget rules may be demoted to file-path pointers.`;
+    return `Combined always-on rules (~${estimatedTokens.toLocaleString('en-US')} estimated tokens across ${fileCount} file(s), ${totalBytes.toLocaleString('en-US')} bytes) exceed Antigravity's 20,000-token defaultRulesBudget${incompleteSuffix}; over-budget rules may be demoted to file-path pointers.`;
   }
   if (estimatedTokens >= ANTIGRAVITY_RULES_WARN_THRESHOLD) {
-    return `Combined always-on rules (~${estimatedTokens.toLocaleString('en-US')} estimated tokens across ${fileCount} file(s), ${totalBytes.toLocaleString('en-US')} bytes) approach Antigravity's 20,000-token defaultRulesBudget; over-budget rules may be demoted to file-path pointers.`;
+    return `Combined always-on rules (~${estimatedTokens.toLocaleString('en-US')} estimated tokens across ${fileCount} file(s), ${totalBytes.toLocaleString('en-US')} bytes) approach Antigravity's 20,000-token defaultRulesBudget${incompleteSuffix}; over-budget rules may be demoted to file-path pointers.`;
+  }
+  if (incomplete) {
+    return 'Aggregate always-on rules budget estimate is incomplete because one or more rule paths could not be inspected.';
   }
   return undefined;
 }
