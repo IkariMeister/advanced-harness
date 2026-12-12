@@ -87,9 +87,10 @@ Accepting this ADR does not change tooling, roles, permissions, or defaults, and
 
 Open items:
 
-- Shared-agents Codex installs receive no runtime (`{{harness-preflight}}` stays `npm run harness:preflight --` from the confirmed harness checkout); self-contained support is a follow-up.
 - Claude Code preflight permission rules are not added; the installed command runs at Claude Code's default Bash prompt.
 - On runtime replacement decline, all four hosts exit `0`.
+
+Decided (#278): shared-agents Codex installs get no runtime, and `{{harness-preflight}}` stays `npm run harness:preflight --` from the confirmed harness checkout. The CLI never selects shared-agents mode: `harness:install --host codex` and `harness:update --host codex` always pass role-process mode (`installCodexFromOptions` in `src/host-registry.ts`), so shared-agents mode is reachable only through direct `installCodex` calls. Updating a legacy global shared-agents install with `harness:update --host codex` converts it to role-process mode and writes the runtime, because the adapter writes `mode: 'role-processes'` and plans the runtime whatever the prior state (`src/codex-adapter.ts`; regression test in `test/codex-adapter.test.ts`). A legacy shared-agents install that is neither updated nor reinstalled keeps the checkout command.
 
 ## Reconsideration
 
@@ -98,13 +99,15 @@ Reopen this decision when one of these is observed:
 - the copied set grows beyond the refactored minimal set in D1 (any change to that set needs a new human decision), or a test or recorded use shows the copy drifting from the checkout source;
 - an install runs a runtime that does not match its receipt or the installed prompts, and the manifest check does not catch it;
 - path-specific permission patterns cannot be matched reliably on a supported host, so the fail-closed rule cannot be met;
-- the human approves a package or bin route (Option C), or decides that installs must keep depending on the checkout for more than install and update.
+- the human approves a package or bin route (Option C), or decides that installs must keep depending on the checkout for more than install and update; or
+- shared-agents Codex mode becomes reachable from the CLI again (`harness:install` or `harness:update`), because the Adoption decision for shared-agents installs relies on the CLI always selecting role-process mode.
 
 This ADR is reviewed at each milestone close.
 
 ## References
 
 - Issue #265: installed preflight depends on the harness checkout.
+- Issue #278: shared-agents Codex installs do not deploy the installed preflight runtime.
 - [ADR-004: Keep the Canonical Checkout Read-Only Except for Remote Updates](0004-canonical-checkout-remote-updates-only.md)
 - [ADR-005: Give Operator Bash on Claude Code With Advisory Remote-Git Denies](0005-claude-code-operator-bash.md)
 - [ADR-006: Run Codex Operator and External Outside the Sandbox](0006-codex-operator-external-full-access.md)

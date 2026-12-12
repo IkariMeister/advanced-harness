@@ -755,6 +755,10 @@ test('Codex global install writes the codex-global preflight runtime with digest
   }
   assert.equal(readFileSync(join(folder, 'runtime.json'), 'utf8'), plan.runtimeJson);
   assert.ok(output.some(line => line.startsWith('Preflight runtime written:')), output.join('\n'));
+  // The CLI flow installs role-process mode, so the installed Operator profile names the runtime command (#278).
+  const operator = readFileSync(join(home, '.codex', 'harness-operator.config.toml'), 'utf8');
+  assert.ok(operator.includes(JSON.stringify(`node "${folder}/scripts/preflight.ts"`).slice(1, -1)), 'the installed Operator profile names the runtime command');
+  assert.ok(!operator.includes('npm run harness:preflight'), 'no checkout command remains in the installed Operator profile');
 });
 
 test('Codex project-scope install and update exit 2 with no writes and no project runtime folder (ADR-014 D2, #265 U3.4)', async t => {
@@ -929,6 +933,26 @@ test('Codex role prompts name the installed Operator command, and the role-proce
   assert.ok(!operator.includes('npm run harness:preflight'), 'no checkout command remains in the Operator profile');
   const doctor = await diagnoseCodex({ home });
   assert.equal(doctor.ok, true, doctor.issues.join('\n'));
+});
+
+test('Codex harness:update converts a legacy shared-agents global install to role-process mode and deploys the runtime (#278)', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'codex-shared-legacy-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const home = join(root, 'home'), recovery = join(root, 'recovery');
+  mkdirSync(home);
+  // Shared-agents mode is reachable only through a direct installCodex call without a mode option; the CLI always selects role-process mode.
+  assert.equal(await installCodex({ scope: 'global', home, recoveryDirectory: recovery, ask: codexFlowAnswer('install'), output() {}, error() {} }), 0);
+  assert.equal(JSON.parse(readFileSync(codexStatePath(home), 'utf8')).mode, undefined, 'the legacy install has no role-process mode');
+  assert.equal(existsSync(codexRuntimeFolder(home)), false, 'the legacy install has no runtime folder');
+  const errors: string[] = [], output: string[] = [];
+  assert.equal(await runUpdateFlow({ host: 'codex', scope: 'global' }, codexFlowDeps(root, home, recovery, codexFlowAnswer('install'), output, errors)), 0, errors.join('\n') || output.join('\n'));
+  assert.equal(JSON.parse(readFileSync(codexStatePath(home), 'utf8')).mode, 'role-processes', 'the update records role-process mode');
+  const folder = codexRuntimeFolder(home);
+  assert.ok(existsSync(join(folder, 'runtime.json')), 'the update writes runtime.json');
+  assert.ok(existsSync(join(folder, 'scripts', 'preflight.ts')), 'the update writes the preflight entry point');
+  const operator = readFileSync(join(home, '.codex', 'harness-operator.config.toml'), 'utf8');
+  assert.ok(operator.includes(JSON.stringify(`node "${folder}/scripts/preflight.ts"`).slice(1, -1)), 'the updated Operator profile names the runtime command');
+  assert.ok(!operator.includes('npm run harness:preflight'), 'no checkout command remains in the updated Operator profile');
 });
 
 test('invalid answers to the Codex runtime replacement prompt stop the whole update with exit 0 and zero writes (F-02)', async t => {

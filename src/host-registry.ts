@@ -250,7 +250,7 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
       'Workflow skills are installed as ~/.agents/skills/<name>/SKILL.md; invocation binding remains caller-specific.',
       'A codex exec launch through the launcher that you permit at the host prompt, and Codex agent reload semantics, are not yet runtime-verified by this harness.',
       'Codex rules forbid direct git reset --hard, git clean, and force-push prefixes, including bundled short flags (-uf, -vuf) and force flags right after origin/upstream; force flags after other remotes, after a refspec, or as --force-with-lease=<ref>, and +refspec pushes, are not matched. Enforcement of these rules for danger-full-access roles is unverified. Operator\'s remote-Git denies (git push, git pull, git clone, gh) are instruction-only on Codex. Sensitive-path reads are instruction-level only.',
-      'Global role-process installs deploy a self-contained preflight runtime into ~/.advanced-harness/preflight/codex-global with danger-full-access Operator execution and no preflight-specific guard; shared-agents installs deploy no runtime (ADR-014).',
+      'Global role-process installs deploy a self-contained preflight runtime into ~/.advanced-harness/preflight/codex-global with danger-full-access Operator execution and no preflight-specific guard; shared-agents installs deploy no runtime (ADR-014). The CLI never selects shared-agents mode.',
     ],
   },
   cursor: {
