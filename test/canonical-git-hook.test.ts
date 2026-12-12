@@ -961,9 +961,13 @@ test('R258-09: POSIX permission ownership preserves modified modes (0700, 0750, 
   const specialHookDir = resolveCanonicalHookDir(specialRepo)!;
   const specialPreCommit = join(specialHookDir, 'pre-commit');
   chmodSync(specialPreCommit, 0o2755);
-  assert.equal(planCanonicalHookInstall(specialRepo, 'claude-code').status, 'unavailable');
-  applyCanonicalHook(planCanonicalHookRemoval(specialRepo, 'opencode'));
-  assert.equal(existsSync(specialPreCommit), true, 'special-bit 02755 hook preserved');
+  if ((lstatSync(specialPreCommit).mode & 0o2000) !== 0) {
+    assert.equal(planCanonicalHookInstall(specialRepo, 'claude-code').status, 'unavailable');
+    applyCanonicalHook(planCanonicalHookRemoval(specialRepo, 'opencode'));
+    assert.equal(existsSync(specialPreCommit), true, 'special-bit 02755 hook preserved');
+  } else {
+    t.diagnostic('Filesystem did not retain setgid; special-bit preservation was not exercised.');
+  }
 });
 
 test('R258-05: uncertain config write, failed readback, failed rollback, active-update recovery, and partial removal', t => {

@@ -8,6 +8,7 @@ import { reconcilePermissions, type AttributedRule, type PermissionRule, type Re
 import { isSupportedHost, type HostId } from './host-registry.ts';
 import { planInstructionBlockRestore } from './instruction-block-restore.ts';
 import { validateClaudeMcpSelection, type ClaudeMcpSelection } from './claude-mcp.ts';
+import { canonicalFileIdentity } from './file-identity.ts';
 
 /**
  * Lineage receipt versions. Version 3 is version 2 plus the optional `claudeMcp` selection, written only for
@@ -349,7 +350,7 @@ export function planV2Restore(receipt: V2Receipt, text: string): { updated: stri
   if (receipt.managedFiles) {
     for (const f of receipt.managedFiles) {
       const safePath = assertSafeFilesystemPath(f.path, 'file');
-      const identity = canonicalTarget(safePath);
+      const identity = canonicalFileIdentity(safePath);
       if ([...managedTargets].some(existing => existing === identity || existing.startsWith(identity + (process.platform === 'win32' ? '\\' : '/')) || identity.startsWith(existing + (process.platform === 'win32' ? '\\' : '/')))) conflicts.push(`${f.path} (duplicate or overlapping managed target)`);
       managedTargets.add(identity);
       const exists = existsSync(f.path);
@@ -405,7 +406,7 @@ export function prepareManagedFilePlan(receipt: V2Receipt, backupParent: string)
   const targets = new Set<string>();
   for (const f of receipt.managedFiles) {
     const safePath = assertSafeFilesystemPath(f.path, 'file');
-    const identity = canonicalTarget(safePath);
+    const identity = canonicalFileIdentity(safePath);
     if ([...targets].some(existing => existing === identity || existing.startsWith(identity + (process.platform === 'win32' ? '\\' : '/')) || identity.startsWith(existing + (process.platform === 'win32' ? '\\' : '/')))) throw new Error(`Duplicate or overlapping managed restore target: ${f.path}`);
     targets.add(identity);
     const exists = existsSync(f.path);

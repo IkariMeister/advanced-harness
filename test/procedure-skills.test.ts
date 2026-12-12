@@ -11,7 +11,7 @@ import { compileWorkflowArtifacts, workflowCommandIds } from '../src/workflow-co
 import { applyProcedureFiles, canonicalProcedurePath, mergeProcedureManagedEvidence, planProcedureDeployment, procedureManagedEvidence } from '../src/procedure-deployment.ts';
 import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, writePendingSuccessor } from '../src/receipt-lineage.ts';
 import { assertNoForeignManagedFileClaims } from '../src/procedure-deployment.ts';
-import { writeFileSync } from 'node:fs';
+import { existsSync, realpathSync, writeFileSync } from 'node:fs';
 
 const source = new URL('../skills/meeting-task-extraction/', import.meta.url);
 const hosts: ProcedureSkillHost[] = ['opencode', 'claude-code', 'antigravity', 'codex'];
@@ -170,7 +170,7 @@ test('BH-050: generic validation procedure skills (unit-tests, static-analysis, 
 
 test('multi-source compiler is stable under source/host reorder and duplicate shared host outputs coalesce', async t => {
   const directory = fileURLToPath(new URL('.', source));
-  const parent = await mkdtemp(join(tmpdir(), 'procedure-skills-multi-'));
+  const parent = await mkdtemp(join(realpathSync(tmpdir()), 'procedure-skills-multi-'));
   t.after(() => rm(parent, { recursive: true, force: true }));
   const second = join(parent, 'architecture-review');
   await mkdir(second);
@@ -182,7 +182,7 @@ test('multi-source compiler is stable under source/host reorder and duplicate sh
 });
 
 test('schema boundaries reject invalid names, versions, fields, roles, body, and YAML', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'procedure-skill-schema-'));
+  const dir = await mkdtemp(join(realpathSync(tmpdir()), 'procedure-skill-schema-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const write = async (name: string, front: string, body = 'Body.'): Promise<string> => {
     const target = join(dir, name);
@@ -217,7 +217,7 @@ test('schema boundaries reject invalid names, versions, fields, roles, body, and
 });
 
 test('support file hierarchy preserves bytes and rejects unsafe entries and case collisions', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'procedure-skill-files-'));
+  const dir = await mkdtemp(join(realpathSync(tmpdir()), 'procedure-skill-files-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const root = join(dir, 'safe');
   await mkdir(join(root, 'nested'), { recursive: true });
@@ -287,7 +287,7 @@ test('support file hierarchy preserves bytes and rejects unsafe entries and case
 });
 
 test('deployment planner preserves customized files by default and tracks/restores binary supporting bytes', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'procedure-deploy-'));
+  const root = await mkdtemp(join(realpathSync(tmpdir()), 'procedure-deploy-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const path = '.opencode/skills/harness-procedure-sample/nested/data.bin';
   const binary = Buffer.from([0, 255, 192, 128, 10, 0]);
@@ -326,7 +326,7 @@ test('deployment planner preserves customized files by default and tracks/restor
 });
 
 test('procedure selection, predecessor lookup, evidence, and execution share platform-aware path identity', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'procedure-case-'));
+  const root = await mkdtemp(join(realpathSync(tmpdir()), 'procedure-case-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const artifact = [{ host: 'opencode' as const, relativePath: '.opencode/skills/CaseSkill/SKILL.md', content: Buffer.from('canonical') }];
   const initial = planProcedureDeployment(artifact, root);
@@ -338,11 +338,12 @@ test('procedure selection, predecessor lookup, evidence, and execution share pla
   assert.equal(next[0]!.owned, true);
   assert.equal(selected.has(canonicalProcedurePath(next[0]!.path)), true);
   assert.deepEqual(procedureManagedEvidence(next, selected), []);
-  if (process.platform !== 'win32') {
-    const differentlyCased = planProcedureDeployment([{ ...artifact[0]!, relativePath: '.opencode/skills/caseskill/SKILL.md' }], root, evidence);
-    assert.equal(differentlyCased[0]!.status, 'new');
-    assert.equal(differentlyCased[0]!.owned, false);
-  }
+  const alternatePath = join(root, '.opencode/skills/caseskill/SKILL.md');
+  const aliases = existsSync(alternatePath);
+  const differentlyCased = planProcedureDeployment([{ ...artifact[0]!, relativePath: '.opencode/skills/caseskill/SKILL.md' }], root, evidence);
+  assert.equal(differentlyCased[0]!.status, aliases ? 'current' : 'new');
+  assert.equal(differentlyCased[0]!.owned, aliases);
+  assert.equal(canonicalProcedurePath(initial[0]!.path) === canonicalProcedurePath(alternatePath), aliases);
 });
 
 test('procedure managed evidence merges canonical-equivalent paths without replacing the earliest before-state', () => {
@@ -362,7 +363,7 @@ test('procedure managed evidence merges canonical-equivalent paths without repla
 });
 
 test('another host active receipt blocks procedure skill overwrite but identical unowned content is not claimed', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'procedure-owner-'));
+  const root = await mkdtemp(join(realpathSync(tmpdir()), 'procedure-owner-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const recovery = join(root, 'recovery');
   const target = join(root, 'claude-settings.json');
@@ -382,6 +383,10 @@ test('another host active receipt blocks procedure skill overwrite but identical
   writeFileSync(skillPath, after, { flag: 'w' });
   finalizeSuccessor(pending, '{}');
   assert.throws(() => assertNoForeignManagedFileClaims(recovery, 'antigravity', [skillPath]), /another host's active receipt ownership/);
+  const alias = join(root, 'project', '.agents', 'skills', 'HARNESS-PROCEDURE-SAMPLE', 'SKILL.md');
+  if (existsSync(alias)) {
+    assert.throws(() => assertNoForeignManagedFileClaims(recovery, 'antigravity', [alias]), /another host's active receipt ownership/);
+  }
   assert.doesNotThrow(() => assertNoForeignManagedFileClaims(recovery, 'antigravity', [absentClaimPath]));
   assert.doesNotThrow(() => assertNoForeignManagedFileClaims(recovery, 'antigravity', [join(root, 'other-skill') ]));
   const matching = planProcedureDeployment([{ host: 'antigravity', relativePath: '.agents/skills/harness-procedure-sample/SKILL.md', content: after }], join(root, 'project'));
@@ -422,7 +427,7 @@ test('workflow compilation retains unchanged behavior and command output exclude
 });
 
 test('multiline procedure skill descriptions emit valid YAML frontmatter and roundtrip correctly for all hosts (#166)', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'harness-multiline-skill-'));
+  const dir = await mkdtemp(join(realpathSync(tmpdir()), 'harness-multiline-skill-'));
   try {
     const skillDir = join(dir, 'multiline-test');
     await mkdir(skillDir);

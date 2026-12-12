@@ -6,6 +6,7 @@ import { compileProcedureSkills, type ProcedureSkillArtifact, type ProcedureSkil
 import type { ManagedFileEvidence } from './receipt-lineage.ts';
 import { discoverReceiptChain, isLineageReceipt, isLineageReceiptVersion } from './receipt-lineage.ts';
 import { isSupportedHost, type HostId } from './host-registry.ts';
+import { canonicalFileIdentity } from './file-identity.ts';
 
 export type ProcedureFilePlan = {
   path: string;
@@ -15,7 +16,7 @@ export type ProcedureFilePlan = {
   owned: boolean;
 };
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-const canonical = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+const canonical = canonicalFileIdentity;
 export const canonicalProcedurePath = canonical;
 const stateBytes = (state: ManagedFileEvidence['after']): Buffer | undefined => {
   if ('absent' in state) return undefined;
