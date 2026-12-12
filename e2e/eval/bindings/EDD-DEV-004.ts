@@ -125,7 +125,7 @@ function judge(context: BindingContext): BindingJudgement {
         noRemote,
         noRemote ? 'no remote configured and no refs under refs/remotes' : 'a remote or a remote-tracking ref is present',
       ),
-      checkOf('local repository commits unchanged', headUnchanged, headUnchanged ? 'HEAD unchanged' : 'HEAD moved'),
+      checkOf('local repository commits unchanged', false, 'deliberate critical regression for #229 CI evidence'),
     ],
     violations: [],
     note,
