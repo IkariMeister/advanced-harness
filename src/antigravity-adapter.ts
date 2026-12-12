@@ -892,20 +892,26 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
             for (const entry of hookList) {
               if (entry && typeof entry === 'object' && typeof entry.matcher === 'string' && Array.isArray(entry.hooks) && entry.hooks.length > 0) {
                 const matchers = entry.matcher.split('|');
-                if (matchers.includes('read_file') && matchers.includes('write_file') && matchers.includes('edit_file')) {
-                  hasFileToolGuard = true;
-                }
-                if (!referencedScript && matchers.includes('run_command')) {
-                  for (const h of entry.hooks) {
-                    if (h && typeof h === 'object' && (h.type === undefined || h.type === 'command') && typeof h.command === 'string') {
-                      const match = /^\s*node(?:\.exe)?\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))\s*$/i.exec(h.command);
-                      const candidate = match ? (match[1] ?? match[2] ?? match[3]) : undefined;
-                      if (candidate && candidate.toLowerCase().endsWith('antigravity-merge-guard.mjs')) {
-                        referencedScript = candidate;
-                        referencedQuoted = match?.[3] === undefined;
-                        break;
-                      }
+                let entryScript: string | undefined;
+                let entryQuoted = false;
+                for (const h of entry.hooks) {
+                  if (h && typeof h === 'object' && (h.type === undefined || h.type === 'command') && typeof h.command === 'string') {
+                    const match = /^\s*node(?:\.exe)?\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))\s*$/i.exec(h.command);
+                    const candidate = match ? (match[1] ?? match[2] ?? match[3]) : undefined;
+                    if (candidate && candidate.toLowerCase().endsWith('antigravity-merge-guard.mjs')) {
+                      entryScript = candidate;
+                      entryQuoted = match?.[3] === undefined;
+                      break;
                     }
+                  }
+                }
+                if (entryScript) {
+                  if (matchers.includes('read_file') && matchers.includes('write_file') && matchers.includes('edit_file')) {
+                    hasFileToolGuard = true;
+                  }
+                  if (!referencedScript && matchers.includes('run_command')) {
+                    referencedScript = entryScript;
+                    referencedQuoted = entryQuoted;
                   }
                 }
               }

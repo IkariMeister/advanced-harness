@@ -1334,3 +1334,40 @@ test('global Antigravity lifecycle covers tiers, doctor, customized agent preser
     rmSync(tempHome, { recursive: true, force: true });
   }
 });
+
+test('diagnoseAntigravity warns on run_command-only hooks.json and stays clean on two-entry layout (#285)', async t => {
+  const f = antigravityRuntimeFixture(t);
+  assert.equal(await runInstallerFlow({ scope: 'project', project: f.project, host: 'antigravity' }, f.deps), 0, f.errors.join('\n'));
+
+  // Two-entry layout: no WARNING note
+  const healthy = await diagnoseAntigravity({ project: f.project, home: f.home });
+  assert.equal(healthy.ok, true);
+  assert.equal(healthy.notes.some(n => n.includes('missing the file-tool')), false);
+
+  // Legacy run_command-only hook: ok: true with WARNING note
+  const hooksPath = join(f.project, '.agents', 'hooks.json');
+  const scriptPath = join(f.project, '.agents', 'scripts', 'antigravity-merge-guard.mjs');
+  writeFileSync(hooksPath, JSON.stringify({
+    'gh-pr-merge-guard': {
+      enabled: true,
+      PreToolUse: [{ matcher: 'run_command', hooks: [{ type: 'command', command: `node "${scriptPath}"`, timeout: 10 }] }],
+    },
+  }));
+  const legacy = await diagnoseAntigravity({ project: f.project, home: f.home });
+  assert.equal(legacy.ok, true);
+  assert.equal(legacy.notes.some(n => n.startsWith('WARNING:') && n.includes('missing the file-tool')), true);
+
+  // Unrelated script under file-tool matcher still triggers WARNING note
+  writeFileSync(hooksPath, JSON.stringify({
+    'gh-pr-merge-guard': {
+      enabled: true,
+      PreToolUse: [
+        { matcher: 'run_command', hooks: [{ type: 'command', command: `node "${scriptPath}"`, timeout: 10 }] },
+        { matcher: 'read_file|write_file|edit_file', hooks: [{ type: 'command', command: 'node other-script.mjs', timeout: 10 }] },
+      ],
+    },
+  }));
+  const unrelated = await diagnoseAntigravity({ project: f.project, home: f.home });
+  assert.equal(unrelated.ok, true);
+  assert.equal(unrelated.notes.some(n => n.startsWith('WARNING:') && n.includes('missing the file-tool')), true);
+});

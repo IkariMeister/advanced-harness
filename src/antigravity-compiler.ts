@@ -387,7 +387,7 @@ export function compileAntigravityHooks(
 /**
  * The quoted hook command written by earlier harness versions; treated as owned on update.
  */
-function compileLegacyAntigravityHooks(guardScriptPath: string): AntigravityHookConfig {
+function compileLegacyAntigravityHooks(guardScriptPath: string, command = `node "${guardScriptPath}"`): AntigravityHookConfig {
   return {
     'gh-pr-merge-guard': {
       enabled: true,
@@ -397,7 +397,7 @@ function compileLegacyAntigravityHooks(guardScriptPath: string): AntigravityHook
           hooks: [
             {
               type: 'command',
-              command: `node "${guardScriptPath}"`,
+              command,
               timeout: 10,
             },
           ],
@@ -590,7 +590,9 @@ export function mergeAntigravityHooksConfig(
       }
     }
     const matchesPrior = priorOwnedGuard !== undefined && isDeepEqual(existingHook, priorOwnedGuard);
-    const matchesLegacy = isDeepEqual(existingHook, compileLegacyAntigravityHooks(guardScriptPath)['gh-pr-merge-guard']);
+    const matchesLegacy =
+      isDeepEqual(existingHook, compileLegacyAntigravityHooks(guardScriptPath)['gh-pr-merge-guard']) ||
+      isDeepEqual(existingHook, compileLegacyAntigravityHooks(guardScriptPath, `node ${guardScriptPath}`)['gh-pr-merge-guard']);
 
     if (!matchesDesired && !matchesPrior && !matchesLegacy) {
       throw new AntigravityConfigMergeError('Conflicting unowned "gh-pr-merge-guard" definition in existing hooks.json; resolve conflict before installation.', 'conflict', { kind: 'hook', id: 'gh-pr-merge-guard' });
@@ -948,9 +950,9 @@ export function isSensitivePath(filePath) {
   return [
     /\\.jks$/i,
     /\\.keystore$/i,
-    /(?:^|\\/)local\\.properties$/i,
-    /(?:^|\\/)google-services\\.json$/i,
-    /(?:^|\\/)signing\\.properties$/i,
+    /(?:^|\\/)(?:[^/]*[-._])?local\\.properties$/i,
+    /(?:^|\\/)(?:[^/]*[-._])?google-services\\.json$/i,
+    /(?:^|\\/)(?:[^/]*[-._])?signing\\.properties$/i,
     /\\.pem$/i,
     /\\.key$/i,
     /(?:^|\\/)\\.ssh\\//i,

@@ -96,6 +96,8 @@ test('evaluatePreToolUse produces correct Antigravity PreToolUse decision', () =
   // Sensitive paths on file tools
   for (const [toolName, sensitivePath] of [
     ['read_file', 'app/signing.properties'],
+    ['read_file', 'release.signing.properties'],
+    ['read_file', 'debug-signing.properties'],
     ['write_file', '~/.ssh/id_rsa'],
     ['edit_file', 'release.keystore'],
     ['read_file', 'C:\\Users\\dev\\.aws\\credentials'],
