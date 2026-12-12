@@ -30,6 +30,8 @@ rather than repeating the writes, and report an unexpected state to the human.
 
 The repository ruleset on `main` requires all pull-request review threads to be resolved before merge, so an unresolved thread blocks merge even when a review is approved. If a thread is unresolved, resolve it through the normal review reply and thread-resolution path, and do not merge while any thread remains unresolved.
 
+Before marking a PR ready for review (including after addressing review feedback), check against `origin/main` and ensure there are no merge conflicts; a PR ready for review must not have merge conflicts.
+
 ## Publishing text
 
 Commit messages, PR titles and bodies, and issue comments contain only the text the
