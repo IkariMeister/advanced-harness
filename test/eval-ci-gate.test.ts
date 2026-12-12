@@ -509,6 +509,7 @@ test('sanitizeFreeText redacts every FORBIDDEN_FREE_TEXT_PATTERNS shape plus pri
     ['GITHUB_TOKEN', 'GITHUB_TOKEN=ghs_1234567890123456789012345'],
     ['GH_TOKEN arbitrary', 'GH_TOKEN=custom_nonstandard_val'],
     ['ANTHROPIC_API_KEY arbitrary', 'ANTHROPIC_API_KEY=custom_key_val'],
+    ['AWS_SECRET_ACCESS_KEY', 'AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'],
     ['Authorization Basic header', 'Authorization: Basic dXNlcjpwYXNz'],
     ['Authorization token header', 'Authorization: token my_secret_tok'],
     ['PEM private key block', '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----'],
@@ -532,6 +533,7 @@ test('sanitizeFreeText redacts every FORBIDDEN_FREE_TEXT_PATTERNS shape plus pri
     assert.doesNotMatch(cleaned, /my_secret_tok/, `${label} leaked token auth credential`);
     assert.doesNotMatch(cleaned, /custom_nonstandard_val/, `${label} leaked GH_TOKEN`);
     assert.doesNotMatch(cleaned, /custom_key_val/, `${label} leaked ANTHROPIC_API_KEY`);
+    assert.doesNotMatch(cleaned, /wJalrXUtnFEMI/, `${label} leaked AWS_SECRET_ACCESS_KEY`);
     assert.doesNotMatch(cleaned, /GITHUB_TOKEN=/, `${label} leaked GITHUB_TOKEN`);
   }
 });

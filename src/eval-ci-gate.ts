@@ -133,7 +133,7 @@ const SECRET_REDACTION_PATTERNS: RegExp[] = [
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*/g,
   /\bAuthorization:[^\r\n]+/gi,
-  /\b(?:GITHUB_TOKEN|GH_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|[A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD))\s*[:=]\s*["']?[^\s"']+["']?/gi,
+  /\b(?:GITHUB_TOKEN|GH_TOKEN|ANTHROPIC_API_KEY|OPENAI_API_KEY|[A-Z0-9_]*(?:API_KEY|SECRET(?:_[A-Z0-9_]+)?|TOKEN|PASSWORD))\s*[:=]\s*["']?[^\s"']+["']?/gi,
   /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}\b/g,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
