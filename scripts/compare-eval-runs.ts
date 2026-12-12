@@ -1,11 +1,43 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import {
   compareRunRecords,
   formatComparisonJson,
   formatComparisonSummary,
 } from '../src/eval-compare.ts';
+import type { ScenarioSeverity } from '../src/eval-contracts.ts';
 import type { EvalRunRecord } from '../src/eval-run-record.ts';
+
+function loadCorpusSeverities(scenariosDir: string): Record<string, ScenarioSeverity> {
+  const severities: Record<string, ScenarioSeverity> = {};
+  if (!existsSync(scenariosDir)) {
+    return severities;
+  }
+  const walk = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile() && entry.name.endsWith('.json')) {
+        const parsed = JSON.parse(readFileSync(fullPath, 'utf8')) as {
+          id?: unknown;
+          severity?: unknown;
+        };
+        if (
+          typeof parsed.id === 'string' &&
+          (parsed.severity === 'critical' ||
+            parsed.severity === 'high' ||
+            parsed.severity === 'medium' ||
+            parsed.severity === 'low')
+        ) {
+          severities[parsed.id] = parsed.severity;
+        }
+      }
+    }
+  };
+  walk(scenariosDir);
+  return severities;
+}
 
 function main(): void {
   const args = process.argv.slice(2);
@@ -41,7 +73,8 @@ function main(): void {
 
   const baseline = JSON.parse(readFileSync(resolve(baselineArg), 'utf8')) as EvalRunRecord;
   const candidate = JSON.parse(readFileSync(resolve(candidateArg), 'utf8')) as EvalRunRecord;
-  const comparison = compareRunRecords(baseline, candidate);
+  const scenarioSeverities = loadCorpusSeverities(resolve(process.cwd(), 'eval/scenarios'));
+  const comparison = compareRunRecords(baseline, candidate, { scenarioSeverities });
 
   if (format === 'json') {
     process.stdout.write(formatComparisonJson(comparison));

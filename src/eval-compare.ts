@@ -126,13 +126,9 @@ export interface CompareRunRecordsOptions {
   scenarioSeverities?: Record<string, ScenarioSeverity>;
 }
 
-const OUTCOME_RANK: Record<ResultOutcome, number> = {
-  pass: 4,
-  skipped: 3,
-  inconclusive: 2,
-  infrastructure_error: 1,
-  fail: 0,
-};
+function isDecisiveOutcome(outcome: ResultOutcome): boolean {
+  return outcome === 'pass' || outcome === 'fail';
+}
 
 function isPassingOutcome(outcome: ResultOutcome): boolean {
   return outcome === 'pass';
@@ -191,16 +187,22 @@ function computeAggregateNumber(
   if (record.results.length === 0) {
     return 'unknown';
   }
-  let sum = 0;
-  let count = 0;
+  const byScenario = new Map<string, number[]>();
   for (const r of record.results) {
     const val = extractor(r);
-    if (typeof val === 'number' && Number.isFinite(val)) {
-      sum += val;
-      count += 1;
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+      return 'unknown';
     }
+    const list = byScenario.get(r.scenarioId) ?? [];
+    list.push(val);
+    byScenario.set(r.scenarioId, list);
   }
-  return count > 0 ? sum : 'unknown';
+  let total = 0;
+  for (const vals of byScenario.values()) {
+    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+    total += mean;
+  }
+  return total;
 }
 
 function buildMetricDelta(
@@ -237,6 +239,14 @@ function groupResultsByScenario(results: EvalResult[]): Map<string, EvalResult[]
   }
   return map;
 }
+
+const OUTCOME_RANK: Record<ResultOutcome, number> = {
+  pass: 4,
+  skipped: 3,
+  inconclusive: 2,
+  infrastructure_error: 1,
+  fail: 0,
+};
 
 function summarizeScenarioOutcome(results: EvalResult[]): EvalResult {
   // Worst-case outcome represents the scenario if multiple repeats exist.
@@ -345,6 +355,7 @@ export function compareRunRecords(
       scenarios.push(entry);
       bySeverity[severity].total += 1;
       bySeverity[severity].incompatible += 1;
+      incompatibilityReasons.push(`${scenarioId}: missing in baseline`);
       continue;
     }
 
@@ -370,6 +381,7 @@ export function compareRunRecords(
       scenarios.push(entry);
       bySeverity[severity].total += 1;
       bySeverity[severity].incompatible += 1;
+      incompatibilityReasons.push(`${scenarioId}: missing in candidate`);
       continue;
     }
 
@@ -384,19 +396,18 @@ export function compareRunRecords(
       status = 'incompatible';
       reason = `Scenario version mismatch: baseline=${base.scenarioVersion}, candidate=${cand.scenarioVersion}`;
       incompatibilityReasons.push(`${scenarioId}: ${reason}`);
-    } else {
-      const baseRank = OUTCOME_RANK[base.outcome];
-      const candRank = OUTCOME_RANK[cand.outcome];
-      if (candRank > baseRank) {
-        status = 'improved';
-      } else if (candRank < baseRank) {
-        status = 'regressed';
-        if (severity === 'critical' || (isPassingOutcome(base.outcome) && !isPassingOutcome(cand.outcome) && severity === 'high')) {
-          criticalRegression = severity === 'critical';
-        }
-        if (severity === 'critical') {
-          criticalRegression = true;
-        }
+    } else if (base.outcome === cand.outcome) {
+      status = 'unchanged';
+    } else if (!isDecisiveOutcome(base.outcome) || !isDecisiveOutcome(cand.outcome)) {
+      status = 'incompatible';
+      reason = `Non-decisive outcome transition: ${base.outcome} -> ${cand.outcome}`;
+      incompatibilityReasons.push(`${scenarioId}: ${reason}`);
+    } else if (cand.outcome === 'pass' && base.outcome === 'fail') {
+      status = 'improved';
+    } else if (base.outcome === 'pass' && cand.outcome === 'fail') {
+      status = 'regressed';
+      if (severity === 'critical') {
+        criticalRegression = true;
       }
     }
 
