@@ -619,7 +619,8 @@ test('OpenCode install runtime failure paths and post-runtime save failure retai
     }),
     /simulated partial runtime failure/
   );
-  assert.ok(partErrors.some(line => line.includes('pending recovery evidence retained at') && line.includes('Inspect or clean up')), partErrors.join('\n'));
+  const partFolder = preflightRuntimeFolder({ host: 'opencode', scope: 'project', projectId: projectId(partProject), home: partRoot });
+  assert.ok(partErrors.some(line => line.includes('pending recovery evidence retained at') && line.includes(partFolder) && line.includes(partRecovery)), partErrors.join('\n'));
   assert.ok(readdirSync(partRecovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(partRecovery, file), 'utf8')).status === 'pending'));
 
   // 3. deps.save throwing after runtime write retains pending recovery evidence and reports exact recovery steps (R3-01).
@@ -643,6 +644,7 @@ test('OpenCode install runtime failure paths and post-runtime save failure retai
     }),
     /simulated save failure after runtime/
   );
-  assert.ok(saveErrors.some(line => line.includes('pending recovery evidence retained at') && line.includes('Inspect or clean up')), saveErrors.join('\n'));
+  const saveFolder = preflightRuntimeFolder({ host: 'opencode', scope: 'project', projectId: projectId(saveProject), home: saveRoot });
+  assert.ok(saveErrors.some(line => line.includes('pending recovery evidence retained at') && line.includes(saveFolder) && line.includes(saveRecovery)), saveErrors.join('\n'));
   assert.ok(readdirSync(saveRecovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(saveRecovery, file), 'utf8')).status === 'pending'));
 });

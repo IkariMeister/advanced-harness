@@ -221,6 +221,12 @@ test('handoff roles receive the installed guide and --version while non-handoff 
       assert.ok(installed[role].instructions.includes(`\`${installedRoot}/docs/preflight.md\``), `${role} installed instructions point to installed guide`);
       assert.ok(installed[role].instructions.includes(`\`${installedCommand} --version\``), `${role} installed instructions point to installed --version`);
       assert.ok(!installed[role].instructions.includes('confirmed harness checkout'), `${role} installed instructions drop checkout requirement`);
+      if (role === 'lead' || role === 'reviewer') {
+        assert.ok(installed[role].instructions.includes('harnessVersion'), `${role} compares against receipt harnessVersion`);
+        assert.ok(installed[role].instructions.includes('[dirty local changes]'), `${role} uses exact dirty suffix`);
+      } else if (role === 'qa' || role === 'external') {
+        assert.ok(!installed[role].instructions.includes('harnessVersion'), `${role} consumes relayed --version without receipt comparison`);
+      }
       if (role !== 'operator') {
         assert.ok(!defaults[role].instructions.includes('no harness checkout required'), `${role} default instructions omit installed-runtime note (R3-04)`);
         assert.ok(!defaults[role].instructions.includes('runtime.json'), `${role} default instructions omit runtime.json (R3-04)`);

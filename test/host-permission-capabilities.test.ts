@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { diagnoseHost } from '../src/native-diagnostics.ts';
 import { resolve } from 'node:path';
 import { HOST_CAPABILITIES, supportedHosts } from '../src/host-registry.ts';
-import { preflightRuntimeFolder } from '../src/preflight-runtime-install.ts';
+import { planPreflightRuntimeDeployment, preflightRuntimeFolder } from '../src/preflight-runtime-install.ts';
 import { planPreflightRuntime } from '../src/preflight-runtime.ts';
 import { formatHostPermissionRow, hostPermissionMatrix, permissionBoundaryStatuses, permissionCapabilities, type HostPermissionRow } from '../src/host-permission-capabilities.ts';
 
@@ -91,9 +91,10 @@ test('HOST_CAPABILITIES.configLocations covers installed preflight runtime folde
       .replace('placeholder-project', '<project ID>');
     assert.ok(HOST_CAPABILITIES[host].configLocations[scope].includes(expectedLocation), `${host} ${scope} configLocations missing ${expectedLocation}`);
     assert.ok(HOST_CAPABILITIES[host].disclosures.some(line => line.includes(expectedLocation)), `${host} disclosures missing ${expectedLocation}`);
-    for (const file of plan.files) {
-      const plannedPath = `${expectedLocation}/${file.relativePath}`;
-      assert.ok(plannedPath.startsWith(`${expectedLocation}/`), `${host} ${scope} planned path ${plannedPath} outside ${expectedLocation}`);
+    const deployment = planPreflightRuntimeDeployment(plan, repoRoot, rawFolder);
+    for (const file of deployment.files) {
+      const normalized = file.path.replace(/\\/g, '/').replace('/placeholder-home', '~').replace('placeholder-project', '<project ID>');
+      assert.ok(normalized.startsWith(`${expectedLocation}/`), `${host} ${scope} planned path ${normalized} outside ${expectedLocation}`);
     }
   }
 });

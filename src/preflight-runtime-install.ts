@@ -211,6 +211,14 @@ export function isPreflightRuntimeUnchanged(deployment: PreflightRuntimeDeployme
   return !writeStarted || !deployment || preflightRuntimeFilesUnchanged(deployment);
 }
 
+/**
+ * Shared partial-failure recovery message across install and update flows (R4-02).
+ * Names both the runtime folder and pending receipt path with concrete recovery steps.
+ */
+export function formatPartialRuntimeRecoveryMessage(targetLabel: string, runtimeFolder: string, receiptPath: string): string {
+  return `${targetLabel} writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}. To recover: inspect ${runtimeFolder} (only unowned or modified files block a rerun), resolve the pending receipt at ${receiptPath} (see docs/installation.md), then rerun.`;
+}
+
 /** One preview line for a planned preflight runtime file (ADR-014 D5, #265 H1). Pure formatting, shared by every host. */
 export function formatPreflightRuntimeFileLine(file: PreflightRuntimeFileDeployment): string {
   switch (file.status) {

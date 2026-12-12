@@ -67,10 +67,13 @@ export function installedPreflightLocation(command: string): string {
 }
 
 /** Installed-runtime `--version` relay note when targeting an installed runtime; empty for the checkout form. */
-export function installedPreflightVersionNote(command: string): string {
+export function installedPreflightVersionNote(command: string, role?: NativeRole): string {
   checkPreflightCommand(command);
   if (command === defaultPreflightCommand) return '';
-  return ` (for an installed preflight runtime, consume Operator's relayed \`${command} --version\` output and confirm it matches the active install receipt's \`harnessVersion\` formatted as \`<version> (<commit>)\` plus \` (dirty)\` if dirty—version match only, while \`harness:doctor\` checks file integrity—with no harness checkout required; never run \`--version\` yourself)`;
+  if (role === 'lead' || role === 'reviewer') {
+    return ` (for an installed preflight runtime, consume Operator's relayed \`${command} --version\` output and confirm it matches the active install receipt's \`harnessVersion\` from \`~/Projects/advanced-harness-backups\` or \`ADVANCED_HARNESS_RECOVERY_DIR\`, formatted as \`<version> (<commit>)\` plus \` [dirty local changes]\` if dirty—version match only, while \`harness:doctor\` checks file integrity—with no harness checkout required; never run \`--version\` yourself)`;
+  }
+  return ` (for an installed preflight runtime, consume Operator's relayed \`${command} --version\` output without running \`--version\` yourself; no harness checkout required)`;
 }
 
 /** Previous name of `installedPreflightCommand`, kept so existing callers keep working. Same function object. */
@@ -105,13 +108,13 @@ export function isPreviousNpmPreflightRule(rule: { action: string; resource: str
 }
 
 /** Substitutes the command and guide placeholders in an already-parsed value; the value is never substituted as raw text. */
-export function substitutePreflightCommand(value: string, command: string): string {
+export function substitutePreflightCommand(value: string, command: string, role?: NativeRole): string {
   checkPreflightCommand(command);
   return value
     .split(preflightPlaceholder).join(command)
     .split(preflightGuidePlaceholder).join(installedPreflightGuide(command))
     .split(preflightLocationPlaceholder).join(installedPreflightLocation(command))
-    .split(preflightVersionNotePlaceholder).join(installedPreflightVersionNote(command));
+    .split(preflightVersionNotePlaceholder).join(installedPreflightVersionNote(command, role));
 }
 
 function assertFilled(value: string, source: string): string {
@@ -154,7 +157,7 @@ function parseV2Policy(value: unknown, role: NativeRole, source: string, substit
 
 export function loadRoleDefinition(text: string, id: NativeRole, source = `${id}.md`, preflightCommand: string = defaultPreflightCommand): RoleDefinition {
   checkPreflightCommand(preflightCommand);
-  const substitute = (value: string) => substitutePreflightCommand(value, preflightCommand);
+  const substitute = (value: string) => substitutePreflightCommand(value, preflightCommand, id);
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(text);
   if (!match) throw new Error(`Malformed role definition frontmatter: ${source}`);
   const document = parseDocument(match[1]!);

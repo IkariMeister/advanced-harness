@@ -37,7 +37,7 @@ import {
   type AntigravityTier,
 } from './antigravity-compiler.ts';
 import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts';
-import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, isPreflightRuntimeUnchanged, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
+import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, formatPartialRuntimeRecoveryMessage, isPreflightRuntimeUnchanged, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
 import { HOST_CAPABILITIES, HOST_MODEL_PRESETS, type HostRolePreset } from './host-registry.ts';
 import { antigravityGlobalModelPreferencesPath, antigravityPreferenceEvidence, assertAntigravityPreferencePredecessorState, assertNoAntigravityPreferenceDeploymentOverlap, planAntigravityModelPreferenceWrites, preflightAntigravityPreferenceWrites } from './antigravity-model-preferences.ts';
 import { discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims, type ProcedureFilePlan } from './procedure-deployment.ts';
@@ -732,7 +732,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
     if (runtimeFilesUnchanged && targetUnchanged && allFilesUnchanged && !(err instanceof Error && err.message.includes('Procedure skill deployment may be partial'))) {
       recoverFailedSuccessor(pending, targetInitial);
     } else {
-      error(`Configuration, artifact, or preflight runtime writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}.`);
+      error(formatPartialRuntimeRecoveryMessage('Configuration, artifact, or preflight runtime', preflightRuntime.folder, receiptPath));
     }
     throw err;
   }

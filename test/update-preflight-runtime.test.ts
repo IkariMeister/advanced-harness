@@ -410,6 +410,6 @@ test('deps.save throwing after runtime write in update-cli-flow retains pending 
     }),
     /simulated save failure after runtime/
   );
-  assert.ok(errors.some(line => line.includes('pending recovery evidence retained at') && line.includes('Inspect or clean up')), errors.join('\n'));
+  assert.ok(errors.some(line => line.includes('pending recovery evidence retained at') && line.includes(fixture.folder) && line.includes(fixture.recovery)), errors.join('\n'));
   assert.ok(readdirSync(fixture.recovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(fixture.recovery, file), 'utf8')).status === 'pending'));
 });

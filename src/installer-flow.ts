@@ -15,7 +15,7 @@ import { formatVersionStamp, readSourceVersion, toVersionStamp, type Runner } fr
 import { parseHostSelection, HOST_CAPABILITIES, describeBlockedHost, describeModelSupport, getHostAdapter, isCodexOnly, selectNativeHost, type HostId } from './host-registry.ts';
 import { loadWorkflowCommands, planCommandDeployment, filterCommandPlanForExecution, applyCommandDeployment, preflightCommandDeployment, type CommandDeploymentPlan, type CommandFilePlan } from './command-deployment.ts';
 import { canonicalProcedurePath, discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, mergeProcedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims } from './procedure-deployment.ts';
-import { prepareOpenCodePreflightRuntime, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, applyPreflightRuntimeDeployment, isPreflightRuntimeUnchanged } from './preflight-runtime-install.ts';
+import { prepareOpenCodePreflightRuntime, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, applyPreflightRuntimeDeployment, formatPartialRuntimeRecoveryMessage, isPreflightRuntimeUnchanged } from './preflight-runtime-install.ts';
 import { isPreviousNpmPreflightRule } from './role-definitions.ts';
 
 export interface InstallerFlowOptions { scope?: string; project?: string; config?: string; opencode?: string; host?: string; context?: string }
@@ -349,9 +349,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
     if (configMatchesOriginal && commandFilesUnchanged && skillFilesUnchanged && !skillFailureMayHaveBackupOrWrites && isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted)) {
       recoverFailedSuccessor(pending, original);
     } else {
-      errorOutput(
-        `Configuration, command, or preflight runtime writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}. Inspect or clean up ${preflightRuntime.folder} and resolve the pending receipt at ${receiptPath} before rerunning.`
-      );
+      errorOutput(formatPartialRuntimeRecoveryMessage('Configuration, command, or preflight runtime', preflightRuntime.folder, receiptPath));
     }
     throw err;
   }

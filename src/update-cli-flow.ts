@@ -49,6 +49,7 @@ import { canonicalProcedurePath, discoverProcedureSkills, planProcedureDeploymen
 import {
   applyPreflightRuntimeDeployment,
   confirmPreflightRuntimeUpdate,
+  formatPartialRuntimeRecoveryMessage,
   isPreflightRuntimeUnchanged,
   planPreflightRuntimeDeployment,
   preflightPreflightRuntimeDeployment,
@@ -700,9 +701,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     if (configMatchesOriginal && commandFilesUnchanged && skillFilesUnchanged && runtimeFilesUnchanged && !skillFailureMayHaveBackupOrWrites) {
       recoverFailedSuccessor(pending, original);
     } else {
-      errorOutput(
-        `Configuration, command, or preflight runtime writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}. Inspect or clean up ${preflightRuntime.folder} and resolve the pending receipt at ${receiptPath} before rerunning.`
-      );
+      errorOutput(formatPartialRuntimeRecoveryMessage('Configuration, command, or preflight runtime', preflightRuntime.folder, receiptPath));
     }
     throw err;
   }

@@ -8,7 +8,10 @@ guidance, not an enforced code gate. Installed preflight runtimes include a copy
 so installed role prompts read that installed guide and Operator runs
 `<preflight command> --version` and relays its output in the handoff without needing
 a harness checkout. Lead and Reviewer compare that relayed `--version` output
-against the active install receipt's `harnessVersion` (formatted as `<version> (<commit>)` plus ` (dirty)` when dirty)—a version match only, while `harness:doctor` verifies file integrity—without executing shell commands; QA and Reviewer never execute `--version` or the wrapper.
+against the active install receipt's `harnessVersion` (from `~/Projects/advanced-harness-backups`
+or `ADVANCED_HARNESS_RECOVERY_DIR`, formatted as `<version> (<commit>)` plus ` [dirty local changes]`
+when dirty)—a version match only, while `harness:doctor` verifies file integrity—without executing
+shell commands; QA, External, and Reviewer never execute `--version` or the wrapper.
 If the guide, active install receipt, or version cannot be confirmed, stop and ask Lead;
 do not silently fetch another version. The link is repository navigation for the source tree;
 installed-role lookup must use the installed guide (or local confirmed checkout when
@@ -31,10 +34,11 @@ and update" below).
 
 Operator relays the exact command, `--version` output (when running an installed runtime),
 JSON, exit status, worktree, branch, HEAD, and working-change state. Lead and Reviewer compare
-the relayed `--version` output against the active install receipt's `harnessVersion` (formatted
-as `<version> (<commit>)` plus ` (dirty)` when dirty; version match only, not file integrity,
-which `harness:doctor` checks; if unreadable, stop and ask Lead); Reviewer and QA consume the
-handoff and never run `--version` or the Git-backed wrapper. If shell is not offered, the command is denied, or its permission
+the relayed `--version` output against the active install receipt's `harnessVersion` (from
+`~/Projects/advanced-harness-backups` or `ADVANCED_HARNESS_RECOVERY_DIR`, formatted as
+`<version> (<commit>)` plus ` [dirty local changes]` when dirty; version match only, not file
+integrity, which `harness:doctor` checks; if unreadable, stop and ask Lead); QA, External, and
+Reviewer consume the handoff and never run `--version` or the Git-backed wrapper. If shell is not offered, the command is denied, or its permission
 prompt is declined, report the exact outcome and escalate to Lead; do not bypass by
 another role or tool route. A human may run the exact command and provide an
 attributed result. Alternatively, a scoped exception must be an explicit human

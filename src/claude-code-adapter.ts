@@ -36,6 +36,7 @@ import {
   applyPreflightRuntimeDeployment,
   confirmPreflightRuntimeUpdate,
   diagnosePreflightRuntime,
+  formatPartialRuntimeRecoveryMessage,
   isPreflightRuntimeUnchanged,
   planPreflightRuntimeDeployment,
   preflightPreflightRuntimeDeployment,
@@ -637,7 +638,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     if (allUnchanged && !(err instanceof Error && err.message.includes('Procedure skill deployment may be partial'))) {
       recoverFailedSuccessor(pending, targetInitial);
     } else {
-      error(`Configuration, artifact, or preflight runtime writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}.`);
+      error(formatPartialRuntimeRecoveryMessage('Configuration, artifact, or preflight runtime', preflightRuntime.folder, receiptPath));
     }
     throw err;
   }

@@ -238,6 +238,24 @@ test('a copied runtime executes a real --worktree preflight against a standalone
   assert.ok(parsed.checks.some(check => check.id === 'worktree-boundary' && check.status === 'pass'), run.stdout);
 });
 
+test('a copied runtime prints [dirty local changes] for a dirty stamp on --version (R4-04)', t => {
+  if (skipUnlessNode24(t)) return;
+  const runtime = makeTempRoot('preflight-runtime-dirty-');
+  t.after(() => rmSync(runtime, { recursive: true, force: true }));
+  const dirtyStamp = { version: stamp.version, commit: stamp.commit, dirty: true };
+  const plan = planPreflightRuntime(repoRoot, dirtyStamp);
+  for (const file of plan.files) {
+    const target = join(runtime, ...file.relativePath.split('/'));
+    mkdirSync(dirname(target), { recursive: true });
+    if (file.relativePath === 'package.json') writeFileSync(target, plan.packageJson);
+    else copyFileSync(join(repoRoot, ...file.relativePath.split('/')), target);
+  }
+  writeFileSync(join(runtime, 'runtime.json'), plan.runtimeJson);
+  const version = spawnSync(process.execPath, [join(runtime, 'scripts', 'preflight.ts'), '--version'], { cwd: runtime, encoding: 'utf8' });
+  assert.equal(version.status, 0, version.stderr);
+  assert.equal(version.stdout.trim(), `${dirtyStamp.version} (${dirtyStamp.commit}) [dirty local changes]`);
+});
+
 test('--version prints the deps-provided stamp and runs no preflight', async () => {
   const output: string[] = [];
   const error: string[] = [];
