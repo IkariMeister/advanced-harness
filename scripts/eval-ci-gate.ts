@@ -199,7 +199,7 @@ function main(): void {
     result = {
       report: {
         schemaVersion: 1,
-        status: 'infrastructure-failure',
+        status: 'gate-error',
         exitCode: 1,
         reason: `CI gate error: ${message}`,
         baselineRef: 'unknown',

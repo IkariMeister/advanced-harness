@@ -13,6 +13,7 @@ import type {
   ScenarioSeverity,
 } from './eval-contracts.ts';
 import {
+  FORBIDDEN_FREE_TEXT_PATTERNS,
   loadRunRecord,
   validateRunRecord,
   type CoreMetricName,
@@ -21,6 +22,7 @@ import {
 
 export type GateStatus =
   | 'pass'
+  | 'gate-error'
   | 'critical-regression'
   | 'regression'
   | 'infrastructure-failure'
@@ -28,6 +30,7 @@ export type GateStatus =
 
 export const GATE_EXIT_CODES: Record<GateStatus, number> = {
   pass: 0,
+  'gate-error': 1,
   'critical-regression': 2,
   regression: 3,
   'infrastructure-failure': 4,
@@ -127,21 +130,25 @@ const NOT_OBSERVED_CORE_METRICS: CoreMetricName[] = [
 ];
 
 const SECRET_REDACTION_PATTERNS: RegExp[] = [
-  /\bsk-[A-Za-z0-9_-]{8,}\b/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g,
+  /\bGITHUB_TOKEN\s*[:=]\s*["']?[^\s"']+["']?/gi,
+  /\bAuthorization:\s*(?:Bearer\s+)?[^\s"'`]+/gi,
+  /\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{8,}\b/g,
   /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
-  /-----BEGIN [A-Z0-9 ]+ PRIVATE KEY-----/g,
-  /\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+  /\bAIza[0-9A-Za-z_-]{30,}\b/g,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,
   /\b(?:api[_-]?key|secret|token|password)\s*[:=]\s*["']?[A-Za-z0-9._~+/-]{8,}["']?/gi,
 ];
 
 const PATH_REDACTION_PATTERNS: RegExp[] = [
-  /\/Users\/[^\s"'`),;]+/g,
-  /\/home\/[^\s"'`),;]+/g,
-  /\/private\/tmp\/[^\s"'`),;]+/g,
-  /\/tmp\/[^\s"'`),;]+/g,
-  /[A-Za-z]:\\Users\\[^\s"'`),;]+/g,
+  /file:\/\/[^\s"'`),;]+/gi,
+  /(?:^|(?<=[\s"'`(=:\[]))\/(?:mnt|home|Users|tmp|root|var|private|opt)\/[^\s"'`),;]+/g,
+  /(?:^|(?<=[\s"'`(=:\[]))~\/[^\s"'`),;]+/g,
+  /(?:^|(?<=[\s"'`(=:\[]))(?:[A-Za-z]:(?:\\|\/)[^\s"'`),;]+|\\\\[^\\/\s]+\\[^\s"'`),;]+)/g,
 ];
 
 /**
@@ -155,6 +162,10 @@ export function sanitizeFreeText(input: string): string {
   }
   for (const pattern of PATH_REDACTION_PATTERNS) {
     out = out.replace(pattern, '<path>');
+  }
+  for (const { pattern } of FORBIDDEN_FREE_TEXT_PATTERNS) {
+    const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
+    out = out.replace(new RegExp(pattern.source, flags), '[REDACTED]');
   }
   return out;
 }
@@ -386,35 +397,39 @@ export function assembleCandidateRunRecord(
   const hasMeasuredOutcome = results.some((r) => r.outcome === 'pass' || r.outcome === 'fail');
 
   const hostNotes =
-    summary.openCode.status === 'ready'
+    hasMeasuredOutcome && summary.openCode.status === 'ready'
       ? 'Deterministic CI evaluation run against the loopback model fixture with no model credentials.'
       : summary.openCode.status === 'not-configured'
         ? 'OpenCode was not configured; no scenarios executed.'
-        : `OpenCode availability check failed: ${sanitizeFreeText(summary.openCode.reason)}`;
+        : summary.openCode.status === 'error'
+          ? `OpenCode availability check failed: ${sanitizeFreeText(summary.openCode.reason)}`
+          : 'No scenarios produced a pass or fail outcome.';
+
+  const manifestRoleModels =
+    combinedManifest.modelConfig &&
+    typeof combinedManifest.modelConfig === 'object' &&
+    'roleModels' in combinedManifest.modelConfig &&
+    combinedManifest.modelConfig.roleModels &&
+    typeof combinedManifest.modelConfig.roleModels === 'object'
+      ? (combinedManifest.modelConfig.roleModels as Record<string, string>)
+      : undefined;
 
   const modelVerification: EvalRunRecord['modelVerification'] =
-    summary.openCode.status === 'ready'
+    hasMeasuredOutcome && summary.openCode.status === 'ready'
       ? {
           status: 'loopback-fixture',
           evidence:
             'OpenCode ran against the local 127.0.0.1 loopback model fixture (provider harness-loopback). Requests are attributed by bare model ID only; no live model inference, entitlement, or token cost was executed.',
-          observedRoleModels: {
-            lead: 'lead',
-            operator: 'operator',
-            external: 'external',
-            researcher: 'researcher',
-            planner: 'planner',
-            implementer: 'implementer',
-            reviewer: 'reviewer',
-            qa: 'qa',
-          },
+          ...(manifestRoleModels ? { observedRoleModels: { ...manifestRoleModels } } : {}),
         }
       : {
           status: 'loopback-fixture',
           evidence:
             summary.openCode.status === 'not-configured'
               ? 'OpenCode was not configured; no loopback fixture requests were executed.'
-              : `OpenCode did not run (${sanitizeFreeText(summary.openCode.reason)}).`,
+              : summary.openCode.status === 'error'
+                ? `OpenCode did not run (${sanitizeFreeText(summary.openCode.reason)}).`
+                : 'No scenarios produced a pass or fail outcome; loopback fixture execution not verified.',
         };
 
   const record: EvalRunRecord = {
@@ -576,6 +591,26 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
   let allRepeatResults: Record<string, Record<number, EvalResult>> = {};
   let assemblyError: string | null = null;
 
+  // Collect sanitized per-repeat results independently so total outages still publish evidence.
+  for (const scenario of summary.scenarios) {
+    const perRepeat: Record<number, EvalResult> = {};
+    for (let r = 1; r <= summary.repeat; r += 1) {
+      const rResultPath = join(resolvedRunDir, scenario.scenarioId, String(r), 'result.json');
+      if (existsSync(rResultPath)) {
+        try {
+          perRepeat[r] = sanitizeValue(
+            JSON.parse(readFileSync(rResultPath, 'utf8')) as EvalResult,
+          );
+        } catch {
+          // Ignore malformed individual repeat file here; assembly will surface the error.
+        }
+      }
+    }
+    if (Object.keys(perRepeat).length > 0) {
+      allRepeatResults[scenario.scenarioId] = perRepeat;
+    }
+  }
+
   try {
     const assembled = assembleCandidateRunRecord(resolvedRunDir, summary, baseline, options.metadata);
     candidateRecord = assembled.record;
@@ -634,8 +669,8 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
         totalScenarios: summary.scenarios.length,
         repeatCount: summary.repeat,
         repeatable: summary.repeatable,
-        criticalRegressions,
-        regressions,
+        criticalRegressions: [],
+        regressions: [],
         infrastructureErrors: infraErrorScenarios.length > 0 ? infraErrorScenarios : ['opencode-error'],
         comparisonVerdict: comparison?.verdict ?? null,
       },
@@ -659,8 +694,8 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
         totalScenarios: summary.scenarios.length,
         repeatCount: summary.repeat,
         repeatable: summary.repeatable,
-        criticalRegressions,
-        regressions,
+        criticalRegressions: [],
+        regressions: [],
         infrastructureErrors: infraErrorScenarios,
         comparisonVerdict: comparison?.verdict ?? null,
       },
@@ -688,8 +723,8 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
         totalScenarios: summary.scenarios.length,
         repeatCount: summary.repeat,
         repeatable: summary.repeatable,
-        criticalRegressions,
-        regressions,
+        criticalRegressions: [],
+        regressions: [],
         infrastructureErrors: ['zero-executed'],
         comparisonVerdict: comparison?.verdict ?? null,
       },
@@ -724,37 +759,9 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
         totalScenarios: summary.scenarios.length,
         repeatCount: summary.repeat,
         repeatable: summary.repeatable,
-        criticalRegressions,
-        regressions,
+        criticalRegressions: [],
+        regressions: [],
         infrastructureErrors: ['ci-invariant-violation'],
-        comparisonVerdict: comparison?.verdict ?? null,
-      },
-      summary,
-      candidateRecord,
-      comparison,
-      allRepeatResults,
-    };
-  }
-
-  if (!summary.repeatable) {
-    const nonRepeatable = summary.scenarios
-      .filter((s) => !s.repeatable)
-      .map((s) => s.scenarioId);
-    return {
-      report: {
-        schemaVersion: 1,
-        status: 'inconclusive',
-        exitCode: GATE_EXIT_CODES.inconclusive,
-        reason: `Inconclusive: non-repeatable deterministic run for scenario(s): ${nonRepeatable.join(', ')}`,
-        baselineRef: baseline.recordId,
-        runId: summary.runId,
-        executedScenarios: summary.executed,
-        totalScenarios: summary.scenarios.length,
-        repeatCount: summary.repeat,
-        repeatable: false,
-        criticalRegressions,
-        regressions,
-        infrastructureErrors: [],
         comparisonVerdict: comparison?.verdict ?? null,
       },
       summary,
@@ -789,6 +796,8 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
     };
   }
 
+  // Check regressions (including across all repeats) before non-repeatability inconclusive so a
+  // critical regression or second-repeat failure is never downgraded to exit 5.
   if (comparison.verdict === 'critical-regression') {
     return {
       report: {
@@ -814,6 +823,35 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
     };
   }
 
+  const nonPassingBound = summary.scenarios
+    .filter((s) => s.bound && s.outcomes.some((o) => o !== 'pass'))
+    .map((s) => s.scenarioId);
+  const failedCriticalBound = nonPassingBound.filter((id) => scenarioSeverities[id] === 'critical');
+  if (failedCriticalBound.length > 0) {
+    return {
+      report: {
+        schemaVersion: 1,
+        status: 'critical-regression',
+        exitCode: GATE_EXIT_CODES['critical-regression'],
+        reason: `Critical regression: bound scenario(s) did not pass across all repeats (${failedCriticalBound.join(', ')})`,
+        baselineRef: baseline.recordId,
+        runId: summary.runId,
+        executedScenarios: summary.executed,
+        totalScenarios: summary.scenarios.length,
+        repeatCount: summary.repeat,
+        repeatable: summary.repeatable,
+        criticalRegressions: failedCriticalBound,
+        regressions: nonPassingBound,
+        infrastructureErrors: [],
+        comparisonVerdict: comparison.verdict,
+      },
+      summary,
+      candidateRecord,
+      comparison,
+      allRepeatResults,
+    };
+  }
+
   if (comparison.verdict === 'regression') {
     return {
       report: {
@@ -827,8 +865,61 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
         totalScenarios: summary.scenarios.length,
         repeatCount: summary.repeat,
         repeatable: summary.repeatable,
-        criticalRegressions,
+        criticalRegressions: [],
         regressions,
+        infrastructureErrors: [],
+        comparisonVerdict: comparison.verdict,
+      },
+      summary,
+      candidateRecord,
+      comparison,
+      allRepeatResults,
+    };
+  }
+
+  if (nonPassingBound.length > 0) {
+    return {
+      report: {
+        schemaVersion: 1,
+        status: 'regression',
+        exitCode: GATE_EXIT_CODES.regression,
+        reason: `Regression: bound scenario(s) did not pass across all repeats (${nonPassingBound.join(', ')})`,
+        baselineRef: baseline.recordId,
+        runId: summary.runId,
+        executedScenarios: summary.executed,
+        totalScenarios: summary.scenarios.length,
+        repeatCount: summary.repeat,
+        repeatable: summary.repeatable,
+        criticalRegressions: [],
+        regressions: nonPassingBound,
+        infrastructureErrors: [],
+        comparisonVerdict: comparison.verdict,
+      },
+      summary,
+      candidateRecord,
+      comparison,
+      allRepeatResults,
+    };
+  }
+
+  if (!summary.repeatable) {
+    const nonRepeatable = summary.scenarios
+      .filter((s) => !s.repeatable)
+      .map((s) => s.scenarioId);
+    return {
+      report: {
+        schemaVersion: 1,
+        status: 'inconclusive',
+        exitCode: GATE_EXIT_CODES.inconclusive,
+        reason: `Inconclusive: non-repeatable deterministic run for scenario(s): ${nonRepeatable.join(', ')}`,
+        baselineRef: baseline.recordId,
+        runId: summary.runId,
+        executedScenarios: summary.executed,
+        totalScenarios: summary.scenarios.length,
+        repeatCount: summary.repeat,
+        repeatable: false,
+        criticalRegressions: [],
+        regressions: [],
         infrastructureErrors: [],
         comparisonVerdict: comparison.verdict,
       },
@@ -856,62 +947,8 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
         totalScenarios: summary.scenarios.length,
         repeatCount: summary.repeat,
         repeatable: summary.repeatable,
-        criticalRegressions,
-        regressions,
-        infrastructureErrors: [],
-        comparisonVerdict: comparison.verdict,
-      },
-      summary,
-      candidateRecord,
-      comparison,
-      allRepeatResults,
-    };
-  }
-
-  // Require every executed scenario across all repeats to pass (prevents weakened-baseline masking).
-  const nonPassingExecuted = summary.scenarios
-    .filter((s) => s.bound && s.outcomes.some((o) => o !== 'pass'))
-    .map((s) => s.scenarioId);
-  if (nonPassingExecuted.length > 0) {
-    const failedCritical = nonPassingExecuted.filter((id) => scenarioSeverities[id] === 'critical');
-    if (failedCritical.length > 0) {
-      return {
-        report: {
-          schemaVersion: 1,
-          status: 'critical-regression',
-          exitCode: GATE_EXIT_CODES['critical-regression'],
-          reason: `Critical regression: bound scenario(s) did not pass across all repeats (${failedCritical.join(', ')})`,
-          baselineRef: baseline.recordId,
-          runId: summary.runId,
-          executedScenarios: summary.executed,
-          totalScenarios: summary.scenarios.length,
-          repeatCount: summary.repeat,
-          repeatable: summary.repeatable,
-          criticalRegressions: failedCritical,
-          regressions: nonPassingExecuted,
-          infrastructureErrors: [],
-          comparisonVerdict: comparison.verdict,
-        },
-        summary,
-        candidateRecord,
-        comparison,
-        allRepeatResults,
-      };
-    }
-    return {
-      report: {
-        schemaVersion: 1,
-        status: 'regression',
-        exitCode: GATE_EXIT_CODES.regression,
-        reason: `Regression: bound scenario(s) did not pass across all repeats (${nonPassingExecuted.join(', ')})`,
-        baselineRef: baseline.recordId,
-        runId: summary.runId,
-        executedScenarios: summary.executed,
-        totalScenarios: summary.scenarios.length,
-        repeatCount: summary.repeat,
-        repeatable: summary.repeatable,
         criticalRegressions: [],
-        regressions: nonPassingExecuted,
+        regressions: [],
         infrastructureErrors: [],
         comparisonVerdict: comparison.verdict,
       },
@@ -1058,7 +1095,7 @@ export function writeCiGateEvidenceBundle(outDir: string, result: CiGateExecutio
   if (result.comparison !== null) {
     writeFileSync(
       join(resolvedOut, 'eval-diff.json'),
-      sanitizeFreeText(formatComparisonJson(result.comparison)),
+      formatComparisonJson(sanitizeValue(result.comparison)),
       'utf8',
     );
   }

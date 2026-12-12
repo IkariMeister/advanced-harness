@@ -14,7 +14,7 @@ import {
   type RunnerSummary,
 } from '../src/eval-ci-gate.ts';
 import type { EvalResult, ResultOutcome } from '../src/eval-contracts.ts';
-import { loadRunRecord } from '../src/eval-run-record.ts';
+import { FORBIDDEN_FREE_TEXT_PATTERNS, loadRunRecord } from '../src/eval-run-record.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const BASELINE_PATH = resolve(REPO_ROOT, 'eval/baselines/eight-role-opencode-deterministic.json');
@@ -484,6 +484,126 @@ test('scripts/eval-ci-gate.ts CLI resolves parent run-dir, writes step summary, 
     );
     assert.equal(badRun.status, 1);
     assert.ok(existsSync(join(badOutDir, 'gate-report.json')));
+    const badReport = JSON.parse(readFileSync(join(badOutDir, 'gate-report.json'), 'utf8')) as {
+      status: string;
+    };
+    assert.equal(badReport.status, 'gate-error');
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('sanitizeFreeText redacts every FORBIDDEN_FREE_TEXT_PATTERNS shape plus private keys and GITHUB_TOKEN', () => {
+  const samples: Array<[string, string]> = [
+    ['unix /opt path', 'failed in /opt/hostedtoolcache/node/24/bin'],
+    ['unix /var path', 'read /var/folders/xx/tmp.txt'],
+    ['unix /root path', 'read /root/.ssh/id_rsa'],
+    ['tilde path', 'read ~/.config/opencode/opencode.json'],
+    ['file uri', 'see file:///Users/alice/secret.txt'],
+    ['windows path', 'see C:\\Users\\alice\\secret.txt'],
+    ['GITHUB_TOKEN', 'GITHUB_TOKEN=ghs_1234567890123456789012345'],
+    ['Authorization header', 'Authorization: Basic dXNlcjpwYXNz'],
+    ['PEM private key block', '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----'],
+    ['Slack token', 'xoxb-1234567890-1234567890-abcdef'],
+    ['Google API key', 'AIzaSyD-123456789012345678901234567890'],
+  ];
+
+  for (const [label, sample] of samples) {
+    const cleaned = sanitizeFreeText(sample);
+    for (const { label: forbiddenLabel, pattern } of FORBIDDEN_FREE_TEXT_PATTERNS) {
+      assert.equal(
+        pattern.test(cleaned),
+        false,
+        `${label} still matched forbidden pattern ${forbiddenLabel}: ${cleaned}`,
+      );
+    }
+    assert.doesNotMatch(cleaned, /MIIEvQIBADAN/, `${label} leaked PEM body`);
+    assert.doesNotMatch(cleaned, /GITHUB_TOKEN=/, `${label} leaked GITHUB_TOKEN`);
+  }
+});
+
+test('eval-ci-gate checks critical regression before non-repeatability, keeps eval-diff.json valid JSON, and publishes results on total outage', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'eval-ci-gate-r2-fixes-'));
+  try {
+    // Critical scenario fails on repeat 2 with repeatable: false -> must exit 2, not 5.
+    const r2CritDir = createRunnerFixtureFromBaseline(join(tempRoot, 'r2-crit'), {
+      overrideRepeat2Outcomes: { 'EDD-DEV-004': 'fail' },
+      overrideReasons: { 'EDD-DEV-004': 'Windows path C:\\Users\\dev\\file.txt and /opt/tool/bin' },
+      repeatable: false,
+    });
+    const r2CritOut = join(tempRoot, 'r2-crit-out');
+    const r2CritResult = evaluateCiGate({
+      runDir: r2CritDir,
+      baselinePath: BASELINE_PATH,
+      scenariosDir: SCENARIOS_DIR,
+      metadata: DEFAULT_METADATA,
+    });
+    assert.equal(r2CritResult.report.status, 'critical-regression');
+    assert.equal(r2CritResult.report.exitCode, 2);
+    writeCiGateEvidenceBundle(r2CritOut, r2CritResult);
+    // eval-diff.json must remain valid JSON after sanitization
+    assert.doesNotThrow(() => JSON.parse(readFileSync(join(r2CritOut, 'eval-diff.json'), 'utf8')));
+
+    // All-infrastructure_error run publishes per-repeat results and reports no regressions (F15, F17)
+    const outageDir = createRunnerFixtureFromBaseline(join(tempRoot, 'outage'), {
+      overrideOutcomes: {
+        'EDD-DEV-003': 'infrastructure_error',
+        'EDD-DEV-004': 'infrastructure_error',
+        'EDD-DEV-008': 'infrastructure_error',
+        'EDD-DEV-010': 'infrastructure_error',
+      },
+    });
+    const outageOut = join(tempRoot, 'outage-out');
+    const outageResult = evaluateCiGate({
+      runDir: outageDir,
+      baselinePath: BASELINE_PATH,
+      scenariosDir: SCENARIOS_DIR,
+      metadata: DEFAULT_METADATA,
+    });
+    assert.equal(outageResult.report.status, 'infrastructure-failure');
+    assert.equal(outageResult.report.exitCode, 4);
+    assert.deepEqual(outageResult.report.criticalRegressions, []);
+    assert.deepEqual(outageResult.report.regressions, []);
+    writeCiGateEvidenceBundle(outageOut, outageResult);
+    assert.ok(existsSync(join(outageOut, 'results', 'EDD-DEV-004', 'repeat-1.json')));
+    assert.ok(existsSync(join(outageOut, 'results', 'EDD-DEV-004', 'repeat-2.json')));
+
+    // runnerExit != 0 and repeat < 2 invariants
+    const cleanDir = createRunnerFixtureFromBaseline(join(tempRoot, 'runner-exit'));
+    const runnerExitResult = evaluateCiGate({
+      runDir: cleanDir,
+      baselinePath: BASELINE_PATH,
+      scenariosDir: SCENARIOS_DIR,
+      metadata: DEFAULT_METADATA,
+      runnerExit: 1,
+    });
+    assert.equal(runnerExitResult.report.status, 'infrastructure-failure');
+    assert.equal(runnerExitResult.report.exitCode, 4);
+
+    const repeat1Dir = createRunnerFixtureFromBaseline(join(tempRoot, 'repeat-1'), { repeat: 1 });
+    const repeat1Result = evaluateCiGate({
+      runDir: repeat1Dir,
+      baselinePath: BASELINE_PATH,
+      scenariosDir: SCENARIOS_DIR,
+      metadata: DEFAULT_METADATA,
+    });
+    assert.equal(repeat1Result.report.status, 'infrastructure-failure');
+    assert.equal(repeat1Result.report.exitCode, 4);
+    assert.match(repeat1Result.report.reason, /repeat=1/);
+
+    // CLI propagates exit code 2
+    const cliCritRun = spawnSync(
+      process.execPath,
+      [
+        resolve(REPO_ROOT, 'scripts/eval-ci-gate.ts'),
+        '--run-dir',
+        r2CritDir,
+        '--out',
+        join(tempRoot, 'cli-crit-out'),
+      ],
+      { encoding: 'utf8' },
+    );
+    assert.equal(cliCritRun.status, 2);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }

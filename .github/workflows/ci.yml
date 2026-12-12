@@ -317,6 +317,7 @@ jobs:
 
       - name: Run deterministic evaluation suite in loopback-only network namespace
         id: eval_run
+        timeout-minutes: 21
         shell: bash
         run: |
           set -euo pipefail
