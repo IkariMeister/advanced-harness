@@ -35,15 +35,6 @@ policy:
       binding:
         host: opencode
         action: skill
-    - capability: skill.load
-      resource:
-        kind: native-pattern
-        host: opencode
-        value: harness-procedure-no-ai-slop
-      effect: allow
-      binding:
-        host: opencode
-        action: skill
     - capability: file.read
       resource:
         kind: all
@@ -596,6 +587,15 @@ policy:
       binding:
         host: opencode
         action: stitch*
+    - capability: skill.load
+      resource:
+        kind: native-pattern
+        host: opencode
+        value: harness-procedure-no-ai-slop
+      effect: allow
+      binding:
+        host: opencode
+        action: skill
 ---
 
 Own MCP, external-service APIs, remote Git, Jira/GitHub, and design-service access
