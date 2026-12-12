@@ -1357,6 +1357,17 @@ test('diagnoseAntigravity warns when combined always-on rules approach or exceed
     const overBudget = await diagnoseAntigravity({ project: tempProject, home: tempHome, scope: 'project' });
     assert.equal(overBudget.warnings?.length, 1);
     assert.match(overBudget.warnings?.[0] ?? '', /exceed Antigravity's 20,000-token defaultRulesBudget/);
+
+    // Non-directory .agents/rules reports incomplete budget estimate without aborting diagnosis
+    rmSync(join(tempProject, '.agents', 'rules'), { recursive: true, force: true });
+    writeFileSync(join(tempProject, '.agents', 'rules'), 'not a directory', 'utf8');
+    writeFileSync(join(tempProject, 'AGENTS.md'), 'a'.repeat(1_000), 'utf8');
+    rmSync(join(tempProject, 'GEMINI.md'), { force: true });
+    const incompleteDiag = await diagnoseAntigravity({ project: tempProject, home: tempHome, scope: 'project' });
+    assert.equal(incompleteDiag.ok, false);
+    assert.ok(incompleteDiag.issues.length > 0);
+    assert.equal(incompleteDiag.warnings?.length, 1);
+    assert.match(incompleteDiag.warnings?.[0] ?? '', /incomplete/i);
   } finally {
     rmSync(tempProject, { recursive: true, force: true });
     rmSync(tempHome, { recursive: true, force: true });
