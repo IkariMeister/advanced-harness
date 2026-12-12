@@ -5,9 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { loadRoleDefinitions } from '../src/role-definitions.ts';
 import { loadWorkflowCommands } from '../src/workflow-commands.ts';
 import {
+  antigravityChildRoles,
+  antigravityToolsForRole,
+  compileAntigravitySubagentFile,
   compileAntigravitySubagentSpec,
+  compileAntigravitySubagents,
   compileLeadOrchestrationRule,
   extractReviewerRubric,
+  parseAntigravitySubagentFrontmatter,
   compileAntigravityHooks,
   compileAntigravityMcpConfig,
   compileAntigravitySkill,
@@ -21,168 +26,203 @@ const commandsDir = fileURLToPath(new URL('../commands/', import.meta.url));
 const roles = loadRoleDefinitions(rolesDir);
 const commands = loadWorkflowCommands(commandsDir);
 
-test('compileAntigravitySubagentSpec maps each role to correct tool groups and model tiers', () => {
+test('compileAntigravitySubagentSpec maps each role to scoped tools allowlists and model tiers', () => {
   const operator = compileAntigravitySubagentSpec('operator', roles.operator);
   assert.equal(operator.enableWriteTools, true);
   assert.equal(operator.enableMCPTools, false);
   assert.equal(operator.model, 'flash_lite');
+  assert.ok(operator.tools.includes('write_file'));
+  assert.ok(operator.tools.includes('edit_file'));
+  assert.ok(operator.tools.includes('run_command'));
 
   const external = compileAntigravitySubagentSpec('external', roles.external);
-  assert.equal(external.enableWriteTools, true);
+  assert.equal(external.enableWriteTools, false);
   assert.equal(external.enableMCPTools, true);
   assert.equal(external.model, 'flash_lite');
+  assert.ok(external.tools.includes('run_command'));
+  assert.equal(external.tools.includes('write_file'), false);
+  assert.equal(external.tools.includes('edit_file'), false);
 
   const implementer = compileAntigravitySubagentSpec('implementer', roles.implementer);
   assert.equal(implementer.enableWriteTools, true);
   assert.equal(implementer.enableMCPTools, false);
   assert.equal(implementer.model, 'flash');
+  assert.ok(implementer.tools.includes('write_file'));
+  assert.ok(implementer.tools.includes('edit_file'));
+  assert.ok(implementer.tools.includes('run_command'));
 
   const reviewer = compileAntigravitySubagentSpec('reviewer', roles.reviewer);
-  assert.equal(reviewer.enableWriteTools, true);
+  assert.equal(reviewer.enableWriteTools, false);
   assert.equal(reviewer.enableMCPTools, false);
   assert.equal(reviewer.model, 'pro');
+  assert.ok(reviewer.tools.includes('run_command'));
+  assert.equal(reviewer.tools.includes('write_file'), false);
+  assert.equal(reviewer.tools.includes('edit_file'), false);
 
   const planner = compileAntigravitySubagentSpec('planner', roles.planner);
   assert.equal(planner.enableWriteTools, false);
   assert.equal(planner.enableMCPTools, false);
   assert.equal(planner.model, 'pro');
+  assert.deepEqual(planner.tools, ['read_file', 'grep_search', 'find_by_name', 'list_dir']);
 
   const qa = compileAntigravitySubagentSpec('qa', roles.qa);
-  assert.equal(qa.enableWriteTools, true);
+  assert.equal(qa.enableWriteTools, false);
   assert.equal(qa.enableMCPTools, false);
   assert.equal(qa.model, 'flash');
+  assert.ok(qa.tools.includes('run_command'));
+  assert.equal(qa.tools.includes('write_file'), false);
+  assert.equal(qa.tools.includes('edit_file'), false);
 
   const researcher = compileAntigravitySubagentSpec('researcher', roles.researcher);
   assert.equal(researcher.enableWriteTools, false);
   assert.equal(researcher.enableMCPTools, false);
   assert.equal(researcher.model, 'flash');
+  assert.deepEqual(researcher.tools, ['read_file', 'grep_search', 'find_by_name', 'list_dir']);
 });
 
-test('compileLeadOrchestrationRule generates valid rule conforming to 24KB limit', () => {
+test('compileAntigravitySubagents emits deterministic YAML frontmatter files for all 7 child roles', () => {
+  const projectAgents = compileAntigravitySubagents(roles, undefined, 'project');
+  const globalAgents = compileAntigravitySubagents(roles, undefined, 'global');
+
+  assert.equal(projectAgents.length, 7);
+  assert.deepEqual(projectAgents.map(a => a.role), antigravityChildRoles);
+  assert.deepEqual(projectAgents.map(a => a.relativePath), antigravityChildRoles.map(role => `.agents/agents/${role}.md`));
+  assert.deepEqual(globalAgents.map(a => a.relativePath), antigravityChildRoles.map(role => `agents/${role}.md`));
+
+  for (const agent of projectAgents) {
+    const fm = parseAntigravitySubagentFrontmatter(agent.content);
+    assert.ok(fm, `missing valid frontmatter for ${agent.role}`);
+    assert.equal(fm.name, agent.role);
+    assert.equal(fm.subagent, true);
+    assert.ok(fm.description && fm.description.length > 0);
+    assert.deepEqual(fm.tools, antigravityToolsForRole(agent.role));
+    assert.equal(compileAntigravitySubagentFile(agent.role, roles[agent.role], undefined, 'project').content, agent.content);
+  }
+
+  const snapshot = requireReviewerSnapshot();
+  const start = snapshot.indexOf('## Risk-tiered review\n');
+  const end = snapshot.indexOf('\n## Checks and reporting', start);
+  const expectedRubric = snapshot.slice(start + '## Risk-tiered review\n'.length, end).trim();
+  assert.equal(extractReviewerRubric(roles.reviewer.instructions), expectedRubric);
+
+  const expectedBodies: Partial<Record<(typeof antigravityChildRoles)[number], { title: string; body: string }>> = {
+    operator: {
+      title: 'Harness Git & Memory Operator',
+      body: 'Owns local Git, worktree lifecycle, and shared MEMORY.md updates (plus approved AGENTS.md / AGENTS.personal.md consolidation). Does not edit app source.',
+    },
+    external: {
+      title: 'Harness Remote & Service Integrator',
+      body: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source.',
+    },
+    researcher: {
+      title: 'Codebase Researcher',
+      body: 'Explores codebase, reads files, and surveys architecture with read-only tools.',
+    },
+    planner: {
+      title: 'Solution Architect & Planner',
+      body: 'Develops scoped implementation plans, authors and maintains ADRs and design rationale (an ADR remains Proposed until accepted through the project\'s approval process, and file writes are performed by Implementer after approval), identifies documentation impact (affected artifacts and whether an ADR is needed), and defines test strategies and risk assessments. When project context sets minimumRigor, proposes conversational task rigor and rationale, identifies applicable inherited and mandatory minima, and chooses the narrowest bounded scope satisfying them. A task may raise but never silently lower or remove a minimum. If governance authority for lowering is unspecified, conflicting, or unconfirmed, preserve the minimum and ask Lead; plan approval is not authority to lower it. Does not implement.',
+    },
+    implementer: {
+      title: 'Software Implementer',
+      body: 'Implements approved changes, unit tests, and affected implementation documentation (examples, integration notes, and developer instructions); records an explicit documentation-impact assessment when impact is uncertain or when no documentation changes are needed; escalates material deviations from an approved ADR to Lead instead of silently rewriting an approved ADR or decision. Does not touch remote Git or MCP.',
+    },
+    reviewer: {
+      title: 'Code Reviewer & Quality Gate',
+      body: `Runs lint/build/unit checks where available, verifies documentation accuracy, and reports risk-tiered findings with re-run versus judged-from-evidence-only status. Does not modify app or documentation source.\n\n## Risk-tiered review\n\n${expectedRubric}`,
+    },
+    qa: {
+      title: 'QA & Verification Specialist',
+      body: 'Runs runtime/E2E verifications, Roborazzi, and device checks. Reports pass/fail findings without modifying application source.',
+    },
+  };
+
+  for (const agent of projectAgents) {
+    const fm = parseAntigravitySubagentFrontmatter(agent.content);
+    assert.ok(fm, `missing valid frontmatter for ${agent.role}`);
+    assert.equal(fm.name, agent.role);
+    assert.equal(fm.subagent, true);
+    assert.equal(fm.description, roles[agent.role].description.replace(/[\r\n]+/g, ' ').trim());
+    assert.deepEqual(fm.tools, antigravityToolsForRole(agent.role));
+    assert.equal(compileAntigravitySubagentFile(agent.role, roles[agent.role], undefined, 'project').content, agent.content);
+
+    const bodyStart = agent.content.indexOf('\n---\n\n');
+    assert.notEqual(bodyStart, -1, `missing body separator for ${agent.role}`);
+    const expected = expectedBodies[agent.role]!;
+    assert.equal(agent.content.slice(bodyStart + '\n---\n\n'.length), `# ${expected.title}\n\n${expected.body}\n`, `exact body for ${agent.role}`);
+  }
+
+  // Byte-exact assertion for researcher.md
+  const researcherFile = projectAgents.find(a => a.role === 'researcher')!;
+  assert.equal(
+    researcherFile.content,
+    [
+      '---',
+      'name: researcher',
+      `description: ${roles.researcher.description}`,
+      'subagent: true',
+      'model: flash',
+      'tools:',
+      '  - read_file',
+      '  - grep_search',
+      '  - find_by_name',
+      '  - list_dir',
+      '---',
+      '',
+      '# Codebase Researcher',
+      '',
+      'Explores codebase, reads files, and surveys architecture with read-only tools.',
+      '',
+    ].join('\n')
+  );
+});
+
+test('compileAntigravitySubagentFile safely YAML-escapes colons, quotes, and newlines in descriptions', () => {
+  const trickyDescription = 'Handles: "quoted" values, \'single\', # hashes\nand multiline text';
+  const trickyRoles = { ...roles, qa: { ...roles.qa, description: trickyDescription } };
+  const artifact = compileAntigravitySubagentFile('qa', trickyRoles.qa, undefined, 'project');
+  const fm = parseAntigravitySubagentFrontmatter(artifact.content);
+  assert.ok(fm);
+  assert.equal(fm.name, 'qa');
+  assert.equal(fm.subagent, true);
+  assert.equal(fm.description, 'Handles: "quoted" values, \'single\', # hashes and multiline text');
+  assert.deepEqual(fm.tools, antigravityToolsForRole('qa'));
+});
+
+test('parseAntigravitySubagentFrontmatter returns undefined for missing or invalid frontmatter', () => {
+  assert.equal(parseAntigravitySubagentFrontmatter('no frontmatter here'), undefined);
+  assert.equal(parseAntigravitySubagentFrontmatter('---\nname: [unclosed\n---\nbody\n'), undefined);
+  assert.equal(parseAntigravitySubagentFrontmatter('---\n- list\n---\nbody\n'), undefined);
+});
+
+test('compileLeadOrchestrationRule generates slim rule referencing declarative subagents within 24KB limit', () => {
   const rule = compileLeadOrchestrationRule(roles);
   assert.equal(rule.path, '.agents/rules/advanced-harness-lead.md');
   assert.ok(rule.content.includes('Lead Orchestrator Rule'));
-  assert.ok(rule.content.includes('define_subagent'));
-  assert.ok(rule.content.includes('external'));
-  assert.ok(rule.content.includes('operator'));
-  assert.ok(rule.content.includes('implementer'));
+  assert.ok(rule.content.includes('invoke_subagent'));
+  assert.ok(rule.content.includes('.agents/agents/<role>.md'));
+  assert.equal(rule.content.includes('## Subagent Role Registration Table'), false);
+  assert.equal(rule.content.includes('## Complete Child Role Instructions'), false);
+  assert.equal(rule.content.includes('## Subagent Definition Lifecycle'), false);
+  assert.equal(rule.content.includes('ask the human to start a fresh session'), false);
+  assert.match(rule.content, /not verified at runtime/i);
+  assert.match(rule.content, /`run_command` can still modify files.*not a write boundary/s);
+  assert.match(rule.content, /frontmatter does not express an MCP server\/tool allowlist.*instruction-only/s);
+  assert.match(rule.content, /\*\*Documentation & Verification Tracking:\*\*/);
+  assert.match(rule.content, /When project context sets `minimumRigor`, state conversational task rigor and rationale/);
+
+  for (const role of antigravityChildRoles) {
+    assert.ok(rule.content.includes(`**${role}**`), `Lead rule lists ${role}`);
+  }
 
   const byteLength = Buffer.byteLength(rule.content, 'utf8');
   assert.ok(byteLength <= 24000, `Lead rule must be <= 24,000 bytes, got ${byteLength}`);
+  assert.ok(byteLength < 6000, `Slimmed Lead rule should be compact, got ${byteLength}`);
 });
 
 test('compileLeadOrchestrationRule rejects content over the 24,000-byte UTF-8 limit', () => {
   const oversizedRoles = { ...roles, qa: { ...roles.qa, description: 'x'.repeat(24001) } };
   assert.throws(() => compileLeadOrchestrationRule(oversizedRoles), /exceeds 24,000 bytes/);
 });
-
-test('compileLeadOrchestrationRule grants command-running roles write tools with edit restrictions', () => {
-  const rule = compileLeadOrchestrationRule(roles);
-  const writeToolsFor = (role: string) => {
-    const row = rule.content.split('\n').find(line => line.startsWith(`| **${role}** |`));
-    assert.ok(row, `missing table row for ${role}`);
-    return row.split('|')[3]?.trim();
-  };
-
-  assert.equal(writeToolsFor('external'), 'true');
-  assert.equal(writeToolsFor('reviewer'), 'true');
-  assert.equal(writeToolsFor('qa'), 'true');
-  assert.equal(writeToolsFor('researcher'), 'false');
-  assert.equal(writeToolsFor('planner'), 'false');
-  assert.ok(rule.content.includes('Write Tools (edits + `run_command`)'));
-  assert.match(rule.content, /External, Reviewer, and QA have write tools enabled only so they can run commands; they must never use file-edit tools/);
-});
-
-test('compileLeadOrchestrationRule reuses definitions only with reliable same-session evidence', () => {
-  const rule = compileLeadOrchestrationRule(roles);
-  assert.ok(rule.content.includes('## Subagent Definition Lifecycle'));
-  assert.match(rule.content, /reliable visible evidence in this same current session proves its complete instructions and runtime settings/);
-  assert.match(rule.content, /“already exists” response is not evidence of equivalence/);
-  assert.match(rule.content, /missing, compacted, mismatched, or uncertain, stop and ask the human to start a fresh session/);
-  assert.match(rule.content, /Do not infer\/read back hidden definitions/);
-});
-
-test('compileLeadOrchestrationRule carries all complete child instructions with safe boundaries', () => {
-  const rule = compileLeadOrchestrationRule(roles);
-  const snapshot = requireReviewerSnapshot();
-  const start = snapshot.indexOf('## Risk-tiered review\n');
-  const end = snapshot.indexOf('\n## Checks and reporting', start);
-  assert.ok(start >= 0 && end > start, 'static reviewer snapshot contains rubric boundaries');
-  const expectedRubric = snapshot.slice(start + '## Risk-tiered review\n'.length, end).trim();
-  const rubric = extractReviewerRubric(roles.reviewer.instructions);
-  const standaloneReviewer = compileAntigravitySubagentSpec('reviewer', roles.reviewer);
-  assert.ok(standaloneReviewer.instructionSummary.includes(expectedRubric), 'standalone Reviewer spec embeds independent rubric text');
-  assert.ok(rule.content.includes('## Complete Child Role Instructions'));
-  assert.equal(rubric, expectedRubric, 'extractor matches the independent static current-reviewer snapshot');
-  const expectedBodies = {
-    operator: 'Owns local Git, worktree lifecycle, and shared MEMORY.md updates. Does not edit app source.',
-    external: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs.',
-    researcher: 'Explores codebase, reads files, and surveys architecture with read-only tools.',
-    planner: 'Develops scoped implementation plans, authors and maintains ADRs and design rationale (an ADR remains Proposed until accepted through the project\'s approval process, and file writes are performed by Implementer after approval), identifies documentation impact (affected artifacts and whether an ADR is needed), and defines test strategies and risk assessments. When project context sets minimumRigor, proposes conversational task rigor and rationale, identifies applicable inherited and mandatory minima, and chooses the narrowest bounded scope satisfying them. A task may raise but never silently lower or remove a minimum. If governance authority for lowering is unspecified, conflicting, or unconfirmed, preserve the minimum and ask Lead; plan approval is not authority to lower it. Does not implement.',
-    implementer: 'Implements approved changes, unit tests, and affected implementation documentation (examples, integration notes, and developer instructions); records an explicit documentation-impact assessment when impact is uncertain or when no documentation changes are needed; escalates material deviations from an approved ADR to Lead instead of silently rewriting an approved ADR or decision. Does not touch remote Git or MCP.',
-    reviewer: standaloneReviewer.instructionSummary,
-    qa: 'Runs runtime/E2E verifications, Roborazzi, and device checks. Reports pass/fail findings.',
-  } as const;
-  for (const role of ['operator', 'external', 'researcher', 'planner', 'implementer', 'reviewer', 'qa'] as const) {
-    const section = extractBoundedRoleBody(rule.content, role);
-    assert.equal(section.body, expectedBodies[role], `complete ${role} instruction bytes match independent expectation`);
-    assert.ok(section.open.length >= 4 && /^~+$/.test(section.open), `${role} has an opening fence`);
-    assert.equal(section.close, section.open, `${role} closes with its selected fence`);
-  }
-  const reviewerRow = '| **reviewer** | `pro` | true | false | `inherit` | Reviews changes and runs configured build, lint, unit, and Roborazzi checks |';
-  assert.ok(rule.content.includes(reviewerRow), 'compact Reviewer table row remains exact');
-  assert.ok(rule.content.includes(standaloneReviewer.instructionSummary), 'standalone Reviewer summary remains complete');
-  assert.ok(!standaloneReviewer.instructionSummary.includes('see Reviewer Risk-Tiered Review below'));
-  assert.match(standaloneReviewer.instructionSummary, /\*\*re-run\*\* versus \*\*judged from evidence only\*\*/);
-  assert.match(standaloneReviewer.instructionSummary, /Check documentation accuracy, completeness, and alignment/);
-  assert.match(rule.content, /\*\*Documentation & Verification Tracking:\*\* Lead tracks the documentation requirement, documentation-impact assessment, ADR\/documentation approval state, and Reviewer check verification basis \(\*\*re-run\*\* versus \*\*judged from evidence only\*\*, routing Reviewer re-run requests to an authorized command-running role when Reviewer cannot execute commands\) throughout the conversation and in the resume checklist on interruption or lost context\./);
-  assert.match(extractBoundedRoleBody(rule.content, 'planner').body, /an ADR remains Proposed until accepted through the project's approval process, and file writes are performed by Implementer after approval/);
-  assert.match(extractBoundedRoleBody(rule.content, 'implementer').body, /records an explicit documentation-impact assessment when impact is uncertain or when no documentation changes are needed; escalates material deviations from an approved ADR to Lead/);
-  assert.match(rule.content, /When project context sets `minimumRigor`, state conversational task rigor and rationale/);
-  for (const role of ['planner'] as const) {
-    const body = extractBoundedRoleBody(rule.content, role).body;
-    assert.match(body, /minimumRigor/);
-    assert.match(body, /task rigor and rationale|conversational task rigor and rationale/);
-    assert.match(body, /inherited and mandatory minima/);
-    assert.match(body, /never silently lower or remove a minimum/);
-    assert.match(body, /governance authority for lowering is unspecified, conflicting, or unconfirmed, preserve the minimum and ask Lead|governance authority for lowering is unspecified, conflicting, or unconfirmed, preserve the minimum and ask the human/);
-    assert.match(body, /approval is not authority to lower it|approval are not authority to lower it/);
-  }
-  assert.ok(Buffer.byteLength(rule.content, 'utf8') <= 24_000, 'added guidance remains within the existing compiled-rule size limit');
-});
-
-test('instruction fences expand to avoid embedded delimiter collisions', () => {
-  const adversarialInstruction = '\n~~~~~\nembedded zero indent\n ~~~~~ \nembedded one indent\n  ~~~~~\t\nembedded two indent\n   ~~~~~   \nembedded three indent\n';
-  const collisionRoles = { ...roles, reviewer: { ...roles.reviewer, instructions: roles.reviewer.instructions.replace('### Specialized lenses', `${adversarialInstruction}\n### Specialized lenses`) } };
-  const rule = compileLeadOrchestrationRule(collisionRoles);
-  const reviewer = extractBoundedRoleBody(rule.content, 'reviewer');
-  assert.equal(reviewer.open, '~~~~~~');
-  assert.equal(reviewer.body, expectedReviewerWithAdversarialLines().replace('\n\n~~~~~', '\n\n\n~~~~~'));
-  assert.ok(reviewer.body.includes(adversarialInstruction.trimStart().trimEnd()), 'all adversarial bytes remain inside the bounded body');
-});
-
-function extractBoundedRoleBody(rule: string, role: string): { open: string; body: string; close: string } {
-  const sectionStart = rule.indexOf(`### ${role}\n`);
-  assert.notEqual(sectionStart, -1, `missing ${role} section`);
-  const section = rule.slice(sectionStart);
-  const opener = /^Child role .* instruction body starts immediately below; only the matching fence closes this body\.\n(~+)\n/m.exec(section);
-  assert.ok(opener, `missing opening boundary for ${role}`);
-  const open = opener[1]!;
-  const closeLine = `\n${open}\nEnd of child role ${role} instruction body.`;
-  const closeAt = section.indexOf(closeLine, opener.index + opener[0].length);
-  assert.notEqual(closeAt, -1, `missing bounded closing boundary for ${role}`);
-  const afterClose = section.slice(closeAt + closeLine.length);
-  assert.match(afterClose, /^\n\n### (?:operator|external|researcher|planner|implementer|reviewer|qa)\n|^\n\n## Subagent Definition Lifecycle\n/, `bounded ${role} closing boundary must precede the next rule section`);
-  return { open, body: section.slice(opener.index + opener[0].length, closeAt), close: open };
-}
-
-function expectedReviewerWithAdversarialLines(): string {
-  const snapshot = requireReviewerSnapshot();
-  const start = snapshot.indexOf('## Risk-tiered review\n');
-  const end = snapshot.indexOf('\n## Checks and reporting', start);
-  const rubric = snapshot.slice(start + '## Risk-tiered review\n'.length, end).trim();
-  return 'Runs lint/build/unit checks where available, verifies documentation accuracy, and reports risk-tiered findings with re-run versus judged-from-evidence-only status. Does not modify app or documentation source.\n\n## Risk-tiered review\n\n' + rubric.replace('### Specialized lenses', '~~~~~\nembedded zero indent\n ~~~~~ \nembedded one indent\n  ~~~~~\t\nembedded two indent\n   ~~~~~   \nembedded three indent\n\n### Specialized lenses');
-}
 
 function requireReviewerSnapshot(): string {
   return readFileSync(new URL('./fixtures/current-reviewer-system.txt', import.meta.url), 'utf8');

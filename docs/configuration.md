@@ -78,7 +78,7 @@ Malformed or unloadable trusted policy makes the policy-dependent checks inconcl
 | Host | Canonical compilation | Native procedure-skill deployment | Doctor static validation | Runtime / exposure and permissions |
 | --- | --- | --- | --- | --- |
 | OpenCode V2 | Supported | Supported | Canonical + expected installed artifact | Role policies compile exact per-role `skill.load` allow rules matching canonical `intendedRoles` (no `skill *` wildcard); runtime agent/catalog check is separate, and `intendedRoles` metadata grants no other tool permissions. |
-| Claude Code | Supported | Supported | Canonical + expected installed artifact | Runtime behavior unverified; OpenCode `skill.load` per-role scoping has no verified Claude per-skill binding (disclosed as unmapped; procedure skills follow Claude Code defaults, unverified). |
+| Claude Code | Supported | Supported | Canonical + expected installed artifact | Runtime behavior unverified; OpenCode `skill.load` per-role scoping has no verified Claude per-skill binding (disclosed as unmapped; procedure skills follow Claude Code defaults, unverified). MCP (#279): External only, through the server prefixes selected at install (`mcp__<server>__*`), with typed read-only allow rules; other roles deny `mcp__*`. Wildcard and deny matching unverified. See [ADR-013](adr/0013-claude-code-external-mcp-exposure.md). |
 | Antigravity | Supported | Supported | Canonical + expected installed artifact | Runtime skill exposure and enforcement are not proven by static checks. |
 | OpenAI Codex | Supported | Unsupported (compilation only) | Canonical source only | No native procedure skill deployment by this lifecycle; skill metadata does not grant tools. |
 | Cursor IDE | Supported | Unsupported (manual artifact compilation only) | Canonical source only | No native installation/runtime verification; no permissions are inferred. |
@@ -233,5 +233,8 @@ managed-file before-state in the existing receipt lifecycle; malformed preferenc
 data, concurrent changes, or uninstall conflicts stop rather than overwrite.
 
 These preferences do not automate switching the Lead or child model. Child runtime
-tiers are selected explicitly at install/update; exact per-role model binding and
-catalog discovery are unsupported on Antigravity, and entitlement remains unverified.
+tiers are selected explicitly at install/update and written into each [declarative
+subagent](glossary.md#roles-and-agents) file (`.agents/agents/<role>.md` in project
+scope or `~/.gemini/config/agents/<role>.md` in global scope); exact per-role model
+binding and catalog discovery are unsupported on Antigravity, and runtime discovery,
+`tools` allowlist enforcement, and account entitlement remain unverified.

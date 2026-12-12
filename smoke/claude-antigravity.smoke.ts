@@ -11,14 +11,14 @@ const commands = ['address-pr-feedback', 'assess-debt', 'document-agents', 'gril
 const headCommit = () => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoRoot, encoding: 'utf8' }).trim();
 
 // Recursively collects native-install receipts for one host from the recovery directory.
-function receiptsFor(directory: string, host: string): { harnessVersion?: { version: string; commit: string } }[] {
-  const found: { harnessVersion?: { version: string; commit: string } }[] = [];
+function receiptsFor(directory: string, host: string): { version?: number; harnessVersion?: { version: string; commit: string } }[] {
+  const found: { version?: number; harnessVersion?: { version: string; commit: string } }[] = [];
   if (!existsSync(directory)) return found;
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
     const path = join(directory, entry.name);
     if (entry.isDirectory()) found.push(...receiptsFor(path, host));
     else if (/^native-install-.*\.json$/.test(entry.name)) {
-      const raw = JSON.parse(readFileSync(path, 'utf8')) as { host?: string; harnessVersion?: { version: string; commit: string } };
+      const raw = JSON.parse(readFileSync(path, 'utf8')) as { host?: string; version?: number; harnessVersion?: { version: string; commit: string } };
       if (raw.host === host) found.push(raw);
     }
   }
@@ -40,11 +40,22 @@ describe('SMK-CC Claude Code project lifecycle (non-TTY piped answers)', () => {
     assert.equal(existsSync(box.recoveryDirectory), false);
   });
 
-  it('SMK-CC-02 install deploys CLAUDE.md, settings, eight agents, and seven commands; Operator Bash and advisory denies (ADR-005); AGENTS.md preserved', async () => {
-    const result = await box.run('install-native-harness.ts', args(), { steps: claudeCodeInstall('yes') });
+  it('SMK-CC-02 install with one selected MCP server deploys CLAUDE.md, settings, eight agents, and seven commands; External-only MCP; Operator Bash and advisory denies (ADR-005); AGENTS.md preserved', async () => {
+    const result = await box.run('install-native-harness.ts', args(), { steps: claudeCodeInstall('yes', 'no', { servers: 'github', allow: 'mcp__github__get_*' }) });
     assert.equal(result.code, 0, result.transcript);
     assert.match(result.stdout, /Harness version: \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \([0-9a-f]{40}\)/);
     assert.ok(receiptsFor(box.recoveryDirectory, 'claude-code').some(r => r.harnessVersion?.commit === headCommit()), 'receipt stamped with the checkout commit');
+    assert.ok(receiptsFor(box.recoveryDirectory, 'claude-code').some(r => r.version === 3), 'Claude Code receipt is version 3 (#279)');
+    const claudeMcpReceipts = receiptsFor(box.recoveryDirectory, 'claude-code') as { version?: number; claudeMcp?: { servers: string[]; allow: string[] } }[];
+    assert.deepEqual(claudeMcpReceipts.find(r => r.version === 3)?.claudeMcp, { servers: ['github'], allow: ['mcp__github__get_*'] }, 'receipt claudeMcp is the normalized selection');
+    const externalTools = /^tools: (.*)$/m.exec(readFileSync(join(box.project, '.claude', 'agents', 'external.md'), 'utf8'))?.[1] ?? '';
+    assert.ok(externalTools.includes('mcp__github__*'), 'External gets the selected server prefix');
+    for (const role of roles.filter(role => role !== 'external')) {
+      const disallowed = (/^disallowedTools: (.*)$/m.exec(readFileSync(join(box.project, '.claude', 'agents', `${role}.md`), 'utf8'))?.[1] ?? '').split(', ');
+      assert.ok(disallowed.includes('mcp__*'), `${role} disallows mcp__*`);
+    }
+    assert.ok(!(/^tools: (.*)$/m.exec(readFileSync(join(box.project, '.claude', 'agents', 'operator.md'), 'utf8'))?.[1] ?? '').includes('mcp__'), 'Operator has no MCP tools');
+    assert.deepEqual(JSON.parse(readFileSync(join(box.project, '.claude', 'settings.json'), 'utf8')).permissions?.allow, ['mcp__github__get_*'], 'only the typed read-only allow rule is written');
     assert.match(readFileSync(join(box.project, 'CLAUDE.md'), 'utf8'), /advanced-harness:lead:start/);
     const settings = JSON.parse(readFileSync(join(box.project, '.claude', 'settings.json'), 'utf8'));
     assert.equal(settings.agent, 'lead');
@@ -114,6 +125,29 @@ describe('SMK-CC edited CLAUDE.md uninstall (non-TTY piped answers)', () => {
   });
 });
 
+describe('SMK-CC MCP none install (non-TTY piped answers)', () => {
+  let box: Sandbox;
+  const args = () => ['--host', 'claude-code', '--scope', 'project', '--project', box.project];
+  const frontmatterList = (role: string, key: 'tools' | 'disallowedTools') => (new RegExp(`^${key}: (.*)$`, 'm').exec(readFileSync(join(box.project, '.claude', 'agents', `${role}.md`), 'utf8'))?.[1] ?? '').split(', ');
+  before(() => { box = createSandbox('claude-mcp-none'); });
+  after(() => box.dispose());
+
+  it('SMK-CC-07 MCP prompt answered none: External has no mcp__ tools, every other role denies mcp__*, no mcp__ allow rules, receipt version 3 with no MCP selection', async () => {
+    const result = await box.run('install-native-harness.ts', args(), { steps: claudeCodeInstall('yes', 'no', { servers: 'none' }) });
+    assert.equal(result.code, 0, result.transcript);
+    assert.match(result.stdout, /External MCP \(normalized\): none \(no MCP server selected\)/);
+    assert.ok(!frontmatterList('external', 'tools').some(tool => tool.startsWith('mcp__')), 'External tools contain no mcp__ entry');
+    for (const role of roles.filter(role => role !== 'external')) assert.ok(frontmatterList(role, 'disallowedTools').includes('mcp__*'), `${role} disallows mcp__*`);
+    const settings = JSON.parse(readFileSync(join(box.project, '.claude', 'settings.json'), 'utf8'));
+    assert.deepEqual((settings.permissions?.allow ?? []).filter((rule: string) => rule.startsWith('mcp__')), [], 'no mcp__ allow rules');
+    const receipts = receiptsFor(box.recoveryDirectory, 'claude-code') as { version?: number; claudeMcp?: { servers: string[]; allow: string[] } }[];
+    assert.equal(receipts.length, 1, 'one Claude Code receipt');
+    assert.equal(receipts[0]!.version, 3, 'Claude Code receipt is version 3 (#279)');
+    const mcp = receipts[0]!.claudeMcp;
+    assert.ok(mcp === undefined || (mcp.servers.length === 0 && mcp.allow.length === 0), 'receipt records no MCP selection');
+  });
+});
+
 describe('SMK-AG edited AGENTS.md uninstall (non-TTY piped answers)', () => {
   let box: Sandbox;
   const args = () => ['--host', 'antigravity', '--scope', 'project', '--project', box.project];
@@ -162,6 +196,9 @@ describe('SMK-AG Antigravity project lifecycle (non-TTY piped answers)', () => {
     assert.ok(receiptsFor(box.recoveryDirectory, 'antigravity').some(r => r.harnessVersion?.commit === headCommit()), 'receipt stamped with the checkout commit');
     const agents = join(box.project, '.agents');
     assert.ok(existsSync(join(agents, 'rules', 'advanced-harness-lead.md')));
+    for (const role of ['operator', 'external', 'researcher', 'planner', 'implementer', 'reviewer', 'qa']) {
+      assert.ok(existsSync(join(agents, 'agents', `${role}.md`)), `agent ${role}`);
+    }
     for (const command of commands) assert.ok(existsSync(join(agents, 'skills', command, 'SKILL.md')), command);
     assert.ok(existsSync(join(agents, 'skills', 'harness-procedure-documentation-impact', 'SKILL.md')), 'canonical procedure skill does not replace workflow skills');
     assert.ok(existsSync(join(agents, 'scripts', 'antigravity-merge-guard.mjs')));
@@ -180,6 +217,9 @@ describe('SMK-AG Antigravity project lifecycle (non-TTY piped answers)', () => {
     assert.equal(result.code, 0, result.transcript);
     const agents = join(box.project, '.agents');
     assert.equal(existsSync(join(agents, 'rules', 'advanced-harness-lead.md')), false, 'lead rule');
+    for (const role of ['operator', 'external', 'researcher', 'planner', 'implementer', 'reviewer', 'qa']) {
+      assert.equal(existsSync(join(agents, 'agents', `${role}.md`)), false, `agent ${role}`);
+    }
     for (const command of commands) assert.equal(existsSync(join(agents, 'skills', command, 'SKILL.md')), false, command);
     assert.equal(existsSync(join(agents, 'skills', 'harness-procedure-documentation-impact', 'SKILL.md')), false, 'installer-created procedure skill removed');
     assert.equal(existsSync(join(agents, 'scripts', 'antigravity-merge-guard.mjs')), false, 'merge guard script');

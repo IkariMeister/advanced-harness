@@ -5,6 +5,7 @@ import type { RoleDefinition } from './role-definitions.ts';
 import type { WorkflowCommand } from './workflow-commands.ts';
 import { HOST_MODEL_PRESETS } from './host-registry.ts';
 import { claudeGuardrailDenyRules } from './security-guardrails.ts';
+import { claudeMcpToolEntry, emptyClaudeMcpSelection, validateClaudeMcpSelection, type ClaudeMcpSelection } from './claude-mcp.ts';
 
 /**
  * Pure Claude Code compilation. Every mapping here is fail-closed: a capability is granted
@@ -82,7 +83,7 @@ const capabilityTools: Partial<Record<Capability, readonly string[]>> = {
   'user.question': ['AskUserQuestion'],
 };
 
-const unmappedCapabilities: readonly Capability[] = ['code-mode.execute', 'mcp.tool'];
+const unmappedCapabilities: readonly Capability[] = ['code-mode.execute'];
 
 function isGranted(effect: string): boolean {
   return effect === 'allow' || effect === 'ask';
@@ -97,8 +98,9 @@ function baseEffect(rules: readonly CapabilityRule[], capability: Capability): '
   return effect;
 }
 
-export function mapClaudeRolePolicy(role: NativeRole, policy: CapabilityPolicy): ClaudeRoleMapping {
+export function mapClaudeRolePolicy(role: NativeRole, policy: CapabilityPolicy, mcp: ClaudeMcpSelection = emptyClaudeMcpSelection()): ClaudeRoleMapping {
   const rules = policy.rules;
+  validateClaudeMcpSelection(mcp);
   const granted = new Set<string>();
   const mapped: string[] = [];
   const unsupported: string[] = [];
@@ -176,9 +178,22 @@ export function mapClaudeRolePolicy(role: NativeRole, policy: CapabilityPolicy):
     mapped.push(`${role}: directory.external ask has no Claude binding; Claude default external-path prompting applies (unverified).`);
   }
 
+  // #279: MCP is External-only. External needs an explicit installer selection AND a granted mcp.tool base effect.
+  const mcpGranted = isGranted(baseEffect(rules, 'mcp.tool'));
+  const mcpExternal = role === 'external' && mcpGranted && mcp.servers.length > 0;
+  if (mcpExternal) {
+    mapped.push(`${role}: mcp.tool exposed only through the selected MCP server prefixes (${mcp.servers.map(claudeMcpToolEntry).join(', ')}); read-only allow rules are written to settings.`);
+  } else if (role === 'external' && mcp.servers.length > 0) {
+    unsupported.push(`${role}: MCP servers selected (${mcp.servers.join(', ')}) but mcp.tool is not granted to External; no MCP access is granted.`);
+  } else if (rules.some(rule => rule.capability === 'mcp.tool' && rule.effect !== 'deny')) {
+    unsupported.push(role === 'external'
+      ? `${role}: mcp.tool has no MCP server selected at install; no MCP access is granted.`
+      : `${role}: mcp.tool is External-only; no MCP access is granted to this role.`);
+  }
+
   for (const capability of unmappedCapabilities) {
     if (rules.some(rule => rule.capability === capability && rule.effect !== 'deny')) {
-      unsupported.push(`${role}: ${capability} has no verified Claude tool identity; not mapped (no MCP or Code Mode access is granted).`);
+      unsupported.push(`${role}: ${capability} has no verified Claude tool identity; not mapped (no Code Mode access is granted).`);
     }
   }
 
@@ -196,9 +211,12 @@ export function mapClaudeRolePolicy(role: NativeRole, policy: CapabilityPolicy):
   if (delegateOnlyRules.length) unsupported.push(`${role}: agent.delegate rules naming non-child targets are not mapped.`);
 
   const ordered = claudeManagedTools.filter(tool => tool !== 'Agent' && granted.has(tool));
-  const tools = [...ordered, ...(delegateSpec ? [delegateSpec] : [])];
+  const mcpTools = mcpExternal ? mcp.servers.map(claudeMcpToolEntry) : [];
+  const tools = [...ordered, ...mcpTools, ...(delegateSpec ? [delegateSpec] : [])];
   const allowedNames = new Set(tools.map(tool => tool.replace(/\(.*$/, '')));
-  const disallowedTools = claudeManagedTools.filter(tool => !allowedNames.has(tool));
+  const disallowedTools: string[] = claudeManagedTools.filter(tool => !allowedNames.has(tool));
+  // Every non-External role is denied all MCP tools, whether or not a server is selected (ADR-013).
+  if (role !== 'external') disallowedTools.push('mcp__*');
   return { role, tools, disallowedTools, mapped, unsupported, advisory };
 }
 
@@ -243,9 +261,10 @@ export function compileClaudeLeadBlock(mappings: Record<NativeRole, ClaudeRoleMa
     ...(scope === 'global' ? ["- Read the current project's `AGENTS.md` and its referenced context before bootstrap or planning; this user-level file cannot import it."] : []),
     `- Never merge pull requests. \`gh pr merge\` is denied in \`${dir}settings.json\`.`,
     '- Do not substitute agents or models silently. Ask the human when a required child capability is missing.',
-    '- Not mapped to Claude Code (withheld, not verified): MCP service aliases (Jira, GitHub, Figma, Stitch), Code Mode, and per-role shell scoping. Implementer, Reviewer, and QA have no Bash tool. Operator has Bash for local Git and worktrees; its `git push`, `git pull`, `git clone`, and `gh` denies are advisory, not enforced: route remote Git and GitHub work to External.',
+    '- MCP on Claude Code: only External may use the MCP servers the human selected at install (mcp__<server>__* tools, with read-only allow rules the human typed). Every other role denies all MCP tools. No server or tool is discovered or guessed. MCP service aliases (Jira, GitHub, Figma, Stitch) are not mapped by name, and Code Mode is withheld.',
+    '- Not mapped to Claude Code (withheld, not verified): per-role shell scoping. Implementer, Reviewer, and QA have no Bash tool. Operator has Bash for local Git and worktrees; its `git push`, `git pull`, `git clone`, and `gh` denies are advisory, not enforced: route remote Git and GitHub work to External.',
     '- Per-role procedure-skill scoping (`skill.load`) is not mapped to Claude Code; the harness does not configure or restrict skill loading for any role on Claude Code (including operator, external, and researcher), and Claude Code skill enforcement is unverified.',
-    '- Claude Code runtime behavior (agent discovery, `agent: lead`, `Agent(...)` delegation, model aliases) is not runtime-verified by this harness.',
+    '- Claude Code runtime behavior (agent discovery, `agent: lead`, `Agent(...)` delegation, model aliases, and mcp__<server>__* wildcard tool matching or the mcp__* deny) is not runtime-verified by this harness.',
   ];
   return lines.join('\n');
 }
@@ -285,7 +304,13 @@ function unionStrings(current: unknown, additions: readonly string[]): string[] 
   return [...existing, ...additions.filter(item => !existing.includes(item))];
 }
 
-export function mergeClaudeSettings(existing: string | undefined): string {
+/**
+ * Merges harness-owned settings into .claude/settings.json. Allow rules for MCP servers are replaced, not accumulated:
+ * entries under `previousServers` prefixes are retired, then the selected allow rules are unioned in (#279).
+ * Deny and ask rules are unioned as before; no server-wide allow or ask is written.
+ */
+export function mergeClaudeSettings(existing: string | undefined, selection: ClaudeMcpSelection = emptyClaudeMcpSelection(), previousServers: readonly string[] = []): string {
+  const checked = validateClaudeMcpSelection(selection);
   let parsed: unknown = {};
   if (existing !== undefined && existing.trim() !== '') {
     try { parsed = JSON.parse(existing); } catch { throw new Error('.claude/settings.json is not strict JSON; resolve it manually. No files were changed.'); }
@@ -299,12 +324,18 @@ export function mergeClaudeSettings(existing: string | undefined): string {
   const rules = permissions as Record<string, unknown>;
   rules.deny = unionStrings(rules.deny, claudeSettingsDeny);
   rules.ask = unionStrings(rules.ask, claudeSettingsAsk);
+  const retiring = previousServers.map(server => `mcp__${server}__`);
+  const current = Array.isArray(rules.allow) ? rules.allow.map(String) : [];
+  // Compare trimmed values: a whitespace-padded entry under a retired server is still that server's rule (N2, #279).
+  const retained = current.filter(rule => !retiring.some(prefix => rule.trim().startsWith(prefix)));
+  const nextAllow = [...retained, ...checked.allow.filter(rule => !retained.includes(rule))];
+  if (nextAllow.length || rules.allow !== undefined) rules.allow = nextAllow;
   settings.permissions = rules;
   return JSON.stringify(settings, null, 2) + '\n';
 }
 
-export function mappingsFor(definitions: Record<NativeRole, RoleDefinition>): Record<NativeRole, ClaudeRoleMapping> {
-  return Object.fromEntries(nativeRoles.map(role => [role, mapClaudeRolePolicy(role, definitions[role].deployment.opencode.policy)])) as Record<NativeRole, ClaudeRoleMapping>;
+export function mappingsFor(definitions: Record<NativeRole, RoleDefinition>, mcp: ClaudeMcpSelection = emptyClaudeMcpSelection()): Record<NativeRole, ClaudeRoleMapping> {
+  return Object.fromEntries(nativeRoles.map(role => [role, mapClaudeRolePolicy(role, definitions[role].deployment.opencode.policy, mcp)])) as Record<NativeRole, ClaudeRoleMapping>;
 }
 
 export function claudeDisclosures(mappings: Record<NativeRole, ClaudeRoleMapping>): string[] {

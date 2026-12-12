@@ -7,16 +7,17 @@
 // no -p/-s, and a resumed thread otherwise falls back to the base config (#45 spike, 2026-11-02).
 // Self-contained on purpose: the installed copy must not depend on the harness checkout.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 /** Comment line marking the one role (External) that may use the MCP servers selected at install. Codex ignores comments. */
 export const mcpMarker = /^# advanced-harness: mcp=allowed\r?$/m;
 
 /** Keys re-applied on every invocation. developer_instructions stays in the thread history on resume. */
-export const securityKeys = ['sandbox_mode', 'approval_policy', 'sandbox_workspace_write.network_access', 'model', 'model_reasoning_effort'];
+export const securityKeys = ['sandbox_mode', 'approval_policy', 'sandbox_workspace_write.network_access', 'sandbox_workspace_write.writable_roots', 'model', 'model_reasoning_effort'];
 
 /**
  * Reads the harness-generated profile subset: `[table]` headers and single-line `key = value` entries.
@@ -39,17 +40,31 @@ export function parseProfile(text) {
 
 const tomlKey = name => /^[A-Za-z0-9_-]+$/.test(name) ? name : JSON.stringify(name);
 
+/** The managed `writable_roots = []` baseline every installed profile must carry. buildRoleInvocation and main() both check it. */
+function checkWritableRootsBaseline(profile, role) {
+  if (!profile.has('sandbox_workspace_write.writable_roots')) throw new Error(`Role profile for ${role} lacks sandbox_workspace_write.writable_roots; reinstall the harness.`);
+  if (profile.get('sandbox_workspace_write.writable_roots') !== '[]') throw new Error(`Role profile for ${role} has an incompatible writable_roots baseline; reinstall the harness.`);
+}
+
 /** Builds the codex argument list for one role launch or resume. Pure, for tests. */
-export function buildRoleInvocation({ role, profileText, mcpServers, mcpAllowed, mcpSelected = [], resumeId, task, schemaPath, resultPath }) {
+export function buildRoleInvocation({ role, profileText, mcpServers, mcpAllowed, mcpSelected = [], resumeId, task, schemaPath, resultPath, workspaceRoot }) {
   if (!/^[a-z][a-z0-9_-]{0,63}$/.test(role) || role === 'lead') throw new Error(`Not a launchable role: ${role}`);
   if (!task || !task.trim()) throw new Error('A task is required.');
   // Codex reads a lone "-" prompt from stdin, which the launcher closes: it would run with no task.
   if (task.trim() === '-') throw new Error('The task cannot be "-".');
   const profile = parseProfile(profileText);
+  checkWritableRootsBaseline(profile, role);
   const overrides = [];
   for (const key of securityKeys) {
     if (!profile.has(key)) throw new Error(`Role profile for ${role} lacks ${key}; reinstall the harness.`);
-    overrides.push('-c', `${key}=${profile.get(key)}`);
+    let value = profile.get(key);
+    if (key === 'sandbox_workspace_write.writable_roots') {
+      if (role === 'implementer') {
+        if (!isAbsolute(workspaceRoot ?? '')) throw new Error('Implementer requires a validated absolute workspace root.');
+        value = `[${JSON.stringify(workspaceRoot)}]`;
+      } else value = '[]';
+    }
+    overrides.push('-c', `${key}=${value}`);
   }
   // Fail closed: every MCP server the effective config knows about is switched off, except the servers
   // selected at install for the role that owns MCP. Selected servers stay disabled in the base config, so
@@ -97,12 +112,43 @@ export function readSelectedMcpServers(home) {
 export const threadIdPattern = /^[A-Za-z0-9-]{1,128}$/;
 const rolePattern = /^[a-z][a-z0-9_-]{0,63}$/;
 
+/** Path equality for this platform, used for every alias and identity comparison: Windows paths compare case-insensitively. */
+const samePath = (left, right) => process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+
 /**
  * Thread-to-role bindings this launcher records; a resume must name a thread the same role started.
  * One file per thread, named by the thread ID and holding the role: each launch creates only its own
  * file, so concurrent launches never overwrite each other's bindings.
  */
 export const threadBindingsPath = home => join(home, 'advanced-harness', 'role-threads');
+
+/**
+ * The temp name recordThread writes before it hard-links a binding: `.tmp-<pid>-<16 hex>`. readThreadBindings ignores an entry
+ * with this name (in flight, or left by an interrupted launch). Any other dot entry is still an unexpected entry and fails closed.
+ */
+export const threadTempPattern = /^\.tmp-\d+-[0-9a-f]{16}$/;
+
+/** A new temp name for recordThread. It matches threadTempPattern by construction. */
+export function threadTempName() {
+  return `.tmp-${process.pid}-${randomBytes(8).toString('hex')}`;
+}
+
+/**
+ * The one reader for a thread binding file, shared with uninstall. It accepts only the two formats recordThread writes:
+ * a plain role name for a non-Implementer thread (never `lead`), or the exact four-key Implementer object whose Git
+ * identity passes validateGitIdentity. JSON-quoted role names, `{role: ...}` objects for other roles, and anything
+ * else return undefined.
+ */
+export function parseThreadBinding(contents) {
+  if (typeof contents !== 'string') return undefined;
+  const text = contents.trim();
+  if (rolePattern.test(text)) return text === 'lead' ? undefined : text;
+  let value;
+  try { value = JSON.parse(text); } catch { return undefined; }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  if (value.role !== 'implementer' || Object.keys(value).sort().join(',') !== 'commonDir,gitDir,role,worktree') return undefined;
+  return validateGitIdentity({ top: value.worktree, gitDir: value.gitDir, commonDir: value.commonDir }) ? value : undefined;
+}
 
 /** All recorded bindings. Throws on anything unexpected, so no role launches on top of unknown state. */
 export function readThreadBindings(dir) {
@@ -111,11 +157,18 @@ export function readThreadBindings(dir) {
   if (!statSync(dir).isDirectory()) throw malformed('not a directory');
   const bindings = Object.create(null);
   for (const name of readdirSync(dir)) {
+    // A recordThread temp file (in flight, or left by an interrupted launch) is not a binding and never stops a launch.
+    // It is not stat'ed or read, so it cannot fail here if it vanishes mid-scan.
+    if (threadTempPattern.test(name)) continue;
     const path = join(dir, name);
-    if (!threadIdPattern.test(name) || !statSync(path).isFile()) throw malformed(`unexpected entry ${name}`);
-    const role = readFileSync(path, 'utf8').trim();
-    if (!rolePattern.test(role)) throw malformed(`${name} does not name a role`);
-    bindings[name] = role;
+    let info;
+    try { info = statSync(path); } catch { throw malformed(`unreadable entry ${name}`); }
+    if (!threadIdPattern.test(name) || !info.isFile()) throw malformed(`unexpected entry ${name}`);
+    let contents;
+    try { contents = readFileSync(path, 'utf8'); } catch { throw malformed(`unreadable entry ${name}`); }
+    const binding = parseThreadBinding(contents);
+    if (binding === undefined) throw malformed(`${name} does not name a role binding`);
+    bindings[name] = binding;
   }
   return bindings;
 }
@@ -124,19 +177,53 @@ export function readThreadBindings(dir) {
 export function assertResumable(bindings, threadId, role) {
   if (!threadIdPattern.test(threadId)) throw new Error(`Invalid thread ID "${threadId}".`);
   const owner = Object.prototype.hasOwnProperty.call(bindings, threadId) ? bindings[threadId] : undefined;
-  if (owner === undefined) throw new Error(`Unknown thread ${threadId}: only threads started by the role launcher can be resumed.`);
-  if (owner !== role) throw new Error(`Thread ${threadId} belongs to ${owner}; it cannot be resumed as ${role}.`);
+  if (owner === undefined || owner === null) throw new Error(`Unknown thread ${threadId}: only threads started by the role launcher can be resumed.`);
+  const ownerRole = typeof owner === 'object' ? owner.role : owner;
+  if (ownerRole !== role) throw new Error(`Thread ${threadId} belongs to ${ownerRole}; it cannot be resumed as ${role}.`);
 }
 
-/** Creates this thread's binding file exclusively; an existing binding is accepted only if it names the same role. */
-export function recordThread(dir, threadId, role) {
+/**
+ * Creates this thread's binding file. The full contents go to a uniquely named temp file in the same directory, which is
+ * then hard-linked to the binding name: the binding appears complete or not at all, and an existing binding is never replaced.
+ * The temp name matches threadTempPattern, which readThreadBindings ignores, so a leftover temp file is never read as a binding.
+ */
+export function recordThread(dir, threadId, role, identity) {
   if (!threadIdPattern.test(threadId)) throw new Error(`Invalid thread ID "${threadId}".`);
+  if (role === 'implementer' && !validateGitIdentity(identity)) {
+    throw new Error('Cannot record Implementer thread without complete Git worktree identity.');
+  }
   mkdirSync(dir, { recursive: true });
-  try { writeFileSync(join(dir, threadId), `${role}\n`, { flag: 'wx', mode: 0o600 }); }
-  catch (error) {
-    if (error?.code !== 'EEXIST') throw error;
-    const owner = readFileSync(join(dir, threadId), 'utf8').trim();
-    if (owner !== role) throw new Error(`Thread ${threadId} is already bound to ${owner}.`);
+  const contents = role === 'implementer'
+    ? `${JSON.stringify({ role, worktree: identity.top, gitDir: identity.gitDir, commonDir: identity.commonDir })}\n`
+    : `${role}\n`;
+  const target = join(dir, threadId);
+  const temp = join(dir, threadTempName());
+  try {
+    writeFileSync(temp, contents, { flag: 'wx', mode: 0o600 });
+    try { linkSync(temp, target); }
+    catch (error) {
+      if (error?.code !== 'EEXIST') throw error;
+      checkExistingBinding(target, threadId, role, identity);
+    }
+  } finally {
+    // The temp name is removed on every path. Cleanup is best effort: a failure here never replaces the result or hides an
+    // earlier error, and a leftover file matches threadTempPattern, so launches ignore it. force tolerates a file never created.
+    try { rmSync(temp, { force: true }); }
+    catch { /* best effort; see above */ }
+  }
+}
+
+/** An existing binding is accepted only if it is this thread's, names the same role, and for Implementer, the same worktree. */
+function checkExistingBinding(target, threadId, role, identity) {
+  let contents;
+  try { contents = readFileSync(target, 'utf8'); }
+  catch { throw new Error(`Thread ${threadId} already has a binding file that cannot be read.`); }
+  const owner = parseThreadBinding(contents);
+  if (owner === undefined) throw new Error(`Thread ${threadId} already has a binding file that does not name a role binding.`);
+  const ownerRole = typeof owner === 'string' ? owner : owner.role;
+  if (ownerRole !== role) throw new Error(`Thread ${threadId} is already bound to ${ownerRole}.`);
+  if (role === 'implementer' && (typeof owner === 'string' || !samePath(owner.worktree, identity.top) || !samePath(owner.gitDir, identity.gitDir) || !samePath(owner.commonDir, identity.commonDir))) {
+    throw new Error(`Thread ${threadId} is already bound to a different Implementer worktree.`);
   }
 }
 
@@ -154,7 +241,7 @@ export function boundedStderrTail(text) {
  * and result are kept and the outcome needs a human decision rather than a blind retry.
  * With no parseable status report and a non-zero exit, the bounded stderr tail becomes the details.
  */
-export function reportRun({ role, resumeId, bindingsPath, stdout, exitCode, resultText, stderrTail }) {
+export function reportRun({ role, resumeId, bindingsPath, stdout, exitCode, resultText, stderrTail, identity }) {
   const startedId = (stdout ?? '').split(/\r?\n/).map(line => { try { return JSON.parse(line); } catch { return undefined; } })
     .find(event => event?.type === 'thread.started')?.thread_id;
   let result;
@@ -162,7 +249,7 @@ export function reportRun({ role, resumeId, bindingsPath, stdout, exitCode, resu
   catch { result = { status: 'Needs your decision', summary: 'The role ended without a parseable status report.', details: exitCode !== 0 ? (stderrTail ?? '') : '' }; }
   const threadId = startedId ?? resumeId;
   if (resumeId === undefined && typeof startedId === 'string' && threadIdPattern.test(startedId)) {
-    try { recordThread(bindingsPath, startedId, role); }
+    try { recordThread(bindingsPath, startedId, role, identity); }
     catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       return {
@@ -205,13 +292,57 @@ function parseArgs(argv) {
 }
 
 /**
- * The two Codex calls main() makes: `list` for the MCP discovery (returns stdout, throws on failure) and `exec` for the role run
- * (returns the spawnSync-shaped result). Production uses defaultCodexRunner; tests pass a stub so no Codex binary is spawned.
+ * The Codex and Git calls main() makes: `list` for the MCP discovery (returns stdout, throws on failure), `exec` for the role run
+ * (returns the spawnSync-shaped result) and `git` for the Implementer worktree identity (returns stdout, throws on failure).
+ * Production uses defaultCodexRunner; tests pass a stub so no Codex or Git binary is spawned.
  */
 export const defaultCodexRunner = {
   list: (codex, args, { cwd, env }) => execFileSync(codex, args, { cwd, env, encoding: 'utf8', windowsHide: true }),
   exec: (codex, args, { cwd, env }) => spawnSync(codex, args, { cwd, env, encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }),
+  git: (gitBinary, args, { cwd, env }) => execFileSync(gitBinary, args, { cwd, env, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 5000, maxBuffer: 64 * 1024 }),
 };
+
+/**
+ * The Implementer worktree identity from one `git rev-parse --show-toplevel --absolute-git-dir --git-common-dir` call.
+ * The linked check compares the Git directory with the common directory: they differ only in a linked worktree.
+ */
+function gitIdentity(cwd, env, runner) {
+  let stdout;
+  try { stdout = runner.git(findGitBinary(), ['rev-parse', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'], { cwd, env: cleanGitEnvironment(env) }); }
+  catch (error) {
+    const captured = boundedStderrTail(error?.stderr ?? '');
+    const reason = captured || (error instanceof Error ? error.message : String(error));
+    throw new Error(`Implementer Git worktree check failed; no child was launched. Git said: ${reason}`);
+  }
+  const lines = String(stdout).split(/\r?\n/);
+  if (lines.length !== 4 || lines[3] !== '' || lines.slice(0, 3).some(line => line === '')) {
+    throw new Error('Implementer Git worktree check returned an unexpected answer; no child was launched.');
+  }
+  const normalize = path => {
+    const absolute = isAbsolute(path) ? path : resolve(cwd, path);
+    let actual;
+    try { actual = realpathSync(absolute); }
+    catch { throw new Error(`Implementer Git worktree check failed: Git reported ${absolute}, which cannot be resolved; no child was launched.`); }
+    // On win32 the identity paths are lowercased so the recorded values are stable. Comparisons always go through samePath.
+    return process.platform === 'win32' ? actual.toLowerCase() : actual;
+  };
+  const identity = { top: normalize(lines[0]), gitDir: normalize(lines[1]), commonDir: normalize(lines[2]) };
+  if (samePath(identity.gitDir, identity.commonDir)) throw new Error('Implementer requires a linked Git worktree; no child was launched.');
+  return identity;
+}
+
+/** The git binary name only: tests inject a runner rather than overriding the binary through the environment. */
+function findGitBinary() {
+  return process.platform === 'win32' ? 'git.exe' : 'git';
+}
+
+function cleanGitEnvironment(env) {
+  const cleaned = { ...env };
+  for (const key of Object.keys(cleaned)) {
+    if (/^GIT_/i.test(key)) delete cleaned[key];
+  }
+  return cleaned;
+}
 
 export function main(argv = process.argv.slice(2), env = process.env, runner = defaultCodexRunner) {
   const options = parseArgs(argv);
@@ -223,22 +354,55 @@ export function main(argv = process.argv.slice(2), env = process.env, runner = d
   const bindingsPath = threadBindingsPath(home);
   // Checked before anything runs: malformed bindings, or an unknown or other-role thread, never start a child.
   const bindings = readThreadBindings(bindingsPath);
-  if (options['--resume'] !== undefined) assertResumable(bindings, options['--resume'], options.role);
   const profileText = readFileSync(profilePath, 'utf8');
+  const profile = parseProfile(profileText);
+  checkWritableRootsBaseline(profile, options.role);
   const mcpAllowed = mcpMarker.test(profileText);
   const codex = findCodexBinary(env);
   const cwd = options['--cd'] ?? process.cwd();
+  if (options.role === 'implementer' && (!options['--cd'] || !isAbsolute(options['--cd']))) {
+    throw new Error('Implementer requires an explicit absolute --cd linked worktree root; no child was launched.');
+  }
+  // Any --cd must name an existing directory, so a typo or a file is reported clearly instead of as a realpath failure.
+  if (options['--cd'] !== undefined) {
+    let stats;
+    try { stats = statSync(options['--cd']); }
+    catch { throw new Error(`--cd ${options['--cd']} does not exist; no child was launched.`); }
+    if (!stats.isDirectory()) throw new Error(`--cd ${options['--cd']} is not a directory; no child was launched.`);
+  }
+  const canonicalCwd = realpathSync(cwd);
+  if (options.role === 'implementer' && !samePath(canonicalCwd, resolve(options['--cd']))) {
+    throw new Error('Implementer --cd must be the canonical linked worktree path, not a path alias; no child was launched.');
+  }
+  let identity;
+  if (options.role === 'implementer') {
+    const found = gitIdentity(canonicalCwd, env, runner);
+    if (!samePath(found.top, canonicalCwd)) throw new Error('Implementer --cd must be exactly the canonical linked worktree root; no child was launched.');
+    identity = found;
+  }
+  if (options['--resume'] !== undefined) {
+    assertResumable(bindings, options['--resume'], options.role);
+    if (options.role === 'implementer') {
+      const binding = bindings[options['--resume']];
+      if (typeof binding !== 'object' || !binding || !samePath(binding.worktree, identity.top) || !samePath(binding.gitDir, identity.gitDir) || !samePath(binding.commonDir, identity.commonDir)) {
+        throw new Error(`Implementer thread ${options['--resume']} is legacy or belongs to a different worktree; no child was launched.`);
+      }
+    }
+  }
+  if (options.role === 'implementer' && !validateGitIdentity(identity)) {
+    throw new Error('Implementer Git worktree identity is incomplete; no child was launched.');
+  }
   const mcpSelected = mcpAllowed ? readSelectedMcpServers(home) : [];
   // A failed listing aborts the launch rather than starting a role with unknown MCP servers enabled.
-  const mcpServers = listMcpServers(options.role, args => runner.list(codex, args, { cwd, env }));
+  const mcpServers = listMcpServers(options.role, args => runner.list(codex, args, { cwd: canonicalCwd, env }));
   const outputDir = join(tmpdir(), 'advanced-harness-codex');
   mkdirSync(outputDir, { recursive: true });
   const resultPath = join(outputDir, `${options.role}-${Date.now()}.json`);
   const args = buildRoleInvocation({
     role: options.role, profileText, mcpServers, mcpAllowed, mcpSelected, resumeId: options['--resume'], task: options['--task'],
-    schemaPath: join(home, 'advanced-harness', 'role-status.schema.json'), resultPath,
+    schemaPath: join(home, 'advanced-harness', 'role-status.schema.json'), resultPath, workspaceRoot: options.role === 'implementer' ? canonicalCwd : undefined,
   });
-  const run = runner.exec(codex, args, { cwd, env });
+  const run = runner.exec(codex, args, { cwd: canonicalCwd, env });
   // Codex's stderr is written back to the terminal after the run; its bounded tail goes into the report for a failed run.
   // spawnSync returns a spawn or buffer failure (ENOBUFS, E2BIG, ...) in run.error instead of throwing: it is written to
   // the terminal and kept in the tail too, so the failure is not silently dropped.
@@ -248,9 +412,15 @@ export function main(argv = process.argv.slice(2), env = process.env, runner = d
   if (spawnError) process.stderr.write(`${spawnError}\n`);
   let resultText;
   try { resultText = readFileSync(resultPath, 'utf8'); } catch { resultText = undefined; }
-  const { code, report } = reportRun({ role: options.role, resumeId: options['--resume'], bindingsPath, stdout: run.stdout, exitCode: run.status, resultText, stderrTail: boundedStderrTail([stderr, spawnError].filter(Boolean).join('\n')) });
+  const { code, report } = reportRun({ role: options.role, resumeId: options['--resume'], bindingsPath, stdout: run.stdout, exitCode: run.status, resultText, stderrTail: boundedStderrTail([stderr, spawnError].filter(Boolean).join('\n')), identity });
   console.log(JSON.stringify(report, null, 2));
   return code;
+}
+
+/** A complete Git worktree identity: three absolute, non-empty paths, and a linked worktree (Git directory differs from the common directory). */
+export function validateGitIdentity(identity) {
+  if (!identity || !['top', 'gitDir', 'commonDir'].every(key => typeof identity[key] === 'string' && identity[key].length > 0 && isAbsolute(identity[key]))) return false;
+  return !samePath(identity.gitDir, identity.commonDir);
 }
 
 /**

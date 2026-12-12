@@ -4,7 +4,7 @@ title: "OpenCode-Native Workflow"
 status: draft
 description: "Approved workflow direction; native template configuration and a real-project pilot remain pending."
 sources:
-  - resource: "https://github.com/IkariMeister/advanced-harness/blob/5100f41ac26566bd321baa5a9dd1e54216364ddb/docs/opencode-native-workflow.md"
+  - resource: "https://github.com/IkariMeister/advanced-harness/blob/7646b4e34439f60d2c28272a32a381e213a1f55d/docs/opencode-native-workflow.md"
 ---
 # Decision: an OpenCode-native, instruction-driven workflow
 
@@ -75,7 +75,7 @@ shell absent”; and “tool invocation succeeded” proves only that invocation
 session. A tool reported missing without offered-tool evidence or an actual authorized
 invocation/error remains **unverified**.
 
-Default-deny tool policies are followed by explicit role exceptions. Native templates use `ask` for broad shell and operational-file edits until a project supplies specific commands/paths. This can cause normal OpenCode permission prompts, not a separate approval terminal. Only External has MCP action patterns or Code Mode access. MCP patterns must match actual normalized `<server>_<tool>` names; aliases in the example are conventions to configure, not assumed working connections.
+Default-deny tool policies are followed by explicit role exceptions. Native templates use `ask` for broad shell and operational-file edits until a project supplies specific commands/paths. This can cause normal OpenCode permission prompts, not a separate approval terminal. Only External has MCP action patterns or Code Mode access. MCP patterns must match actual normalized `<server>_<tool>` names; aliases in the example are conventions to configure, not assumed working connections. Five roles (`lead`, `planner`, `implementer`, `reviewer`, `qa`) also carry exact per-role `skill.load` (`action: skill`) allow rules matching canonical `skills/*/SKILL.md` `intendedRoles` (1, 3, 6, 5, and 3 rules respectively, with no `skill *` wildcard; `operator`, `external`, and `researcher` receive none); `SKILL.md` `intendedRoles` remains advisory metadata and grants no other tool permissions.
 
 Native tools such as `shell` are separate from Code Mode's `execute` catalog. `execute.search` discovers only that catalog; an empty result does not enumerate or disprove native tools. Direct MCP actions and nested Code Mode actions are also distinct routes: confirm which actual action/tool is exposed and configured rather than inferring one from the other. A configured MCP alias does not prove enabled/authenticated service access or a usable tool.
 
@@ -120,7 +120,7 @@ Reusing a clearly matching artifact is useful, but advanced cache manifests, dur
 
 ## Simple state and project setup
 
-Reusable MCP connections/agent permissions and default GitHub/Jira/design choices are global. Repository identifiers, chosen optional services, Jira mappings, Android commands, and device/shared-path choices live only in project AGENTS.md or explicitly referenced context. There is no required separate project JSON profile. Existing profiles remain intact until migration is explicitly approved. See [configuration](https://github.com/IkariMeister/advanced-harness/blob/5100f41ac26566bd321baa5a9dd1e54216364ddb/docs/configuration.md).
+Reusable MCP connections/agent permissions and default GitHub/Jira/design choices are global. Repository identifiers, chosen optional services, Jira mappings, Android commands, and device/shared-path choices live only in project AGENTS.md or explicitly referenced context. There is no required separate project JSON profile. Existing profiles remain intact until migration is explicitly approved. See [configuration](https://github.com/IkariMeister/advanced-harness/blob/7646b4e34439f60d2c28272a32a381e213a1f55d/docs/configuration.md).
 
 Project context may optionally include `minimumRigor` (`minimal`, `standard`, or
 `strict`). It is a rigor floor, not a methodology selector or global default. Lead
@@ -129,7 +129,7 @@ that satisfies inherited and mandatory minima, and preserves/asks when exception
 authority is unspecified or conflicting. Setup confirmation and task-plan approval
 do not authorize lowering. The task decision is not persisted in a new task schema;
 role prompts remain advisory. Reviewer composes the floor with diff risk using the
-single mapping in [`agents/reviewer.md`](https://github.com/IkariMeister/advanced-harness/blob/5100f41ac26566bd321baa5a9dd1e54216364ddb/agents/reviewer.md). This bounded
+single mapping in [`agents/reviewer.md`](https://github.com/IkariMeister/advanced-harness/blob/7646b4e34439f60d2c28272a32a381e213a1f55d/agents/reviewer.md). This bounded
 clarification does not accept or otherwise change Proposed ADR-003.
 
 The Lead checklist includes feature/issue, worktree, latest plan and approval decision, implementation progress, required checks/results, findings and decisions, final publishing approval, PR, and cleanup. Summarize it before compaction/interruption. When resuming after an interruption or compaction, inspect actual state read-only, present the checklist with missing approvals marked unconfirmed, and obtain explicit human confirmation before resuming work. Missing or conflicting context means ask, not infer approval.
@@ -147,4 +147,4 @@ No cross-machine unfinished-state synchronization or concurrent-feature coordina
 - Optional evidence cannot silently become a mandatory gate; required missing checks are disclosed and waived only explicitly.
 - Installation preserves existing unrelated configuration, credentials, and application changes.
 
-Static template tests verify configuration intent, not compliance by a live agent. The [interactive native installer](https://github.com/IkariMeister/advanced-harness/blob/eab13b92d848fd2fc891ac42ce80c5d648de15f4/docs/installation.md) implements project/global config merging and explicit model/variant assignment per agent, with backups and final confirmation. Model access validation, project command/memory setup, integrations, and the real pilot remain.
+Static template tests verify configuration intent, not compliance by a live agent. The [interactive native installer](https://github.com/IkariMeister/advanced-harness/blob/7646b4e34439f60d2c28272a32a381e213a1f55d/docs/installation.md) implements project/global config merging and explicit model/variant assignment per agent, with backups and final confirmation. Model access validation, project command/memory setup, integrations, and the real pilot remain.

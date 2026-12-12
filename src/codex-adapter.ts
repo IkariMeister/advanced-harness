@@ -9,9 +9,9 @@ import { nativeRoles, type NativeRole } from './native-role-types.ts';
 import { loadRoleDefinitions } from './role-definitions.ts';
 import { codexDestructiveGitPrefixes, type CodexPrefixPattern } from './security-guardrails.ts';
 import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts';
-import { threadIdPattern } from './codex-role-launcher.mjs';
+import { parseThreadBinding, threadIdPattern } from './codex-role-launcher.mjs';
 import { codexChildRoles, codexProfileName, codexRolePolicies, codexRoleLauncherSource, compileCodexLeadBlock, compileCodexRoleProfile, compileCodexRoleStatusSchema, codexLeadBlockRecord, extractCodexLeadBlock, mergeCodexLeadBlock, removeCodexLeadBlock, type CodexLeadBlockRecord } from './codex-role-processes.ts';
-import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, type HarnessVersionStamp, type ManagedFileEvidence } from './receipt-lineage.ts';
+import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, type HarnessVersionStamp, type ManagedFileEvidence } from './receipt-lineage.ts';
 
 type PlannedFile = { path: string; content: string; before: string | undefined; kind: string };
 const quote = (text: string): string => JSON.stringify(text);
@@ -747,7 +747,7 @@ export async function installCodex(options: {
   }
   const snapshot = discoverReceiptChain(backupParent, statePath, 'codex');
   if (stateBefore !== undefined && !snapshot.head) throw new Error(`Codex state manifest exists without a matching recovery receipt: ${statePath}. Resolve recovery before updating.`);
-    const priorFiles = snapshot.head?.receipt.version === 2 ? snapshot.head.receipt.managedFiles ?? [] : [];
+    const priorFiles = snapshot.head && isLineageReceipt(snapshot.head.receipt) ? snapshot.head.receipt.managedFiles ?? [] : [];
   const previousSelected = Array.isArray(stateValue.selectedMcpServers) ? stateValue.selectedMcpServers.filter((id): id is string => typeof id === 'string') : [];
     let selectedAnswer: string;
     try { selectedAnswer = (await ask(roleProcesses ? 'Existing Codex MCP server ID(s) External may use; each stays disabled for Lead and every other role (comma-separated; - clears tracking)' : 'Existing Codex MCP server ID(s) to mark disabled pending route validation (comma-separated; - clears tracking)', previousSelected.join(', '))).trim(); }
@@ -1065,6 +1065,8 @@ function diagnoseCodexRoleProcesses(root: string, config: CodexTomlDocument): st
       if (value([], 'sandbox_mode') !== policy.sandbox) issues.push(`Codex role ${role} sandbox_mode is not ${policy.sandbox}: ${path}`);
       if (value([], 'approval_policy') !== 'never') issues.push(`Codex role ${role} approval_policy is not never (children cannot prompt): ${path}`);
       if (value(['sandbox_workspace_write'], 'network_access') !== policy.network) issues.push(`Codex role ${role} network_access is not ${policy.network}: ${path}`);
+      const writableRoots = value(['sandbox_workspace_write'], 'writable_roots');
+      if (!Array.isArray(writableRoots) || writableRoots.length !== 0) issues.push(`Codex role ${role} writable_roots is not an empty array: ${path}`);
       if (/^# advanced-harness: mcp=allowed\r?$/m.test(text) !== policy.mcp) issues.push(`Codex role ${role} MCP marker does not match its source policy: ${path}`);
       for (const key of ['model', 'developer_instructions']) if (typeof value([], key) !== 'string' || !value([], key)) issues.push(`Codex role ${role} lacks required explicit ${key}: ${path}`);
       if (!(CODEX_REASONING_EFFORTS as readonly unknown[]).includes(value([], 'model_reasoning_effort'))) issues.push(`Codex role ${role} has unsupported model_reasoning_effort: ${path}`);
@@ -1123,7 +1125,11 @@ export function planCodexUninstall(statePath: string, backupParent: string, remo
     else for (const name of readdirSync(threadsPath)) {
       const path = join(threadsPath, name);
       const content = lstatSync(path).isFile() ? readFileSync(path, 'utf8') : undefined;
-      if (content !== undefined && threadIdPattern.test(name) && (codexChildRoles as readonly string[]).includes(content.trim())) bindings.push({ path, content });
+      // The launcher's own reader, so uninstall recognizes exactly the records the launcher accepts. A plain role name
+      // is removed only when it is a Codex child role, so a stray name such as `lead` is never treated as ours.
+      const binding = content === undefined ? undefined : parseThreadBinding(content);
+      const recognized = typeof binding === 'string' ? (codexChildRoles as readonly string[]).includes(binding) : binding !== undefined;
+      if (content !== undefined && threadIdPattern.test(name) && recognized) bindings.push({ path, content });
       else unexpected.push(path);
     }
   }

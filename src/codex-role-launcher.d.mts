@@ -13,13 +13,20 @@ export function buildRoleInvocation(options: {
   task: string;
   schemaPath: string;
   resultPath: string;
+  workspaceRoot?: string | undefined;
 }): string[];
 export function listMcpServers(role: string, run: (args: string[]) => string): string[];
 export function readSelectedMcpServers(home: string): string[];
 export function threadBindingsPath(home: string): string;
-export function readThreadBindings(dir: string): Record<string, string>;
-export function assertResumable(bindings: Record<string, string>, threadId: string, role: string): void;
-export function recordThread(dir: string, threadId: string, role: string): void;
+/** The temp name recordThread writes before linking a binding (`.tmp-<pid>-<16 hex>`); readThreadBindings ignores entries with this name. */
+export const threadTempPattern: RegExp;
+export function threadTempName(): string;
+/** A plain role name (non-Implementer thread) or the Implementer object with its Git identity. */
+export type ThreadBinding = string | { role: string; worktree: string; gitDir: string; commonDir: string };
+export function parseThreadBinding(contents: string): ThreadBinding | undefined;
+export function readThreadBindings(dir: string): Record<string, ThreadBinding>;
+export function assertResumable(bindings: Record<string, string | { role: string }>, threadId: string, role: string): void;
+export function recordThread(dir: string, threadId: string, role: string, identity?: { top: string; gitDir: string; commonDir: string }): void;
 export function boundedStderrTail(text: string | null | undefined): string;
 export function reportRun(options: {
   role: string;
@@ -29,7 +36,9 @@ export function reportRun(options: {
   exitCode: number | null;
   resultText?: string | undefined;
   stderrTail?: string | undefined;
+  identity?: { top: string; gitDir: string; commonDir: string } | undefined;
 }): { code: number; report: Record<string, unknown> };
+export function validateGitIdentity(identity: unknown): boolean;
 export function findCodexBinary(env?: NodeJS.ProcessEnv): string;
 export function isEntryPoint(scriptPath: string | undefined, moduleUrl?: string): boolean;
 export interface CodexRunOptions {
@@ -45,6 +54,7 @@ export interface CodexRunResult {
 export interface CodexRunner {
   list(codex: string, args: string[], options: CodexRunOptions): string;
   exec(codex: string, args: string[], options: CodexRunOptions): CodexRunResult;
+  git(gitBinary: string, args: string[], options: CodexRunOptions): string;
 }
 export const defaultCodexRunner: CodexRunner;
 export function main(argv?: string[], env?: NodeJS.ProcessEnv, runner?: CodexRunner): number;
