@@ -4,11 +4,15 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { askIntegrations, checkConnections, checkGh, configuredServers, discoveryPrompt, normalizedServer, parseIntegrations, updateConnectionConfig as updateConnections, updateIntegrationConfig as updateIntegrations, validateEndpoint, validateIntegrations, type IntegrationDraft, type IntegrationProfile } from '../src/integration-setup.ts';
 import { loadNativeDefinitions, nativeRoles, parseConfiguration, type ConfigSource } from '../src/native-installer.ts';
+import { reconcilePermissions, type PermissionRule } from '../src/permission-reconciliation.ts';
 
 const definitions = loadNativeDefinitions(fileURLToPath(new URL('../agents/', import.meta.url)));
 // These fixtures represent fresh native installation with attributable universal defaults.
 // Legacy/no-evidence behavior is tested separately below; matching alone grants no ownership.
-const nativeEvidence = { permissions: Object.fromEntries(nativeRoles.map(role => [role, { prior: [{ rule: { action: '*', resource: '*', effect: 'deny' as const }, sources: [`native:${role}`] }], previousOrder: [{ action: '*', resource: '*', effect: 'deny' as const }] }])) };
+const nativeEvidence = { permissions: Object.fromEntries(nativeRoles.map(role => {
+  const rule = { action: '*', resource: '*', effect: role === 'external' ? 'ask' as const : 'deny' as const };
+  return [role, { prior: [{ rule, sources: [`native:${role}`] }], previousOrder: [rule] }];
+})) };
 const updateConnectionConfig = (...args: Parameters<typeof updateConnections>) => updateConnections(args[0], args[1], args[2], args[3], args[4] ?? nativeEvidence);
 const updateIntegrationConfig = (...args: Parameters<typeof updateIntegrations>) => updateIntegrations(args[0], args[1], args[2], args[3] ?? nativeEvidence);
 function source(value: Record<string, unknown>, path = 'global.jsonc'): ConfigSource { return { path, value, text: JSON.stringify(value) }; }
@@ -22,8 +26,11 @@ function fixture() {
 }
 
 test('unattributed universal deny is never silently overridden by a selected alias', () => {
-  const { value, sources, draft } = fixture();
-  assert.throws(() => updateIntegrations(JSON.stringify(value), sources, draft), /Cannot override existing restriction/);
+  const { value, draft } = fixture();
+  const external = definitions.external;
+  const permissions = external.permissions as { action: string; resource: string; effect: string }[];
+  const restricted = { ...value, agents: { ...definitions, external: { ...external, permissions: permissions.map(rule => rule.action === '*' && rule.resource === '*' ? { ...rule, effect: 'deny' } : rule) } } };
+  assert.throws(() => updateIntegrations(JSON.stringify(restricted), [source(restricted)], draft), /Cannot override existing restriction/);
 });
 
 test('configuration discovery uses whole-server replacement, preserves secret fields without printing them', () => {
@@ -363,4 +370,26 @@ test('gh runtime check queries Jira MCP only and retains backend-specific discov
   assert.match(discoveryPrompt(ghProfile), /GitHub uses gh CLI/);
   assert.match(discoveryPrompt(ghProfile), /Do not run gh yet/);
   assert.ok(!discoveryPrompt(ghProfile).includes('MCP alias undefined'));
+});
+
+test('updating an existing External install with prior * deny and old edit guardrails reconciles to * ask plus edit/subagent/skill denies without conflicts', () => {
+  const prior = [
+    { action: '*', resource: '*', effect: 'deny' as const },
+    { action: 'edit', resource: '*.jks', effect: 'deny' as const },
+    { action: 'edit', resource: '*.pem', effect: 'deny' as const },
+  ];
+  const desired = definitions.external.permissions as PermissionRule[];
+  const plan = reconcilePermissions({
+    existing: prior,
+    prior: prior.map(rule => ({ rule, sources: ['native:external'] })),
+    previousOrder: prior,
+    desired: desired.map(rule => ({ rule, sources: ['native:external'] })),
+    retiringSources: ['native:external'],
+  });
+  assert.equal(plan.preview.conflicts.length, 0);
+  const starIdx = plan.rules.findIndex(r => r.action === '*' && r.resource === '*' && r.effect === 'ask');
+  const editIdx = plan.rules.findIndex(r => r.action === 'edit' && r.resource === '*' && r.effect === 'deny');
+  const subagentIdx = plan.rules.findIndex(r => r.action === 'subagent' && r.resource === '*' && r.effect === 'deny');
+  const skillIdx = plan.rules.findIndex(r => r.action === 'skill' && r.resource === '*' && r.effect === 'deny');
+  assert.ok(starIdx >= 0 && editIdx > starIdx && subagentIdx > starIdx && skillIdx > starIdx, '* ask precedes edit/subagent/skill denies');
 });

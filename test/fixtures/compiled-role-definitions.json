@@ -676,6 +676,21 @@
         {
           "action": "*",
           "resource": "*",
+          "effect": "ask"
+        },
+        {
+          "action": "edit",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "subagent",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "skill",
+          "resource": "*",
           "effect": "deny"
         },
         {
@@ -979,22 +994,22 @@
           "effect": "allow"
         },
         {
-          "action": "jira_*",
+          "action": "jira*",
           "resource": "*",
           "effect": "ask"
         },
         {
-          "action": "github_*",
+          "action": "github*",
           "resource": "*",
           "effect": "ask"
         },
         {
-          "action": "figma_*",
+          "action": "figma*",
           "resource": "*",
           "effect": "ask"
         },
         {
-          "action": "stitch_*",
+          "action": "stitch*",
           "resource": "*",
           "effect": "ask"
         },

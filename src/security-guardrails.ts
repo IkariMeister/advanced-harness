@@ -95,8 +95,19 @@ const allOpenCodeGuardrails: readonly PermissionRule[] = [
  * in force. Only actions the role can reach (any non-deny rule) get guardrails.
  */
 export function openCodeGuardrailRules(permissions: readonly PermissionRule[]): PermissionRule[] {
-  const reachable = new Set(permissions.filter(rule => rule.effect !== 'deny').map(rule => rule.action));
-  return allOpenCodeGuardrails.filter(guard => reachable.has('*') || reachable.has(guard.action)).map(guard => ({ ...guard }));
+  const isReachable = (action: string): boolean => {
+    let reachable = false;
+    for (const rule of permissions) {
+      if (rule.resource === '*' && (rule.action === '*' || rule.action === action)) {
+        reachable = rule.effect !== 'deny';
+      } else if (rule.action === action && rule.effect !== 'deny') {
+        reachable = true;
+      }
+    }
+    return reachable;
+  };
+  const reachableActions = new Set(['read', 'edit', 'shell'].filter(isReachable));
+  return allOpenCodeGuardrails.filter(guard => reachableActions.has(guard.action)).map(guard => ({ ...guard }));
 }
 
 export function isOpenCodeGuardrailRule(rule: PermissionRule): boolean {
