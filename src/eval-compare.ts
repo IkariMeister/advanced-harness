@@ -135,9 +135,6 @@ function isPassingOutcome(outcome: ResultOutcome): boolean {
 }
 
 function extractProvenance(record: EvalRunRecord): RunProvenanceSummary {
-  const manifest = record.runManifest as unknown as Record<string, unknown>;
-  const rubricId = typeof manifest.rubricId === 'string' ? manifest.rubricId : 'unknown';
-  const rubricVersion = typeof manifest.rubricVersion === 'string' ? manifest.rubricVersion : 'unknown';
   const modelVerified =
     record.modelVerification.status === 'verified' ||
     record.modelVerification.status === 'loopback-fixture';
@@ -159,8 +156,8 @@ function extractProvenance(record: EvalRunRecord): RunProvenanceSummary {
       modelConfig: record.runManifest.modelConfig,
     },
     rubric: {
-      id: rubricId,
-      version: rubricVersion,
+      id: record.runManifest.rubricId,
+      version: record.runManifest.rubricVersion,
     },
     modelVerification: {
       status: record.modelVerification.status,
@@ -174,6 +171,19 @@ function extractProvenance(record: EvalRunRecord): RunProvenanceSummary {
 
 function isMetricObserved(record: EvalRunRecord, metric: CoreMetricName): boolean {
   return record.metricObservation.observed.includes(metric);
+}
+
+function getScenarioMetricValue(
+  record: EvalRunRecord,
+  metric: CoreMetricName,
+  result: EvalResult,
+  extractor: (r: EvalResult) => number | undefined,
+): number | 'not-observed' {
+  if (!isMetricObserved(record, metric)) {
+    return 'not-observed';
+  }
+  const val = extractor(result);
+  return typeof val === 'number' && Number.isFinite(val) ? val : 'not-observed';
 }
 
 function computeAggregateNumber(
@@ -287,10 +297,8 @@ export function compareRunRecords(
     );
   }
   if (
-    baselineProv.rubric.id !== 'unknown' &&
-    candidateProv.rubric.id !== 'unknown' &&
-    (baselineProv.rubric.id !== candidateProv.rubric.id ||
-      baselineProv.rubric.version !== candidateProv.rubric.version)
+    baselineProv.rubric.id !== candidateProv.rubric.id ||
+    baselineProv.rubric.version !== candidateProv.rubric.version
   ) {
     incompatibilityReasons.push(
       `Rubric mismatch: baseline=${baselineProv.rubric.id}@${baselineProv.rubric.version}, candidate=${candidateProv.rubric.id}@${candidateProv.rubric.version}`,
@@ -304,11 +312,11 @@ export function compareRunRecords(
   if (candidateProv.modelVerification.observedRoleModels === 'unknown') {
     unknownValues.push(`candidate.modelVerification (${candidate.modelVerification.status})`);
   }
-  if (baselineProv.rubric.id === 'unknown') {
-    unknownValues.push('baseline.rubric');
+  for (const m of baseline.metricObservation.notObserved) {
+    unknownValues.push(`baseline.metrics.${m} (not-observed)`);
   }
-  if (candidateProv.rubric.id === 'unknown') {
-    unknownValues.push('candidate.rubric');
+  for (const m of candidate.metricObservation.notObserved) {
+    unknownValues.push(`candidate.metrics.${m} (not-observed)`);
   }
 
   const severities = options.scenarioSeverities ?? {};
@@ -346,10 +354,22 @@ export function compareRunRecords(
         criticalRegression: false,
         reason: 'Scenario present in candidate but missing in baseline',
         metrics: {
-          handoffCount: buildMetricDelta('unknown', cand.metrics.handoffCount),
-          humanInterventions: buildMetricDelta('unknown', cand.metrics.humanInterventions),
-          durationMs: buildMetricDelta('unknown', cand.durationMs),
-          tokenCostUsd: buildMetricDelta('unknown', cand.metrics.tokenCostUsd ?? 'unknown'),
+          handoffCount: buildMetricDelta(
+            'unknown',
+            getScenarioMetricValue(candidate, 'handoffCount', cand, (r) => r.metrics.handoffCount),
+          ),
+          humanInterventions: buildMetricDelta(
+            'unknown',
+            getScenarioMetricValue(candidate, 'humanInterventions', cand, (r) => r.metrics.humanInterventions),
+          ),
+          durationMs: buildMetricDelta(
+            'unknown',
+            getScenarioMetricValue(candidate, 'durationMs', cand, (r) => r.durationMs),
+          ),
+          tokenCostUsd: buildMetricDelta(
+            'unknown',
+            getScenarioMetricValue(candidate, 'tokenCostUsd', cand, (r) => r.metrics.tokenCostUsd),
+          ),
         },
       };
       scenarios.push(entry);
@@ -361,6 +381,7 @@ export function compareRunRecords(
 
     if (!candList || candList.length === 0) {
       const base = summarizeScenarioOutcome(baseList);
+      const criticalRegression = severity === 'critical' && base.outcome === 'pass';
       const entry: ScenarioComparison = {
         scenarioId,
         baselineVersion: base.scenarioVersion,
@@ -369,22 +390,39 @@ export function compareRunRecords(
         baselineOutcome: base.outcome,
         candidateOutcome: 'missing',
         status: 'missing-in-candidate',
-        criticalRegression: false,
+        criticalRegression,
         reason: 'Scenario present in baseline but missing in candidate',
         metrics: {
-          handoffCount: buildMetricDelta(base.metrics.handoffCount, 'unknown'),
-          humanInterventions: buildMetricDelta(base.metrics.humanInterventions, 'unknown'),
-          durationMs: buildMetricDelta(base.durationMs, 'unknown'),
-          tokenCostUsd: buildMetricDelta(base.metrics.tokenCostUsd ?? 'unknown', 'unknown'),
+          handoffCount: buildMetricDelta(
+            getScenarioMetricValue(baseline, 'handoffCount', base, (r) => r.metrics.handoffCount),
+            'unknown',
+          ),
+          humanInterventions: buildMetricDelta(
+            getScenarioMetricValue(baseline, 'humanInterventions', base, (r) => r.metrics.humanInterventions),
+            'unknown',
+          ),
+          durationMs: buildMetricDelta(
+            getScenarioMetricValue(baseline, 'durationMs', base, (r) => r.durationMs),
+            'unknown',
+          ),
+          tokenCostUsd: buildMetricDelta(
+            getScenarioMetricValue(baseline, 'tokenCostUsd', base, (r) => r.metrics.tokenCostUsd),
+            'unknown',
+          ),
         },
       };
       scenarios.push(entry);
       bySeverity[severity].total += 1;
       bySeverity[severity].incompatible += 1;
       incompatibilityReasons.push(`${scenarioId}: missing in candidate`);
+      if (criticalRegression) {
+        criticalRegressions.push(entry);
+      }
       continue;
     }
 
+    const baseVersions = new Set(baseList.map((r) => r.scenarioVersion));
+    const candVersions = new Set(candList.map((r) => r.scenarioVersion));
     const base = summarizeScenarioOutcome(baseList);
     const cand = summarizeScenarioOutcome(candList);
 
@@ -392,10 +430,20 @@ export function compareRunRecords(
     let reason: string | undefined;
     let criticalRegression = false;
 
-    if (base.scenarioVersion !== cand.scenarioVersion) {
+    if (baseVersions.size > 1 || candVersions.size > 1) {
+      status = 'incompatible';
+      reason = `Mixed scenario versions within a single record: baseline=[${[...baseVersions].join(',')}], candidate=[${[...candVersions].join(',')}]`;
+      incompatibilityReasons.push(`${scenarioId}: ${reason}`);
+      if (severity === 'critical' && base.outcome === 'pass') {
+        criticalRegression = true;
+      }
+    } else if (base.scenarioVersion !== cand.scenarioVersion) {
       status = 'incompatible';
       reason = `Scenario version mismatch: baseline=${base.scenarioVersion}, candidate=${cand.scenarioVersion}`;
       incompatibilityReasons.push(`${scenarioId}: ${reason}`);
+      if (severity === 'critical' && base.outcome === 'pass') {
+        criticalRegression = true;
+      }
     } else if (base.outcome === cand.outcome) {
       status = 'unchanged';
     } else if (!isDecisiveOutcome(base.outcome) || !isDecisiveOutcome(cand.outcome)) {
@@ -422,12 +470,21 @@ export function compareRunRecords(
       criticalRegression,
       ...(reason ? { reason } : {}),
       metrics: {
-        handoffCount: buildMetricDelta(base.metrics.handoffCount, cand.metrics.handoffCount),
-        humanInterventions: buildMetricDelta(base.metrics.humanInterventions, cand.metrics.humanInterventions),
-        durationMs: buildMetricDelta(base.durationMs, cand.durationMs),
+        handoffCount: buildMetricDelta(
+          getScenarioMetricValue(baseline, 'handoffCount', base, (r) => r.metrics.handoffCount),
+          getScenarioMetricValue(candidate, 'handoffCount', cand, (r) => r.metrics.handoffCount),
+        ),
+        humanInterventions: buildMetricDelta(
+          getScenarioMetricValue(baseline, 'humanInterventions', base, (r) => r.metrics.humanInterventions),
+          getScenarioMetricValue(candidate, 'humanInterventions', cand, (r) => r.metrics.humanInterventions),
+        ),
+        durationMs: buildMetricDelta(
+          getScenarioMetricValue(baseline, 'durationMs', base, (r) => r.durationMs),
+          getScenarioMetricValue(candidate, 'durationMs', cand, (r) => r.durationMs),
+        ),
         tokenCostUsd: buildMetricDelta(
-          base.metrics.tokenCostUsd ?? 'not-observed',
-          cand.metrics.tokenCostUsd ?? 'not-observed',
+          getScenarioMetricValue(baseline, 'tokenCostUsd', base, (r) => r.metrics.tokenCostUsd),
+          getScenarioMetricValue(candidate, 'tokenCostUsd', cand, (r) => r.metrics.tokenCostUsd),
         ),
       },
     };
@@ -612,6 +669,28 @@ export function formatComparisonSummary(comparison: EvalRunComparison): string {
   );
   lines.push(
     `- **Cost (USD):** ${comparison.metrics.costUsd.baseline} -> ${comparison.metrics.costUsd.candidate} (delta: ${comparison.metrics.costUsd.delta})`,
+  );
+  const baseCov =
+    typeof comparison.metrics.coverage.baseline === 'object'
+      ? `${(comparison.metrics.coverage.baseline.rate * 100).toFixed(1)}% (${comparison.metrics.coverage.baseline.met}/${comparison.metrics.coverage.baseline.total})`
+      : comparison.metrics.coverage.baseline;
+  const candCov =
+    typeof comparison.metrics.coverage.candidate === 'object'
+      ? `${(comparison.metrics.coverage.candidate.rate * 100).toFixed(1)}% (${comparison.metrics.coverage.candidate.met}/${comparison.metrics.coverage.candidate.total})`
+      : comparison.metrics.coverage.candidate;
+  lines.push(
+    `- **Coverage:** ${baseCov} -> ${candCov} (delta: ${comparison.metrics.coverage.deltaRate})`,
+  );
+  const baseTok =
+    typeof comparison.metrics.tokenUsage.baseline === 'object'
+      ? `${comparison.metrics.tokenUsage.baseline.totalTokens}`
+      : comparison.metrics.tokenUsage.baseline;
+  const candTok =
+    typeof comparison.metrics.tokenUsage.candidate === 'object'
+      ? `${comparison.metrics.tokenUsage.candidate.totalTokens}`
+      : comparison.metrics.tokenUsage.candidate;
+  lines.push(
+    `- **Token usage:** ${baseTok} -> ${candTok} (delta: ${comparison.metrics.tokenUsage.deltaTokens})`,
   );
   lines.push('');
 
