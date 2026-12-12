@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempRoot } from './temp-directory.ts';
@@ -1368,6 +1368,14 @@ test('diagnoseAntigravity warns when combined always-on rules approach or exceed
     assert.ok(incompleteDiag.issues.length > 0);
     assert.equal(incompleteDiag.warnings?.length, 1);
     assert.match(incompleteDiag.warnings?.[0] ?? '', /incomplete/i);
+
+    // Broken symlink in .agents/rules/ marks budget estimate incomplete
+    rmSync(join(tempProject, '.agents', 'rules'), { force: true });
+    mkdirSync(join(tempProject, '.agents', 'rules'), { recursive: true });
+    symlinkSync(join(tempProject, 'missing-target.md'), join(tempProject, '.agents', 'rules', 'broken.md'));
+    const brokenSymlinkDiag = await diagnoseAntigravity({ project: tempProject, home: tempHome, scope: 'project' });
+    assert.equal(brokenSymlinkDiag.warnings?.length, 1);
+    assert.match(brokenSymlinkDiag.warnings?.[0] ?? '', /incomplete/i);
   } finally {
     rmSync(tempProject, { recursive: true, force: true });
     rmSync(tempHome, { recursive: true, force: true });
