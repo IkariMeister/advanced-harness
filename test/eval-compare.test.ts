@@ -181,8 +181,33 @@ test('compareRunRecords: missing-in-candidate critical and missing-in-baseline s
   candExtra.baselineRef = 'different-baseline-id';
   const compMissingBase = compareRunRecords(candMissing, candExtra);
   assert.equal(compMissingBase.compatible, false);
+  assert.equal(compMissingBase.verdict, 'inconclusive');
+  assert.ok(compMissingBase.incompatibilityReasons.some((r) => r.includes('missing in baseline')));
   assert.ok(compMissingBase.scenarios.some((s) => s.status === 'missing-in-baseline'));
   assert.ok(compMissingBase.unknownValues.some((u) => u.includes('baselineRef mismatch')));
+});
+
+test('compareRunRecords: non-repeatable scenario surfaces repeat-1 warning in unknownValues', () => {
+  const baseline = loadBaseline();
+  const candidate = cloneRecord(baseline);
+  candidate.recordId = 'bh051-cand-non-repeatable';
+  candidate.recordKind = 'candidate';
+  candidate.baselineRef = baseline.recordId;
+
+  const targetSummary = candidate.repeatability.scenarioSummaries.find(
+    (s) => s.outcomes.length >= 2 && s.outcomes[0] === 'pass',
+  )!;
+  targetSummary.outcomes = ['pass', 'fail'];
+  targetSummary.repeatable = false;
+  targetSummary.differenceCount = 1;
+  candidate.repeatability.allRepeatable = false;
+
+  const comp = compareRunRecords(baseline, candidate);
+  assert.ok(
+    comp.unknownValues.some((u) =>
+      u.includes(`candidate.repeatability.${targetSummary.scenarioId} (not repeatable; judged on repeat 1)`),
+    ),
+  );
 });
 
 test('compareRunRecords: measured coverage and tokenUsage appear in JSON and summary', () => {
@@ -363,8 +388,12 @@ test('examples: all four committed example files pass loadRunRecord and table-dr
       { encoding: 'utf8' },
     );
     assert.equal(res.status, expectedExit, `exit code for ${expectedVerdict}: ${res.stderr}`);
-    const parsed = JSON.parse(res.stdout) as { verdict: string };
+    const parsed = JSON.parse(res.stdout) as { verdict: string; unknownValues: string[] };
     assert.equal(parsed.verdict, expectedVerdict);
+    if (bPath === BASELINE_PATH && cPath === imp) {
+      assert.ok(parsed.unknownValues.some((u) => u.includes('candidate.baselineRef mismatch')));
+      assert.match(res.stderr, /Warning: candidate\.baselineRef mismatch/);
+    }
   }
 });
 
@@ -383,7 +412,26 @@ test('CLI scripts/compare-eval-runs.ts: --help and all error paths assert exit c
     { encoding: 'utf8' },
   );
   assert.equal(summaryRes.status, 0);
+  assert.equal(summaryRes.stderr, '');
   assert.match(summaryRes.stdout, /# EDD Run Comparison: NEUTRAL/);
+
+  // Partial --scenarios directory triggers defaulted-severity stderr warning with exit 0
+  const partialDir = mkdtempSync(join(tmpdir(), 'eval-compare-partial-'));
+  writeFileSync(
+    join(partialDir, 'only-one.json'),
+    JSON.stringify({ id: 'EDD-DEV-004', severity: 'critical' }),
+  );
+  try {
+    const partialRes = spawnSync(
+      process.execPath,
+      [SCRIPT_PATH, BASELINE_PATH, BASELINE_PATH, '--format', 'json', '--scenarios', partialDir],
+      { encoding: 'utf8' },
+    );
+    assert.equal(partialRes.status, 0);
+    assert.match(partialRes.stderr, /Warning: scenario severities defaulted to medium/);
+  } finally {
+    rmSync(partialDir, { recursive: true, force: true });
+  }
 
   const bothRes = spawnSync(
     process.execPath,

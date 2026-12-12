@@ -282,10 +282,21 @@ export function compareRunRecords(
   const incompatibilityReasons: string[] = [...runLevelIncompatibilityReasons];
 
   const unknownValues: string[] = [];
+  // Non-blocking warning: baselineRef mismatch is surfaced without altering verdict or exit code.
   if (candidate.baselineRef && candidate.baselineRef !== baseline.recordId) {
     unknownValues.push(
       `candidate.baselineRef mismatch (${candidate.baselineRef} !== ${baseline.recordId})`,
     );
+  }
+  for (const s of baseline.repeatability.scenarioSummaries) {
+    if (!s.repeatable) {
+      unknownValues.push(`baseline.repeatability.${s.scenarioId} (not repeatable; judged on repeat 1)`);
+    }
+  }
+  for (const s of candidate.repeatability.scenarioSummaries) {
+    if (!s.repeatable) {
+      unknownValues.push(`candidate.repeatability.${s.scenarioId} (not repeatable; judged on repeat 1)`);
+    }
   }
   if (baselineProv.modelVerification.observedRoleModels === 'unknown') {
     unknownValues.push(`baseline.modelVerification (${baseline.modelVerification.status})`);
