@@ -224,8 +224,8 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
       'Lead orchestrates 7 declarative child subagents (.agents/agents/<role>.md or ~/.gemini/config/agents/<role>.md) via invoke_subagent; runtime discovery and tools allowlist enforcement are unverified.',
       'Declarative frontmatter has no MCP allowlist, and run_command is not a write boundary; External MCP exclusivity and source-edit restrictions remain instruction-only.',
       'PreToolUse hook guards direct run_command calls; command patterns are workflow conventions, not a sandbox against indirect scripts, aliases, or separate processes.',
-      'The same hook denies destructive Git (reset --hard, clean, force pushes). Sensitive-path read/edit denial is instruction-level only: Antigravity file-tool hook payloads are unverified.',
-      'Deploys a self-contained preflight runtime into ~/.advanced-harness/preflight/antigravity-project-<project ID> (project; embedded absolute home paths in .agents/agents/ are machine-specific if committed) or ~/.advanced-harness/preflight/antigravity-global (global); PreToolUse hooks guard destructive Git and gh pr merge without a per-command preflight allowlist (ADR-014).',
+      'The same hook denies destructive Git (reset --hard, clean, force pushes) and sensitive signing/credential paths on file tools (read_file/write_file/edit_file; file-tool hook payloads are unverified).',
+      'Deploys a self-contained preflight runtime into ~/.advanced-harness/preflight/antigravity-project-<project ID> (project; embedded absolute home paths in .agents/agents/ are machine-specific if committed) or ~/.advanced-harness/preflight/antigravity-global (global); PreToolUse hooks guard destructive Git, gh pr merge, and sensitive paths without a per-command preflight allowlist (ADR-014).',
     ],
   },
   codex: {

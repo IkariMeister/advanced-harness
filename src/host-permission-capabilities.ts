@@ -106,7 +106,7 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
       },
       localRemoteIsolation: {
         status: 'advisory',
-        scope: 'Local/external ownership is instructional. PreToolUse hooks guard destructive Git and gh pr merge with no per-command preflight allowlist (ADR-014); direct-command hooks are not isolation against indirect scripts or other processes.',
+        scope: 'Local/external ownership is instructional. PreToolUse hooks guard destructive Git, gh pr merge, and sensitive signing/credential paths (on file tools) with no per-command preflight allowlist (ADR-014); project/global PreToolUse hooks are reported to fail open on hook error/timeout/invalid JSON, and direct-tool hooks are not isolation against indirect scripts or other processes.',
         evidence: [doc('SECURITY.md'), regression('test/antigravity-compiler.test.ts'), doc('docs/adr/0014-self-contained-installed-preflight-runtime.md')],
       },
       roleCommands: {

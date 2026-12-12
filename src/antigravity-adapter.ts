@@ -960,23 +960,38 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
           const hookList = guard.PreToolUse;
           let referencedScript: string | undefined;
           let referencedQuoted = false;
+          let fileToolScript: string | undefined;
+          let fileToolQuoted = false;
 
           if (Array.isArray(hookList) && hookList.length > 0) {
             for (const entry of hookList) {
-              if (entry && typeof entry === 'object' && entry.matcher === 'run_command' && Array.isArray(entry.hooks) && entry.hooks.length > 0) {
+              if (entry && typeof entry === 'object' && typeof entry.matcher === 'string' && Array.isArray(entry.hooks) && entry.hooks.length > 0) {
+                const matchers = entry.matcher.split('|');
+                let entryScript: string | undefined;
+                let entryQuoted = false;
                 for (const h of entry.hooks) {
                   if (h && typeof h === 'object' && (h.type === undefined || h.type === 'command') && typeof h.command === 'string') {
                     const match = /^\s*node(?:\.exe)?\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))\s*$/i.exec(h.command);
                     const candidate = match ? (match[1] ?? match[2] ?? match[3]) : undefined;
-                    if (candidate && candidate.toLowerCase().endsWith('antigravity-merge-guard.mjs')) {
-                      referencedScript = candidate;
-                      referencedQuoted = match?.[3] === undefined;
+                    const baseName = candidate ? (candidate.split(/[/\\]/).pop() ?? '').toLowerCase() : '';
+                    if (candidate && baseName === 'antigravity-merge-guard.mjs') {
+                      entryScript = candidate;
+                      entryQuoted = match?.[3] === undefined;
                       break;
                     }
                   }
                 }
+                if (entryScript) {
+                  if (!fileToolScript && matchers.includes('read_file') && matchers.includes('write_file') && matchers.includes('edit_file')) {
+                    fileToolScript = entryScript;
+                    fileToolQuoted = entryQuoted;
+                  }
+                  if (!referencedScript && matchers.includes('run_command')) {
+                    referencedScript = entryScript;
+                    referencedQuoted = entryQuoted;
+                  }
+                }
               }
-              if (referencedScript) break;
             }
           }
 
@@ -990,6 +1005,22 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
               issues.push(`${label} hooks.json quotes the merge-guard path; Antigravity on Windows passes the quotes to Node and every run_command fails. Run harness:update to rewrite it.`);
             } else {
               notes.push(`${label} PreToolUse merge guard hook is configured.`);
+              if (!fileToolScript) {
+                notes.push(`WARNING: ${label} hooks.json gh-pr-merge-guard PreToolUse has no recognized file-tool (read_file|write_file|edit_file) guard entry. Run harness:update to upgrade.`);
+              } else {
+                const actualFileToolScript = resolve(dirname(hookPath), fileToolScript);
+                // Deliberately case-insensitive on win32/darwin without realpath resolution.
+                const sameScript = (platform === 'win32' || platform === 'darwin')
+                  ? actualFileToolScript.toLowerCase() === actualScript.toLowerCase()
+                  : actualFileToolScript === actualScript;
+                if (!existsSync(actualFileToolScript)) {
+                  issues.push(`${label} file-tool merge-guard executable referenced in hooks.json does not exist: ${actualFileToolScript}`);
+                } else if (!sameScript) {
+                  issues.push(`${label} hooks.json file-tool guard script (${actualFileToolScript}) does not match run_command guard script (${actualScript}).`);
+                } else if (fileToolQuoted && platform === 'win32') {
+                  issues.push(`${label} hooks.json quotes the file-tool merge-guard path; Antigravity on Windows passes the quotes to Node and file-tool checks fail. Run harness:update to rewrite it.`);
+                }
+              }
             }
           }
         }
