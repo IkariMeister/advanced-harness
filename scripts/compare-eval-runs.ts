@@ -6,7 +6,7 @@ import {
   formatComparisonSummary,
 } from '../src/eval-compare.ts';
 import type { ScenarioSeverity } from '../src/eval-contracts.ts';
-import type { EvalRunRecord } from '../src/eval-run-record.ts';
+import { loadRunRecord } from '../src/eval-run-record.ts';
 
 function loadCorpusSeverities(scenariosDir: string): Record<string, ScenarioSeverity> {
   const severities: Record<string, ScenarioSeverity> = {};
@@ -45,8 +45,11 @@ function main(): void {
   const positional: string[] = [];
 
   for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === '--format' && args[i + 1]) {
+    if (args[i] === '--format') {
       const next = args[i + 1];
+      if (!next || next.startsWith('--')) {
+        throw new Error('Missing value for --format (expected json, summary, or both)');
+      }
       if (next === 'json' || next === 'summary' || next === 'both') {
         format = next;
       } else {
@@ -71,8 +74,8 @@ function main(): void {
     return;
   }
 
-  const baseline = JSON.parse(readFileSync(resolve(baselineArg), 'utf8')) as EvalRunRecord;
-  const candidate = JSON.parse(readFileSync(resolve(candidateArg), 'utf8')) as EvalRunRecord;
+  const baseline = loadRunRecord(resolve(baselineArg));
+  const candidate = loadRunRecord(resolve(candidateArg));
   const scenarioSeverities = loadCorpusSeverities(resolve(process.cwd(), 'eval/scenarios'));
   const comparison = compareRunRecords(baseline, candidate, { scenarioSeverities });
 
