@@ -382,8 +382,10 @@ test('updating an existing External install with prior * deny reconciles to * as
     desired: desired.map(rule => ({ rule, sources: ['native:external'] })),
     retiringSources: ['native:external'],
   });
-  assert.ok(plan.rules.some(r => r.action === '*' && r.resource === '*' && r.effect === 'ask'));
-  assert.ok(plan.rules.some(r => r.action === 'edit' && r.resource === '*' && r.effect === 'deny'));
-  assert.ok(plan.rules.some(r => r.action === 'subagent' && r.resource === '*' && r.effect === 'deny'));
-  assert.ok(plan.rules.some(r => r.action === 'skill' && r.resource === '*' && r.effect === 'deny'));
+  assert.equal(plan.preview.conflicts.length, 0);
+  const starIdx = plan.rules.findIndex(r => r.action === '*' && r.resource === '*' && r.effect === 'ask');
+  const editIdx = plan.rules.findIndex(r => r.action === 'edit' && r.resource === '*' && r.effect === 'deny');
+  const subagentIdx = plan.rules.findIndex(r => r.action === 'subagent' && r.resource === '*' && r.effect === 'deny');
+  const skillIdx = plan.rules.findIndex(r => r.action === 'skill' && r.resource === '*' && r.effect === 'deny');
+  assert.ok(starIdx >= 0 && editIdx > starIdx && subagentIdx > starIdx && skillIdx > starIdx, '* ask precedes edit/subagent/skill denies');
 });

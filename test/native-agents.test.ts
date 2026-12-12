@@ -85,6 +85,8 @@ test('native operational roles expose shell and keep edit defaults role-scoped',
   assert.ok(!permissionRules('external').some(rule => rule.action === 'edit' && rule.effect !== 'deny'), 'no later rule may re-allow edit for external');
   const figmaRule = permissionRules('external').findLast(rule => globMatch(rule.action, 'figma-dev-mode-mcp-server_get_code'));
   assert.equal(figmaRule?.effect, 'ask', 'hyphenated figma-dev-mode-mcp-server tool resolves to ask via * ask catch-all / figma*');
+  const unlistedMcp = permissionRules('external').findLast(rule => globMatch(rule.action, 'firebase-mcp-server_x'));
+  assert.equal(unlistedMcp?.effect, 'ask', 'unlisted MCP server resolves to ask via * ask catch-all');
 });
 
 test('External source permission exceptions are narrowly scoped and merge stays denied', () => {

@@ -57,6 +57,21 @@ test('OpenCode edit and shell guardrails apply only to roles that can reach thos
   assert.equal(effect(definitions.implementer.permissions as PermissionRule[], 'edit', 'app/src/main/App.kt'), 'allow');
 });
 
+test('openCodeGuardrailRules respects ordered last-match reachability', () => {
+  const cases: { name: string; rules: PermissionRule[]; expectEdit: boolean; expectRead: boolean; expectShell: boolean }[] = [
+    { name: '[* ask] gets all guardrails', rules: [{ action: '*', resource: '*', effect: 'ask' }], expectEdit: true, expectRead: true, expectShell: true },
+    { name: '[* ask, edit * deny] gets no edit guardrails', rules: [{ action: '*', resource: '*', effect: 'ask' }, { action: 'edit', resource: '*', effect: 'deny' }], expectEdit: false, expectRead: true, expectShell: true },
+    { name: '[edit * deny, edit src/* allow] gets edit guardrails', rules: [{ action: 'edit', resource: '*', effect: 'deny' }, { action: 'edit', resource: 'src/*', effect: 'allow' }], expectEdit: true, expectRead: false, expectShell: false },
+    { name: '[edit src/* allow, edit * deny] gets no edit guardrails', rules: [{ action: 'edit', resource: 'src/*', effect: 'allow' }, { action: 'edit', resource: '*', effect: 'deny' }], expectEdit: false, expectRead: false, expectShell: false },
+  ];
+  for (const c of cases) {
+    const out = openCodeGuardrailRules(c.rules);
+    assert.equal(out.some(r => r.action === 'edit'), c.expectEdit, c.name);
+    assert.equal(out.some(r => r.action === 'read'), c.expectRead, c.name);
+    assert.equal(out.some(r => r.action === 'shell'), c.expectShell, c.name);
+  }
+});
+
 test('updating an install that predates guardrails appends them last without conflicts', () => {
   const sources = loadRoleDefinitions(agents);
   for (const role of nativeRoles) {
