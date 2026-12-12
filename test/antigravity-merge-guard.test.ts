@@ -92,6 +92,29 @@ test('evaluatePreToolUse produces correct Antigravity PreToolUse decision', () =
     },
   });
   assert.equal(otherTool.decision, 'allow');
+
+  // Sensitive paths on file tools
+  for (const [toolName, sensitivePath] of [
+    ['read_file', 'app/signing.properties'],
+    ['write_file', '~/.ssh/id_rsa'],
+    ['edit_file', 'release.keystore'],
+    ['read_file', 'C:\\Users\\dev\\.aws\\credentials'],
+    ['read_file', '~/.config/gh/hosts.yml'],
+    ['read_file', 'app/google-services.json'],
+    ['read_file', 'local.properties'],
+    ['read_file', 'certs/server.pem'],
+    ['read_file', 'certs/private.key'],
+    ['read_file', 'app/upload.jks'],
+  ] as const) {
+    const denied = evaluatePreToolUse({
+      toolCall: {
+        name: toolName,
+        args: { Path: sensitivePath },
+      },
+    });
+    assert.equal(denied.decision, 'deny', `${toolName} on ${sensitivePath}`);
+    assert.match(denied.reason ?? '', /sensitive signing or credential path/i);
+  }
 });
 
 test('standalone antigravity-merge-guard.mjs runs cleanly via node CLI', () => {

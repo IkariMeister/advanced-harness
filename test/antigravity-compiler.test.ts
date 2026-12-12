@@ -245,7 +245,7 @@ test('compileAntigravityHooks configures PreToolUse gh pr merge guard', () => {
   assert.ok(preToolUse);
   const firstHook = preToolUse[0];
   assert.ok(firstHook);
-  assert.equal(firstHook.matcher, 'run_command');
+  assert.equal(firstHook.matcher, 'run_command|read_file|write_file|edit_file');
   assert.ok(firstHook.hooks[0]?.command.includes('antigravity-merge-guard.mjs'));
 });
 

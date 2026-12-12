@@ -388,16 +388,19 @@ export function compileAntigravityHooks(
  * The quoted hook command written by earlier harness versions; treated as owned on update.
  */
 function compileLegacyAntigravityHooks(guardScriptPath: string): AntigravityHookConfig {
-  return buildAntigravityGuardHooks(`node "${guardScriptPath}"`);
+  return buildAntigravityGuardHooks(`node "${guardScriptPath}"`, 'run_command');
 }
 
-function buildAntigravityGuardHooks(command: string): AntigravityHookConfig {
+function buildAntigravityGuardHooks(
+  command: string,
+  matcher = 'run_command|read_file|write_file|edit_file'
+): AntigravityHookConfig {
   return {
     'gh-pr-merge-guard': {
       enabled: true,
       PreToolUse: [
         {
-          matcher: 'run_command',
+          matcher,
           hooks: [
             {
               type: 'command',
@@ -916,6 +919,23 @@ export function isGhPrMergeCommand(commandLine) {
   return false;
 }
 
+export function isSensitivePath(filePath) {
+  const normalized = filePath.replace(/\\\\/g, '/').trim();
+  if (!normalized) return false;
+  return [
+    /\\.jks$/i,
+    /\\.keystore$/i,
+    /(?:^|\\/)[^/]*local\\.properties$/i,
+    /(?:^|\\/)[^/]*google-services\\.json$/i,
+    /(?:^|\\/)[^/]*signing\\.properties$/i,
+    /\\.pem$/i,
+    /\\.key$/i,
+    /(?:^|\\/)\\.ssh\\//i,
+    /(?:^|\\/)\\.aws\\/credentials$/i,
+    /(?:^|\\/)\\.config\\/gh\\/hosts\\.yml$/i,
+  ].some(pattern => pattern.test(normalized));
+}
+
 export function evaluatePreToolUse(payload) {
   const toolName = payload?.toolCall?.name;
   const cmd = payload?.toolCall?.args?.CommandLine;
@@ -931,6 +951,17 @@ export function evaluatePreToolUse(payload) {
       return {
         decision: 'deny',
         reason: 'Destructive Git (reset --hard, clean, force push) is denied by policy. A human must run it.',
+      };
+    }
+  }
+
+  if (toolName === 'read_file' || toolName === 'write_file' || toolName === 'edit_file') {
+    const args = payload?.toolCall?.args;
+    const targetPath = args?.Path ?? args?.path ?? args?.filePath;
+    if (typeof targetPath === 'string' && isSensitivePath(targetPath)) {
+      return {
+        decision: 'deny',
+        reason: 'Access to sensitive signing or credential path is denied by policy.',
       };
     }
   }

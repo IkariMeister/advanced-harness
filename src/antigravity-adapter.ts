@@ -889,7 +889,7 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
 
           if (Array.isArray(hookList) && hookList.length > 0) {
             for (const entry of hookList) {
-              if (entry && typeof entry === 'object' && entry.matcher === 'run_command' && Array.isArray(entry.hooks) && entry.hooks.length > 0) {
+              if (entry && typeof entry === 'object' && typeof entry.matcher === 'string' && entry.matcher.split('|').includes('run_command') && Array.isArray(entry.hooks) && entry.hooks.length > 0) {
                 for (const h of entry.hooks) {
                   if (h && typeof h === 'object' && (h.type === undefined || h.type === 'command') && typeof h.command === 'string') {
                     const match = /^\s*node(?:\.exe)?\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))\s*$/i.exec(h.command);

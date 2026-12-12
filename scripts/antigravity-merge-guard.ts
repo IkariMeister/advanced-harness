@@ -253,6 +253,23 @@ export function isGhPrMergeCommand(commandLine: string): boolean {
   return false;
 }
 
+export function isSensitivePath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, '/').trim();
+  if (!normalized) return false;
+  return [
+    /\.jks$/i,
+    /\.keystore$/i,
+    /(?:^|\/)[^/]*local\.properties$/i,
+    /(?:^|\/)[^/]*google-services\.json$/i,
+    /(?:^|\/)[^/]*signing\.properties$/i,
+    /\.pem$/i,
+    /\.key$/i,
+    /(?:^|\/)\.ssh\//i,
+    /(?:^|\/)\.aws\/credentials$/i,
+    /(?:^|\/)\.config\/gh\/hosts\.yml$/i,
+  ].some(pattern => pattern.test(normalized));
+}
+
 export function evaluatePreToolUse(payload: PreToolUsePayload): PreToolUseDecision {
   const toolName = payload?.toolCall?.name;
   const cmd = payload?.toolCall?.args?.CommandLine;
@@ -268,6 +285,17 @@ export function evaluatePreToolUse(payload: PreToolUsePayload): PreToolUseDecisi
       return {
         decision: 'deny',
         reason: 'Destructive Git (reset --hard, clean, force push) is denied by policy. A human must run it.',
+      };
+    }
+  }
+
+  if (toolName === 'read_file' || toolName === 'write_file' || toolName === 'edit_file') {
+    const args = payload?.toolCall?.args;
+    const targetPath = args?.Path ?? args?.path ?? args?.filePath;
+    if (typeof targetPath === 'string' && isSensitivePath(targetPath)) {
+      return {
+        decision: 'deny',
+        reason: 'Access to sensitive signing or credential path is denied by policy.',
       };
     }
   }
