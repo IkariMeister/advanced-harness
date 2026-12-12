@@ -774,22 +774,27 @@ function checkAntigravityRulesBudget(options: {
   globalDir: string;
   scope?: 'global' | 'project' | undefined;
 }): string | undefined {
-  const candidates: string[] = [];
+  const candidates: Array<{ path: string; optional: boolean }> = [];
   let incomplete = false;
 
+  const isEnoent = (err: unknown): boolean =>
+    typeof err === 'object' && err !== null && 'code' in err && (err as { code?: unknown }).code === 'ENOENT';
+
   const collectRulesDir = (rulesDir: string) => {
-    if (!existsSync(rulesDir)) return;
     try {
       for (const entry of readdirSync(rulesDir).sort()) {
-        if (entry.endsWith('.md')) candidates.push(join(rulesDir, entry));
+        if (entry.endsWith('.md')) candidates.push({ path: join(rulesDir, entry), optional: false });
       }
-    } catch {
-      incomplete = true;
+    } catch (err) {
+      if (!isEnoent(err)) incomplete = true;
     }
   };
 
   if (options.project && options.scope !== 'global') {
-    candidates.push(join(options.project, 'AGENTS.md'), join(options.project, 'GEMINI.md'));
+    candidates.push(
+      { path: join(options.project, 'AGENTS.md'), optional: true },
+      { path: join(options.project, 'GEMINI.md'), optional: true },
+    );
     collectRulesDir(join(options.project, '.agents', 'rules'));
   }
   if (options.scope !== 'project') {
@@ -798,15 +803,14 @@ function checkAntigravityRulesBudget(options: {
 
   let totalBytes = 0;
   let fileCount = 0;
-  for (const filePath of candidates) {
-    if (!existsSync(filePath)) continue;
+  for (const { path: filePath, optional } of candidates) {
     try {
       const stat = statSync(filePath);
       if (!stat.isFile()) continue;
       totalBytes += stat.size;
       fileCount += 1;
-    } catch {
-      incomplete = true;
+    } catch (err) {
+      if (!optional || !isEnoent(err)) incomplete = true;
     }
   }
 
