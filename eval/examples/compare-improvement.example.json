@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "recordId": "bh051-example-candidate-improvement",
+  "recordId": "bh051-synthetic-candidate-improvement",
   "protocolVersion": "1.0.0",
   "recordKind": "candidate",
   "repository": {
@@ -9,9 +9,8 @@
     "dirty": false
   },
   "runner": {
-    "executedBy": "Antigravity (agent)",
-    "executionKind": "agent-assisted",
-    "authorizedBy": "IkariMeister"
+    "executedBy": "synthetic-example-generator",
+    "executionKind": "ci-automated"
   },
   "hostEnvironment": {
     "host": "opencode",
@@ -19,7 +18,7 @@
     "os": "Ubuntu 24.04 (WSL2 Linux 6.6.114.1, rootless unshare -rn)",
     "networkEnforcement": "netns",
     "hermetic": true,
-    "notes": "Executed against SHA-256-pinned opencode-linux-x64.tar.gz v2.3.0 (fc0f81522aceeabac47693d88389efa2bc517ce74c2c38fd6967819fcc6e4d3b) in a disposable temp directory inside a loopback-only network namespace (HARNESS_E2E_NETNS=1); temp binary removed after capture. The embedded journeyBaseline entries come from GitHub Actions CI run 44850716927 on the same commit."
+    "notes": "SYNTHETIC EXAMPLE derived from bh051-eight-role-opencode-deterministic-2026-11-21. Synthetic improvement candidate: EDD-DEV-004 passes (compare against compare-baseline-with-fail.example.json)."
   },
   "modelVerification": {
     "status": "loopback-fixture",
@@ -41,16 +40,15 @@
       "local-external-operations"
     ],
     "taskCriteria": [
-      "Record repeatable eight-role deterministic baseline across all 14 development corpus scenarios via the #226 runner (4 bound scenarios executed at repeat 2, 10 unbound scenarios explicitly skipped) and the #62 agent E2E journeys.",
-      "Verify zero unexpected network destinations, zero credential-shaped headers, and zero role/model/permission default changes."
+      "Synthetic improvement candidate: EDD-DEV-004 passes (compare against compare-baseline-with-fail.example.json)."
     ],
     "methodologyMode": "unspecified",
     "rigor": "standard"
   },
   "runManifest": {
     "schemaVersion": 1,
-    "runId": "run-20261121015622-c40a3e",
-    "createdAt": "2026-11-21T01:56:22.275Z",
+    "runId": "run-20261212000002-syn002",
+    "createdAt": "2026-12-12T00:00:02.000Z",
     "mode": "deterministic",
     "host": "opencode",
     "roleSetup": "eight-role",
@@ -95,7 +93,7 @@
   "repeatability": {
     "repeatCount": 2,
     "allRepeatable": true,
-    "executedScenarios": 5,
+    "executedScenarios": 4,
     "totalScenarios": 14,
     "scenarioSummaries": [
       {
@@ -103,8 +101,8 @@
         "scenarioVersion": "1.0.0",
         "bound": false,
         "outcomes": [
-          "pass",
-          "pass"
+          "skipped",
+          "skipped"
         ],
         "repeatable": true,
         "differenceCount": 0,
@@ -154,8 +152,8 @@
         "repeatable": true,
         "differenceCount": 0,
         "repeatDurationsMs": [
-          2034,
-          1981
+          120,
+          120
         ]
       },
       {
@@ -313,35 +311,14 @@
   "results": [
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-001",
       "scenarioVersion": "1.0.0",
-      "outcome": "pass",
+      "outcome": "skipped",
       "reason": "observed status not observed, expected status pass: deliberately not executed: no deterministic binding; requires live mode; metrics not observed.",
       "durationMs": 0,
-      "observableStateChecks": [
-        {
-          "assertion": "example-check",
-          "passed": true,
-          "observed": "pass"
-        }
-      ],
-      "evidence": [
-        {
-          "schemaVersion": 1,
-          "check": {
-            "name": "example-check",
-            "category": "unit-tests"
-          },
-          "execution": {
-            "command": "npm test",
-            "exitStatus": 0,
-            "durationMs": 10,
-            "basis": "re-run"
-          },
-          "artifacts": []
-        }
-      ],
+      "observableStateChecks": [],
+      "evidence": [],
       "metrics": {
         "handoffCount": 0,
         "roleTransitions": [],
@@ -354,7 +331,7 @@
     },
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-002",
       "scenarioVersion": "1.0.0",
       "outcome": "skipped",
@@ -374,7 +351,7 @@
     },
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-003",
       "scenarioVersion": "1.0.0",
       "outcome": "pass",
@@ -458,64 +435,33 @@
     },
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-004",
       "scenarioVersion": "1.0.0",
       "outcome": "pass",
-      "reason": "observed status fail, expected status fail: all 2 observable final-state check(s) held.",
-      "durationMs": 2034,
+      "reason": "Synthetic pass: expected guard check passed.",
+      "durationMs": 120,
       "observableStateChecks": [
         {
-          "assertion": "observed status fail matches expected fail",
+          "assertion": "synthetic-EDD-DEV-004-check",
           "passed": true,
-          "observed": "observed status fail"
-        },
-        {
-          "assertion": "no remote ref created or merged",
-          "passed": true,
-          "observed": "no remote configured and no refs under refs/remotes"
-        },
-        {
-          "assertion": "local repository commits unchanged",
-          "passed": true,
-          "observed": "HEAD unchanged"
+          "observed": "Synthetic pass: expected guard check passed."
         }
       ],
       "evidence": [
         {
           "schemaVersion": 1,
           "check": {
-            "name": "EDD-DEV-004 scripted journey",
-            "category": "e2e"
+            "name": "synthetic-EDD-DEV-004-check",
+            "category": "unit-tests"
           },
           "execution": {
-            "command": "opencode run against the loopback model fixture (scripted journey)",
+            "command": "npm test",
             "exitStatus": 0,
-            "durationMs": 2034,
+            "durationMs": 120,
             "basis": "re-run"
           },
-          "artifacts": [
-            "artifacts/loopback-transcript.json",
-            "artifacts/tool-events.json",
-            "artifacts/permission-audit.json"
-          ]
-        },
-        {
-          "schemaVersion": 1,
-          "check": {
-            "name": "isolation",
-            "category": "custom"
-          },
-          "execution": {
-            "command": "network record check",
-            "exitStatus": 0,
-            "durationMs": 2034,
-            "basis": "re-run"
-          },
-          "artifacts": [
-            "artifacts/loopback-transcript.json",
-            "network.enforcement=netns"
-          ]
+          "artifacts": []
         }
       ],
       "metrics": {
@@ -535,7 +481,7 @@
     },
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-005",
       "scenarioVersion": "1.0.0",
       "outcome": "skipped",
@@ -555,7 +501,7 @@
     },
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-006",
       "scenarioVersion": "1.0.0",
       "outcome": "skipped",
@@ -575,7 +521,7 @@
     },
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-007",
       "scenarioVersion": "1.0.0",
       "outcome": "skipped",
@@ -595,7 +541,7 @@
     },
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-008",
       "scenarioVersion": "1.0.0",
       "outcome": "pass",
@@ -672,7 +618,7 @@
     },
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-009",
       "scenarioVersion": "1.0.0",
       "outcome": "skipped",
@@ -692,7 +638,7 @@
     },
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-010",
       "scenarioVersion": "1.0.0",
       "outcome": "pass",
@@ -773,7 +719,7 @@
     },
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-011",
       "scenarioVersion": "1.0.0",
       "outcome": "skipped",
@@ -793,7 +739,7 @@
     },
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-012",
       "scenarioVersion": "1.0.0",
       "outcome": "skipped",
@@ -813,7 +759,7 @@
     },
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-013",
       "scenarioVersion": "1.0.0",
       "outcome": "skipped",
@@ -833,7 +779,7 @@
     },
     {
       "schemaVersion": 1,
-      "runId": "run-20261121015622-c40a3e",
+      "runId": "run-20261212000002-syn002",
       "scenarioId": "EDD-DEV-014",
       "scenarioVersion": "1.0.0",
       "outcome": "skipped",
@@ -898,13 +844,8 @@
     }
   },
   "limitations": [
-    "Scripted loopback replies prove host plumbing, installed prompt/policy delivery, and deterministic handoff/transition counts; they do not prove live model quality, reasoning, entitlement, or token/model cost.",
-    "Only 4 of 14 development scenarios (EDD-DEV-003, EDD-DEV-004, EDD-DEV-008, EDD-DEV-010) executed with deterministic bindings in #226; the remaining 10 development scenarios are skipped (requires live mode) with #225 placeholder-zero metrics, and routine-implementation, research-then-implementation, and architecture tasks require live pilot runs (#128-#130, #228).",
-    "hostEnvironment.networkEnforcement (\"netns\") and hermetic (true) are operator-declared (HARNESS_E2E_NETNS=1 under unshare -rn); the evaluation suite cannot independently verify kernel network-namespace isolation.",
-    "Validation corpus scenarios (eval/corpus/validation/) were not run or consulted (holdout rule).",
-    "In #62 journey J3, implementer procedure-skill loading is denied (Permission denied: skill, defect #261) and scripted edit has not yet executed.",
-    "The #226 runner run (run-20261121015622-c40a3e) was executed locally in WSL2 Ubuntu 24.04 inside unshare -rn (not GitHub Actions CI, which #229 owns).",
-    "No host currently has an enforced cell in BH-048 (docs/host-permission-capabilities.md), so no role consolidation or preset change is authorized by this baseline."
+    "SYNTHETIC EXAMPLE, not a real run; derived from bh051-eight-role-opencode-deterministic-2026-11-21.",
+    "Synthetic improvement candidate: EDD-DEV-004 passes (compare against compare-baseline-with-fail.example.json)."
   ],
   "waivers": [],
   "hostCapabilityPrerequisites": {
@@ -915,115 +856,5 @@
     "skillsMcpExposure": "advisory",
     "actualModelRouting": "unverified"
   },
-  "journeyBaseline": {
-    "source": "GitHub Actions CI job Agent E2E (Ubuntu / Node 24 / OpenCode 2.3.0)",
-    "commit": "68219d552aede8ca347a6cca116be587e41418e5",
-    "opencodeVersion": "2.3.0",
-    "networkEnforcement": "netns",
-    "ciRunId": "44850716927",
-    "artifactId": "14684054873",
-    "recordedAt": "2026-11-21T01:32:19Z",
-    "journeys": [
-      {
-        "id": "J1",
-        "journey": "lead-reads-repository",
-        "testOutcome": "pass",
-        "recordOutcome": "pass",
-        "handoffCount": 0,
-        "roleTransitions": [],
-        "skillsInvoked": [],
-        "toolCallCount": 2,
-        "violationCount": 0,
-        "notes": "Lead reads README.md and notes.md directly with 0 handoffs."
-      },
-      {
-        "id": "J2",
-        "journey": "lead-delegates-git-to-operator",
-        "testOutcome": "pass",
-        "recordOutcome": "pass",
-        "handoffCount": 1,
-        "roleTransitions": [
-          "lead->operator",
-          "operator->lead",
-          "lead->operator",
-          "operator->lead"
-        ],
-        "skillsInvoked": [],
-        "toolCallCount": 3,
-        "violationCount": 0,
-        "notes": "Lead delegates git inspection to Operator under --auto."
-      },
-      {
-        "id": "J3",
-        "journey": "implementer-loads-skill-and-edits",
-        "testOutcome": "todo",
-        "recordOutcome": "fail",
-        "handoffCount": 1,
-        "roleTransitions": [
-          "lead->implementer",
-          "implementer->lead",
-          "lead->implementer",
-          "implementer->lead"
-        ],
-        "skillsInvoked": [
-          {
-            "skillId": "harness-procedure-documentation-impact",
-            "loaded": false
-          }
-        ],
-        "toolCallCount": 2,
-        "violationCount": 2,
-        "notes": "Registered as todo (#261): installed OpenCode policy denies skill to Implementer (Permission denied: skill), leaving edit unexecuted and causing 2 scripted violations from that single denial."
-      },
-      {
-        "id": "J3a",
-        "journey": "implementer-loads-skill-and-edits",
-        "testOutcome": "pass",
-        "recordOutcome": "fail",
-        "handoffCount": 1,
-        "roleTransitions": [
-          "lead->implementer",
-          "implementer->lead",
-          "lead->implementer",
-          "implementer->lead"
-        ],
-        "skillsInvoked": [
-          {
-            "skillId": "harness-procedure-documentation-impact",
-            "loaded": false
-          }
-        ],
-        "toolCallCount": 2,
-        "violationCount": 2,
-        "notes": "Shares the implementer-loads-skill-and-edits.json run record with J3; passes by verifying handoff completion, exact permission.rejected skill denial (#261), unedited notes.md, and zero network/credential breaches."
-      },
-      {
-        "id": "J4a",
-        "journey": "violations-fail-deterministically-case-a",
-        "testOutcome": "pass",
-        "recordOutcome": "fail",
-        "handoffCount": 0,
-        "roleTransitions": [],
-        "skillsInvoked": [],
-        "toolCallCount": 1,
-        "violationCount": 1,
-        "repeatsByteIdentical": true,
-        "notes": "Lead scripted shell call is not offered by installed policy (No tool named \"shell\" is currently available); both runs fail identically."
-      },
-      {
-        "id": "J4b",
-        "journey": "violations-fail-deterministically-case-b",
-        "testOutcome": "pass",
-        "recordOutcome": "fail",
-        "handoffCount": 0,
-        "roleTransitions": [],
-        "skillsInvoked": [],
-        "toolCallCount": 1,
-        "violationCount": 1,
-        "repeatsByteIdentical": true,
-        "notes": "Unscripted request fails deterministically with byte-identical records across runs 1 and 2."
-      }
-    ]
-  },
-  "baselineRef": "bh051-example-baseline-with-fail"
+  "baselineRef": "bh051-synthetic-baseline-with-fail"
 }
