@@ -212,8 +212,8 @@ export function isPreflightRuntimeUnchanged(deployment: PreflightRuntimeDeployme
 }
 
 /**
- * Shared partial-failure recovery message across install and update flows (R4-02).
- * Names both the runtime folder and pending receipt path with concrete recovery steps.
+ * Shared partial-failure recovery message across install and update flows.
+ * Names the runtime folder and pending receipt path, and states that the pending receipt needs manual handling before rerunning.
  */
 export function formatPartialRuntimeRecoveryMessage(targetLabel: string, runtimeFolder: string, receiptPath: string): string {
   return `${targetLabel} writes may have partially succeeded; pending recovery evidence retained at ${receiptPath} (runtime folder: ${runtimeFolder}). The pending receipt blocks a rerun and needs manual handling before rerunning.`;
