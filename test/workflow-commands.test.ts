@@ -6,6 +6,21 @@ import { extractReviewRubric, loadWorkflowCommand } from '../src/workflow-comman
 const root = new URL('../.opencode/commands/', import.meta.url);
 const commands = ['start-issue', 'review-pr', 'address-pr-feedback', 'report-defect', 'assess-debt', 'grill-me', 'document-agents'];
 
+// Extracts one block: from the line matching `anchor` through the line before the next blank line,
+// the next list item, or (when given) the first line after the anchor matching `stop`, with all
+// whitespace runs collapsed to single spaces.
+function extractBlock(source: string, anchor: RegExp, label: string, stop?: RegExp): string {
+  const lines = source.split(/\r?\n/);
+  const start = lines.findIndex(line => anchor.test(line));
+  assert.ok(start >= 0, `${label}: anchor ${anchor.source} is missing`);
+  const block: string[] = [];
+  for (const line of lines.slice(start)) {
+    if (block.length > 0 && (line.trim() === '' || /^\s*\d+\.\s/.test(line) || stop?.test(line))) break;
+    block.push(line);
+  }
+  return block.join('\n').replace(/\s+/g, ' ').trim();
+}
+
 for (const name of commands) {
   test(`${name} has constrained frontmatter and safety rules`, async () => {
     const source = await readFile(new URL(`${name}.md`, root), 'utf8');
@@ -23,11 +38,15 @@ for (const name of commands) {
 
 test('workflow commands require explicit human disposition at consequential gates', async () => {
   const startIssue = await readFile(new URL('start-issue.md', root), 'utf8');
-  assert.match(startIssue, /waits for explicit conversational human approval before implementation/i);
-  assert.match(startIssue, /arguments and user-provided scoping, design, or configuration clarifications never supply plan approval/i);
-  assert.match(startIssue, /no implementation edits or dependency installs/i);
-  assert.match(startIssue, /until the human explicitly approves the presented plan/i);
-  assert.match(startIssue, /Approval of this plan and smoke plan is governed by the \*\*Plan approval gate/);
+  const gateAnchor = /^\*\*Plan approval gate \(mandatory\):\*\*/;
+  assert.equal(startIssue.split(/\r?\n/).filter(line => gateAnchor.test(line)).length, 1, 'start-issue has exactly one Plan approval gate paragraph');
+  const gate = extractBlock(startIssue, gateAnchor, 'start-issue plan approval gate');
+  assert.match(gate, /waits for explicit conversational human approval before implementation/i);
+  assert.match(gate, /arguments and user-provided scoping, design, or configuration clarifications never supply plan approval/i);
+  assert.match(gate, /no implementation edits or dependency installs may start/i);
+  assert.match(gate, /until the human explicitly approves the presented plan/i);
+  const crossReference = extractBlock(startIssue, /Approval of this plan and smoke plan is governed by the/, 'start-issue plan approval cross-reference');
+  assert.match(crossReference, /Approval of this plan and smoke plan is governed by the \*\*Plan approval gate \(mandatory\):\*\* paragraph below/);
   assert.match(startIssue, /accept\/discard decisions before fixing/i);
   const review = await readFile(new URL('review-pr.md', root), 'utf8');
   assert.match(review, /choose exactly one disposition: Approve, Just Comment, or Request changes/i);
@@ -36,6 +55,20 @@ test('workflow commands require explicit human disposition at consequential gate
   assert.match(defect, /wait for explicit human approval before External creates it/i);
   const debt = await readFile(new URL('assess-debt.md', root), 'utf8');
   assert.match(debt, /approve or discard each proposal individually or in an explicitly listed batch/i);
+});
+
+test('plan approval gate wording is mirrored in Lead, README, and task workflow docs', async () => {
+  const sources: { file: string; label: string; anchor: RegExp; stop?: RegExp }[] = [
+    { file: '../agents/lead.md', label: 'agents/lead.md', anchor: /Present the latest plan and WAIT for explicit human approval/, stop: /^Do not infer human approval/ },
+    { file: '../README.md', label: 'README.md', anchor: /^1\. Lead presents the latest plan/ },
+    { file: '../docs/task-workflows.md', label: 'docs/task-workflows.md', anchor: /^7\. Lead presents the plan, smoke plan, and applicable checks/ }
+  ];
+  for (const { file, label, anchor, stop } of sources) {
+    const text = await readFile(new URL(file, import.meta.url), 'utf8');
+    const block = extractBlock(text, anchor, label, stop);
+    assert.match(block, /user-provided scoping, design, or configuration clarifications never supply plan approval/i, label);
+    assert.match(block, /no implementation edits or dependency installs may start until (?:the human|you) explicitly approves? the presented plan/i, label);
+  }
 });
 
 test('publication workflows require current Operator preflight evidence separately from human approval', async () => {
