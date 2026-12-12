@@ -187,6 +187,23 @@ test('standalone antigravity-merge-guard.mjs runs cleanly via node CLI', () => {
     assert.equal(prefixedRun.status, 0);
     assert.equal(JSON.parse(prefixedRun.stdout.trim()).decision, 'deny');
 
+    // 1d. Assert compiled .mjs isSensitivePath patterns match scripts/antigravity-merge-guard.ts
+    const compiledSrc = getAntigravityMergeGuardMjsSource();
+    for (const pattern of [
+      '/\\.jks$/i',
+      '/\\.keystore$/i',
+      '/(?:^|\\/)(?:[^/]*[-._])?local\\.properties$/i',
+      '/(?:^|\\/)(?:[^/]*[-._])?google-services\\.json$/i',
+      '/(?:^|\\/)(?:[^/]*[-._])?signing\\.properties$/i',
+      '/\\.pem$/i',
+      '/\\.key$/i',
+      '/(?:^|\\/)\\.ssh\\//i',
+      '/(?:^|\\/)\\.aws\\/credentials$/i',
+      '/(?:^|\\/)\\.config\\/gh\\/hosts\\.yml$/i',
+    ]) {
+      assert.ok(compiledSrc.includes(pattern), `compiled .mjs missing pattern: ${pattern}`);
+    }
+
     // 2. Test allow execution on stdin
     const allowPayload = {
       toolCall: {

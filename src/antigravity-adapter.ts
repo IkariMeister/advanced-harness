@@ -932,12 +932,15 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
             } else {
               notes.push(`${label} PreToolUse merge guard hook is configured.`);
               if (!fileToolScript) {
-                notes.push(`WARNING: ${label} hooks.json gh-pr-merge-guard PreToolUse is missing the file-tool (read_file|write_file|edit_file) sensitive-path matcher. Run harness:update to upgrade.`);
+                notes.push(`WARNING: ${label} hooks.json gh-pr-merge-guard PreToolUse has no recognized file-tool (read_file|write_file|edit_file) guard entry. Run harness:update to upgrade.`);
               } else {
                 const actualFileToolScript = resolve(dirname(hookPath), fileToolScript);
+                const sameScript = (platform === 'win32' || platform === 'darwin')
+                  ? actualFileToolScript.toLowerCase() === actualScript.toLowerCase()
+                  : actualFileToolScript === actualScript;
                 if (!existsSync(actualFileToolScript)) {
                   issues.push(`${label} file-tool merge-guard executable referenced in hooks.json does not exist: ${actualFileToolScript}`);
-                } else if (actualFileToolScript !== actualScript) {
+                } else if (!sameScript) {
                   issues.push(`${label} hooks.json file-tool guard script (${actualFileToolScript}) does not match run_command guard script (${actualScript}).`);
                 } else if (fileToolQuoted && platform === 'win32') {
                   issues.push(`${label} hooks.json quotes the file-tool merge-guard path; Antigravity on Windows passes the quotes to Node and file-tool checks fail. Run harness:update to rewrite it.`);
