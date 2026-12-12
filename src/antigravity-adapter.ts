@@ -886,23 +886,29 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
           const hookList = guard.PreToolUse;
           let referencedScript: string | undefined;
           let referencedQuoted = false;
+          let hasFileToolGuard = false;
 
           if (Array.isArray(hookList) && hookList.length > 0) {
             for (const entry of hookList) {
-              if (entry && typeof entry === 'object' && entry.matcher === 'run_command' && Array.isArray(entry.hooks) && entry.hooks.length > 0) {
-                for (const h of entry.hooks) {
-                  if (h && typeof h === 'object' && (h.type === undefined || h.type === 'command') && typeof h.command === 'string') {
-                    const match = /^\s*node(?:\.exe)?\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))\s*$/i.exec(h.command);
-                    const candidate = match ? (match[1] ?? match[2] ?? match[3]) : undefined;
-                    if (candidate && candidate.toLowerCase().endsWith('antigravity-merge-guard.mjs')) {
-                      referencedScript = candidate;
-                      referencedQuoted = match?.[3] === undefined;
-                      break;
+              if (entry && typeof entry === 'object' && typeof entry.matcher === 'string' && Array.isArray(entry.hooks) && entry.hooks.length > 0) {
+                const matchers = entry.matcher.split('|');
+                if (matchers.includes('read_file') && matchers.includes('write_file') && matchers.includes('edit_file')) {
+                  hasFileToolGuard = true;
+                }
+                if (!referencedScript && matchers.includes('run_command')) {
+                  for (const h of entry.hooks) {
+                    if (h && typeof h === 'object' && (h.type === undefined || h.type === 'command') && typeof h.command === 'string') {
+                      const match = /^\s*node(?:\.exe)?\s+(?:"([^"]+)"|'([^']+)'|([^\s"']+))\s*$/i.exec(h.command);
+                      const candidate = match ? (match[1] ?? match[2] ?? match[3]) : undefined;
+                      if (candidate && candidate.toLowerCase().endsWith('antigravity-merge-guard.mjs')) {
+                        referencedScript = candidate;
+                        referencedQuoted = match?.[3] === undefined;
+                        break;
+                      }
                     }
                   }
                 }
               }
-              if (referencedScript) break;
             }
           }
 
@@ -916,6 +922,9 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
               issues.push(`${label} hooks.json quotes the merge-guard path; Antigravity on Windows passes the quotes to Node and every run_command fails. Run harness:update to rewrite it.`);
             } else {
               notes.push(`${label} PreToolUse merge guard hook is configured.`);
+              if (!hasFileToolGuard) {
+                notes.push(`WARNING: ${label} hooks.json gh-pr-merge-guard PreToolUse is missing the file-tool (read_file|write_file|edit_file) sensitive-path matcher. Run harness:update to upgrade.`);
+              }
             }
           }
         }

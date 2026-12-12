@@ -246,6 +246,7 @@ test('compileAntigravityHooks configures PreToolUse gh pr merge guard', () => {
   const firstHook = preToolUse[0];
   assert.ok(firstHook);
   assert.equal(firstHook.matcher, 'run_command');
+  assert.equal(preToolUse[1]?.matcher, 'read_file|write_file|edit_file');
   assert.ok(firstHook.hooks[0]?.command.includes('antigravity-merge-guard.mjs'));
 });
 
@@ -280,6 +281,7 @@ test('mergeAntigravityHooksConfig upgrades the legacy quoted guard without prior
 
   const merged = mergeAntigravityHooksConfig(legacy, guardPath, undefined, 'win32');
   assert.equal(merged['gh-pr-merge-guard']?.PreToolUse?.[0]?.hooks[0]?.command, `node ${guardPath}`);
+  assert.equal(merged['gh-pr-merge-guard']?.PreToolUse?.[1]?.matcher, 'read_file|write_file|edit_file');
   assert.ok(merged['other-hook']);
 
   // A quoted command for a different script is still an unowned conflict
