@@ -845,7 +845,8 @@
   },
   "limitations": [
     "SYNTHETIC EXAMPLE, not a real run; derived from bh051-eight-role-opencode-deterministic-2026-11-21.",
-    "Synthetic baseline where EDD-DEV-004 fails (paired with compare-improvement.example.json)."
+    "Synthetic baseline where EDD-DEV-004 fails (paired with compare-improvement.example.json).",
+    "Unmodified scenario evidence entries and hostEnvironment.os metadata are copied unchanged from bh051-eight-role-opencode-deterministic-2026-11-21."
   ],
   "waivers": [],
   "hostCapabilityPrerequisites": {

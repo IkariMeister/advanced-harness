@@ -13,7 +13,7 @@ const DEFAULT_CORPUS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../
 
 const USAGE =
   'Usage: node scripts/compare-eval-runs.ts <baseline.json> <candidate.json> [--format json|summary|both] [--scenarios <dir>] [--fail-on-regression] [--help]\n' +
-  'Defaults: --scenarios resolves to eval/corpus (reads severity metadata only from development/ and validation/; does not tune against holdout scenarios).\n' +
+  'Defaults: --scenarios resolves to eval/corpus (reads only id and severity from validation scenarios to classify critical regressions; comparison results must not be used to tune against them).\n' +
   'Exit codes: 0 = success (or improvement/neutral with --fail-on-regression), 1 = usage/validation error, 2 = regression/critical-regression/inconclusive (with --fail-on-regression)';
 
 function loadCorpusSeverities(scenariosDir: string): Record<string, ScenarioSeverity> {
@@ -124,6 +124,12 @@ function main(): void {
   );
   if (defaultedSeverities.length > 0) {
     console.error(`Warning: scenario severities defaulted to medium: ${defaultedSeverities.join(', ')}`);
+  }
+  const baselineRefMismatch = comparison.unknownValues.find((u) =>
+    u.startsWith('candidate.baselineRef mismatch'),
+  );
+  if (baselineRefMismatch) {
+    console.error(`Warning: ${baselineRefMismatch}`);
   }
 
   if (format === 'json') {

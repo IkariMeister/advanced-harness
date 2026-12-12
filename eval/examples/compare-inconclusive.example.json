@@ -876,7 +876,8 @@
   },
   "limitations": [
     "SYNTHETIC EXAMPLE, not a real run; derived from bh051-eight-role-opencode-deterministic-2026-11-21.",
-    "Synthetic inconclusive candidate: rubricVersion changed to 2.0.0 against the committed eight-role baseline."
+    "Synthetic inconclusive candidate: rubricVersion changed to 2.0.0 against the committed eight-role baseline.",
+    "Unmodified scenario evidence entries and hostEnvironment.os metadata are copied unchanged from bh051-eight-role-opencode-deterministic-2026-11-21."
   ],
   "waivers": [],
   "hostCapabilityPrerequisites": {
