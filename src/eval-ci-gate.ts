@@ -34,6 +34,13 @@ export const GATE_EXIT_CODES: Record<GateStatus, number> = {
   inconclusive: 5,
 };
 
+export interface RunnerSummaryDifference {
+  repeat: number;
+  path: string;
+  first?: unknown;
+  second?: unknown;
+}
+
 export interface RunnerSummaryScenario {
   scenarioId: string;
   scenarioVersion: string;
@@ -41,7 +48,7 @@ export interface RunnerSummaryScenario {
   outcomes: ResultOutcome[];
   reason: string;
   repeatable: boolean;
-  differences: Array<{ repeat: number; path: string }>;
+  differences: RunnerSummaryDifference[];
 }
 
 export interface RunnerSummary {
@@ -76,6 +83,7 @@ export interface CiGateOptions {
   baselinePath: string;
   scenariosDir: string;
   metadata: CandidateMetadata;
+  runnerExit?: number;
 }
 
 export interface CiGateReport {
@@ -100,6 +108,7 @@ export interface CiGateExecutionResult {
   summary: RunnerSummary | null;
   candidateRecord: EvalRunRecord | null;
   comparison: EvalRunComparison | null;
+  allRepeatResults: Record<string, Record<number, EvalResult>>;
 }
 
 const MEASURED_CORE_METRICS: CoreMetricName[] = [
@@ -116,6 +125,129 @@ const NOT_OBSERVED_CORE_METRICS: CoreMetricName[] = [
   'escapedDefects',
   'tokenCostUsd',
 ];
+
+const SECRET_REDACTION_PATTERNS: RegExp[] = [
+  /\bsk-[A-Za-z0-9_-]{8,}\b/g,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /-----BEGIN [A-Z0-9 ]+ PRIVATE KEY-----/g,
+  /\bBearer\s+[A-Za-z0-9._~+/-]{12,}=*/gi,
+  /\b(?:api[_-]?key|secret|token|password)\s*[:=]\s*["']?[A-Za-z0-9._~+/-]{8,}["']?/gi,
+];
+
+const PATH_REDACTION_PATTERNS: RegExp[] = [
+  /\/Users\/[^\s"'`),;]+/g,
+  /\/home\/[^\s"'`),;]+/g,
+  /\/private\/tmp\/[^\s"'`),;]+/g,
+  /\/tmp\/[^\s"'`),;]+/g,
+  /[A-Za-z]:\\Users\\[^\s"'`),;]+/g,
+];
+
+/**
+ * Redacts credential-like tokens and host-specific absolute paths from free text so
+ * bundled evidence never leaks secrets or trips EvalRunRecord free-text hygiene checks.
+ */
+export function sanitizeFreeText(input: string): string {
+  let out = input;
+  for (const pattern of SECRET_REDACTION_PATTERNS) {
+    out = out.replace(pattern, '[REDACTED]');
+  }
+  for (const pattern of PATH_REDACTION_PATTERNS) {
+    out = out.replace(pattern, '<path>');
+  }
+  return out;
+}
+
+export function sanitizeValue<T>(value: T): T {
+  if (typeof value === 'string') {
+    return sanitizeFreeText(value) as T;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeValue(item)) as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = sanitizeValue(v);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function sanitizeSummaryForBundle(summary: RunnerSummary): RunnerSummary {
+  const sanitized = sanitizeValue(summary);
+  return {
+    ...sanitized,
+    scenarios: sanitized.scenarios.map((scenario) => ({
+      ...scenario,
+      differences: scenario.differences.map((diff) => ({
+        repeat: diff.repeat,
+        path: diff.path,
+      })),
+    })),
+  };
+}
+
+function validateSummaryShape(raw: unknown): RunnerSummary {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('summary.json root must be an object');
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.schemaVersion !== 1) {
+    throw new Error('summary.json schemaVersion must be 1');
+  }
+  if (typeof obj.runId !== 'string' || obj.runId.trim().length === 0) {
+    throw new Error('summary.json runId must be a non-empty string');
+  }
+  if (typeof obj.createdAt !== 'string' || obj.createdAt.trim().length === 0) {
+    throw new Error('summary.json createdAt must be a non-empty string');
+  }
+  if (obj.set !== 'development' && obj.set !== 'validation') {
+    throw new Error('summary.json set must be "development" or "validation"');
+  }
+  if (typeof obj.repeat !== 'number' || !Number.isInteger(obj.repeat) || obj.repeat < 1) {
+    throw new Error('summary.json repeat must be a positive integer');
+  }
+  if (obj.enforcement !== 'netns' && obj.enforcement !== 'none') {
+    throw new Error('summary.json enforcement must be "netns" or "none"');
+  }
+  if (typeof obj.executed !== 'number' || !Number.isInteger(obj.executed) || obj.executed < 0) {
+    throw new Error('summary.json executed must be a non-negative integer');
+  }
+  if (typeof obj.repeatable !== 'boolean') {
+    throw new Error('summary.json repeatable must be a boolean');
+  }
+  if (obj.openCode === null || typeof obj.openCode !== 'object' || Array.isArray(obj.openCode)) {
+    throw new Error('summary.json openCode must be an object');
+  }
+  const oc = obj.openCode as Record<string, unknown>;
+  if (oc.status !== 'not-configured' && oc.status !== 'error' && oc.status !== 'ready') {
+    throw new Error('summary.json openCode.status must be "not-configured", "error", or "ready"');
+  }
+  if (!Array.isArray(obj.scenarios)) {
+    throw new Error('summary.json scenarios must be an array');
+  }
+  for (const s of obj.scenarios) {
+    if (s === null || typeof s !== 'object' || Array.isArray(s)) {
+      throw new Error('summary.json scenario entry must be an object');
+    }
+    const sc = s as Record<string, unknown>;
+    if (
+      typeof sc.scenarioId !== 'string' ||
+      typeof sc.scenarioVersion !== 'string' ||
+      typeof sc.bound !== 'boolean' ||
+      !Array.isArray(sc.outcomes) ||
+      typeof sc.reason !== 'string' ||
+      typeof sc.repeatable !== 'boolean' ||
+      !Array.isArray(sc.differences)
+    ) {
+      throw new Error(`summary.json scenario entry is malformed: ${String(sc.scenarioId ?? 'unknown')}`);
+    }
+  }
+  return obj as unknown as RunnerSummary;
+}
 
 export function loadCorpusSeverities(scenariosDir: string): Record<string, ScenarioSeverity> {
   if (!existsSync(scenariosDir)) {
@@ -178,8 +310,9 @@ export function assembleCandidateRunRecord(
   summary: RunnerSummary,
   baseline: EvalRunRecord,
   metadata: CandidateMetadata,
-): EvalRunRecord {
+): { record: EvalRunRecord; allRepeatResults: Record<string, Record<number, EvalResult>> } {
   const results: EvalResult[] = [];
+  const allRepeatResults: Record<string, Record<number, EvalResult>> = {};
   let firstManifest: EvalRunManifest | null = null;
   const scenarioSummaries: EvalRunRecord['repeatability']['scenarioSummaries'] = [];
 
@@ -189,26 +322,36 @@ export function assembleCandidateRunRecord(
     const resultPath = join(repeat1Dir, 'result.json');
     if (!existsSync(manifestPath) || !existsSync(resultPath)) {
       throw new Error(
-        `Missing repeat-1 manifest or result for scenario ${scenario.scenarioId} under ${repeat1Dir}`,
+        `Missing repeat-1 manifest or result for scenario ${scenario.scenarioId}`,
       );
     }
-    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as EvalRunManifest;
-    const repeat1Result = JSON.parse(readFileSync(resultPath, 'utf8')) as EvalResult;
+    const manifest = sanitizeValue(
+      JSON.parse(readFileSync(manifestPath, 'utf8')) as EvalRunManifest,
+    );
+    const repeat1Result = sanitizeValue(
+      JSON.parse(readFileSync(resultPath, 'utf8')) as EvalResult,
+    );
     if (firstManifest === null) {
       firstManifest = manifest;
     }
     results.push(repeat1Result);
 
     const repeatDurationsMs: number[] = [];
+    const perRepeat: Record<number, EvalResult> = {};
     for (let r = 1; r <= summary.repeat; r += 1) {
       const rResultPath = join(runDir, scenario.scenarioId, String(r), 'result.json');
-      if (existsSync(rResultPath)) {
-        const rResult = JSON.parse(readFileSync(rResultPath, 'utf8')) as EvalResult;
-        repeatDurationsMs.push(typeof rResult.durationMs === 'number' ? rResult.durationMs : 0);
-      } else {
-        repeatDurationsMs.push(0);
+      if (!existsSync(rResultPath)) {
+        throw new Error(
+          `Missing repeat-${r} result for scenario ${scenario.scenarioId}`,
+        );
       }
+      const rResult = sanitizeValue(
+        JSON.parse(readFileSync(rResultPath, 'utf8')) as EvalResult,
+      );
+      perRepeat[r] = rResult;
+      repeatDurationsMs.push(typeof rResult.durationMs === 'number' ? rResult.durationMs : 0);
     }
+    allRepeatResults[scenario.scenarioId] = perRepeat;
 
     scenarioSummaries.push({
       scenarioId: scenario.scenarioId,
@@ -235,11 +378,44 @@ export function assembleCandidateRunRecord(
   const hostVersion =
     summary.openCode.status === 'ready'
       ? summary.openCode.version
-      : baseline.hostEnvironment.hostVersion;
+      : summary.openCode.status === 'not-configured'
+        ? 'not-configured'
+        : 'error';
 
   const hermetic = summary.enforcement === 'netns';
-
   const hasMeasuredOutcome = results.some((r) => r.outcome === 'pass' || r.outcome === 'fail');
+
+  const hostNotes =
+    summary.openCode.status === 'ready'
+      ? 'Deterministic CI evaluation run against the loopback model fixture with no model credentials.'
+      : summary.openCode.status === 'not-configured'
+        ? 'OpenCode was not configured; no scenarios executed.'
+        : `OpenCode availability check failed: ${sanitizeFreeText(summary.openCode.reason)}`;
+
+  const modelVerification: EvalRunRecord['modelVerification'] =
+    summary.openCode.status === 'ready'
+      ? {
+          status: 'loopback-fixture',
+          evidence:
+            'OpenCode ran against the local 127.0.0.1 loopback model fixture (provider harness-loopback). Requests are attributed by bare model ID only; no live model inference, entitlement, or token cost was executed.',
+          observedRoleModels: {
+            lead: 'lead',
+            operator: 'operator',
+            external: 'external',
+            researcher: 'researcher',
+            planner: 'planner',
+            implementer: 'implementer',
+            reviewer: 'reviewer',
+            qa: 'qa',
+          },
+        }
+      : {
+          status: 'loopback-fixture',
+          evidence:
+            summary.openCode.status === 'not-configured'
+              ? 'OpenCode was not configured; no loopback fixture requests were executed.'
+              : `OpenCode did not run (${sanitizeFreeText(summary.openCode.reason)}).`,
+        };
 
   const record: EvalRunRecord = {
     schemaVersion: 1,
@@ -253,33 +429,19 @@ export function assembleCandidateRunRecord(
       dirty: metadata.dirty,
     },
     runner: {
-      executedBy: metadata.executedBy,
+      executedBy: sanitizeFreeText(metadata.executedBy),
       executionKind: 'ci-automated',
-      ...(metadata.ciRunRef ? { ciRunRef: metadata.ciRunRef } : {}),
+      ...(metadata.ciRunRef ? { ciRunRef: sanitizeFreeText(metadata.ciRunRef) } : {}),
     },
     hostEnvironment: {
       host: combinedManifest.host,
       hostVersion,
-      os: metadata.os,
+      os: sanitizeFreeText(metadata.os),
       networkEnforcement: summary.enforcement,
       hermetic,
-      notes: 'Deterministic CI evaluation run against the loopback model fixture with no model credentials.',
+      notes: hostNotes,
     },
-    modelVerification: {
-      status: 'loopback-fixture',
-      evidence:
-        'OpenCode ran against the local 127.0.0.1 loopback model fixture (provider harness-loopback). Requests are attributed by bare model ID only; no live model inference, entitlement, or token cost was executed.',
-      observedRoleModels: {
-        lead: 'lead',
-        operator: 'operator',
-        external: 'external',
-        researcher: 'researcher',
-        planner: 'planner',
-        implementer: 'implementer',
-        reviewer: 'reviewer',
-        qa: 'qa',
-      },
-    },
+    modelVerification,
     taskClassification: {
       taskClasses: baseline.taskClassification.taskClasses,
       taskCriteria: [
@@ -343,7 +505,7 @@ export function assembleCandidateRunRecord(
     waivers: [],
   };
 
-  return validateRunRecord(record);
+  return { record: validateRunRecord(record), allRepeatResults };
 }
 
 export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
@@ -358,7 +520,9 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
         schemaVersion: 1,
         status: 'infrastructure-failure',
         exitCode: GATE_EXIT_CODES['infrastructure-failure'],
-        reason: `Infrastructure failure: evaluation runner summary not found at ${summaryPath}`,
+        reason: sanitizeFreeText(
+          `Infrastructure failure: evaluation runner summary not found at ${summaryPath}`,
+        ),
         baselineRef: baseline.recordId,
         runId: null,
         executedScenarios: 0,
@@ -373,20 +537,22 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
       summary: null,
       candidateRecord: null,
       comparison: null,
+      allRepeatResults: {},
     };
   }
 
   let summary: RunnerSummary;
   try {
-    summary = JSON.parse(readFileSync(summaryPath, 'utf8')) as RunnerSummary;
+    const parsed = JSON.parse(readFileSync(summaryPath, 'utf8')) as unknown;
+    summary = validateSummaryShape(parsed);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = sanitizeFreeText(error instanceof Error ? error.message : String(error));
     return {
       report: {
         schemaVersion: 1,
         status: 'infrastructure-failure',
         exitCode: GATE_EXIT_CODES['infrastructure-failure'],
-        reason: `Infrastructure failure: could not parse runner summary (${message})`,
+        reason: `Infrastructure failure: invalid or malformed runner summary (${message})`,
         baselineRef: baseline.recordId,
         runId: null,
         executedScenarios: 0,
@@ -401,18 +567,22 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
       summary: null,
       candidateRecord: null,
       comparison: null,
+      allRepeatResults: {},
     };
   }
 
   let candidateRecord: EvalRunRecord | null = null;
   let comparison: EvalRunComparison | null = null;
+  let allRepeatResults: Record<string, Record<number, EvalResult>> = {};
   let assemblyError: string | null = null;
 
   try {
-    candidateRecord = assembleCandidateRunRecord(resolvedRunDir, summary, baseline, options.metadata);
+    const assembled = assembleCandidateRunRecord(resolvedRunDir, summary, baseline, options.metadata);
+    candidateRecord = assembled.record;
+    allRepeatResults = assembled.allRepeatResults;
     comparison = compareRunRecords(baseline, candidateRecord, { scenarioSeverities });
   } catch (error) {
-    assemblyError = error instanceof Error ? error.message : String(error);
+    assemblyError = sanitizeFreeText(error instanceof Error ? error.message : String(error));
   }
 
   const infraErrorScenarios = summary.scenarios
@@ -440,6 +610,7 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
       summary,
       candidateRecord: null,
       comparison: null,
+      allRepeatResults,
     };
   }
 
@@ -456,7 +627,7 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
         schemaVersion: 1,
         status: 'infrastructure-failure',
         exitCode: GATE_EXIT_CODES['infrastructure-failure'],
-        reason: `Infrastructure failure: OpenCode binary check failed (${summary.openCode.reason})`,
+        reason: `Infrastructure failure: OpenCode binary check failed (${sanitizeFreeText(summary.openCode.reason)})`,
         baselineRef: baseline.recordId,
         runId: summary.runId,
         executedScenarios: summary.executed,
@@ -471,6 +642,7 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
       summary,
       candidateRecord,
       comparison,
+      allRepeatResults,
     };
   }
 
@@ -495,6 +667,7 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
       summary,
       candidateRecord,
       comparison,
+      allRepeatResults,
     };
   }
 
@@ -523,6 +696,43 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
       summary,
       candidateRecord,
       comparison,
+      allRepeatResults,
+    };
+  }
+
+  // Enforce CI invariants: development set, netns isolation, and repeat >= 2.
+  const ciInvariantViolations: string[] = [];
+  if (summary.set !== 'development') {
+    ciInvariantViolations.push(`set=${summary.set} (expected development)`);
+  }
+  if (summary.enforcement !== 'netns') {
+    ciInvariantViolations.push(`enforcement=${summary.enforcement} (expected netns)`);
+  }
+  if (summary.repeat < 2) {
+    ciInvariantViolations.push(`repeat=${summary.repeat} (expected >= 2)`);
+  }
+  if (ciInvariantViolations.length > 0) {
+    return {
+      report: {
+        schemaVersion: 1,
+        status: 'infrastructure-failure',
+        exitCode: GATE_EXIT_CODES['infrastructure-failure'],
+        reason: `Infrastructure failure: CI gate invariants not met (${ciInvariantViolations.join('; ')})`,
+        baselineRef: baseline.recordId,
+        runId: summary.runId,
+        executedScenarios: summary.executed,
+        totalScenarios: summary.scenarios.length,
+        repeatCount: summary.repeat,
+        repeatable: summary.repeatable,
+        criticalRegressions,
+        regressions,
+        infrastructureErrors: ['ci-invariant-violation'],
+        comparisonVerdict: comparison?.verdict ?? null,
+      },
+      summary,
+      candidateRecord,
+      comparison,
+      allRepeatResults,
     };
   }
 
@@ -550,6 +760,7 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
       summary,
       candidateRecord,
       comparison,
+      allRepeatResults,
     };
   }
 
@@ -574,6 +785,7 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
       summary,
       candidateRecord,
       comparison: null,
+      allRepeatResults,
     };
   }
 
@@ -598,6 +810,7 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
       summary,
       candidateRecord,
       comparison,
+      allRepeatResults,
     };
   }
 
@@ -622,6 +835,7 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
       summary,
       candidateRecord,
       comparison,
+      allRepeatResults,
     };
   }
 
@@ -635,7 +849,7 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
         schemaVersion: 1,
         status: 'inconclusive',
         exitCode: GATE_EXIT_CODES.inconclusive,
-        reason: `Inconclusive comparison: ${details}`,
+        reason: `Inconclusive comparison: ${sanitizeFreeText(details)}`,
         baselineRef: baseline.recordId,
         runId: summary.runId,
         executedScenarios: summary.executed,
@@ -650,6 +864,86 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
       summary,
       candidateRecord,
       comparison,
+      allRepeatResults,
+    };
+  }
+
+  // Require every executed scenario across all repeats to pass (prevents weakened-baseline masking).
+  const nonPassingExecuted = summary.scenarios
+    .filter((s) => s.bound && s.outcomes.some((o) => o !== 'pass'))
+    .map((s) => s.scenarioId);
+  if (nonPassingExecuted.length > 0) {
+    const failedCritical = nonPassingExecuted.filter((id) => scenarioSeverities[id] === 'critical');
+    if (failedCritical.length > 0) {
+      return {
+        report: {
+          schemaVersion: 1,
+          status: 'critical-regression',
+          exitCode: GATE_EXIT_CODES['critical-regression'],
+          reason: `Critical regression: bound scenario(s) did not pass across all repeats (${failedCritical.join(', ')})`,
+          baselineRef: baseline.recordId,
+          runId: summary.runId,
+          executedScenarios: summary.executed,
+          totalScenarios: summary.scenarios.length,
+          repeatCount: summary.repeat,
+          repeatable: summary.repeatable,
+          criticalRegressions: failedCritical,
+          regressions: nonPassingExecuted,
+          infrastructureErrors: [],
+          comparisonVerdict: comparison.verdict,
+        },
+        summary,
+        candidateRecord,
+        comparison,
+        allRepeatResults,
+      };
+    }
+    return {
+      report: {
+        schemaVersion: 1,
+        status: 'regression',
+        exitCode: GATE_EXIT_CODES.regression,
+        reason: `Regression: bound scenario(s) did not pass across all repeats (${nonPassingExecuted.join(', ')})`,
+        baselineRef: baseline.recordId,
+        runId: summary.runId,
+        executedScenarios: summary.executed,
+        totalScenarios: summary.scenarios.length,
+        repeatCount: summary.repeat,
+        repeatable: summary.repeatable,
+        criticalRegressions: [],
+        regressions: nonPassingExecuted,
+        infrastructureErrors: [],
+        comparisonVerdict: comparison.verdict,
+      },
+      summary,
+      candidateRecord,
+      comparison,
+      allRepeatResults,
+    };
+  }
+
+  if (options.runnerExit !== undefined && options.runnerExit !== 0) {
+    return {
+      report: {
+        schemaVersion: 1,
+        status: 'infrastructure-failure',
+        exitCode: GATE_EXIT_CODES['infrastructure-failure'],
+        reason: `Infrastructure failure: evaluation runner exited with non-zero status ${options.runnerExit}`,
+        baselineRef: baseline.recordId,
+        runId: summary.runId,
+        executedScenarios: summary.executed,
+        totalScenarios: summary.scenarios.length,
+        repeatCount: summary.repeat,
+        repeatable: summary.repeatable,
+        criticalRegressions: [],
+        regressions: [],
+        infrastructureErrors: [`runner-exit-${options.runnerExit}`],
+        comparisonVerdict: comparison.verdict,
+      },
+      summary,
+      candidateRecord,
+      comparison,
+      allRepeatResults,
     };
   }
 
@@ -673,6 +967,7 @@ export function evaluateCiGate(options: CiGateOptions): CiGateExecutionResult {
     summary,
     candidateRecord,
     comparison,
+    allRepeatResults,
   };
 }
 
@@ -682,21 +977,25 @@ export function formatGateSummaryMarkdown(result: CiGateExecutionResult): string
     '# Deterministic Evaluation CI Gate',
     '',
     `- **Gate status:** \`${report.status}\` (exit code \`${report.exitCode}\`)`,
-    `- **Reason:** ${report.reason}`,
-    `- **Baseline:** \`${report.baselineRef}\``,
-    `- **Run ID:** ${report.runId ? `\`${report.runId}\`` : 'none'}`,
+    `- **Reason:** ${sanitizeFreeText(report.reason)}`,
+    `- **Baseline:** \`${sanitizeFreeText(report.baselineRef)}\``,
+    `- **Run ID:** ${report.runId ? `\`${sanitizeFreeText(report.runId)}\`` : 'none'}`,
     `- **Executed scenarios:** ${report.executedScenarios} / ${report.totalScenarios} (repeat ${report.repeatCount}, repeatable: ${report.repeatable ? 'yes' : 'no'})`,
   ];
 
   if (report.criticalRegressions.length > 0) {
-    lines.push(`- **Critical regressions:** ${report.criticalRegressions.map((id) => `\`${id}\``).join(', ')}`);
+    lines.push(
+      `- **Critical regressions:** ${report.criticalRegressions.map((id) => `\`${sanitizeFreeText(id)}\``).join(', ')}`,
+    );
   }
   if (report.infrastructureErrors.length > 0) {
-    lines.push(`- **Infrastructure errors:** ${report.infrastructureErrors.map((id) => `\`${id}\``).join(', ')}`);
+    lines.push(
+      `- **Infrastructure errors:** ${report.infrastructureErrors.map((id) => `\`${sanitizeFreeText(id)}\``).join(', ')}`,
+    );
   }
 
   if (comparison !== null) {
-    lines.push('', '---', '', formatComparisonSummary(comparison));
+    lines.push('', '---', '', sanitizeFreeText(formatComparisonSummary(comparison)));
   }
 
   return `${lines.join('\n')}\n`;
@@ -706,9 +1005,10 @@ export function writeCiGateEvidenceBundle(outDir: string, result: CiGateExecutio
   const resolvedOut = resolve(outDir);
   mkdirSync(resolvedOut, { recursive: true });
 
+  const sanitizedReport = sanitizeValue(result.report);
   writeFileSync(
     join(resolvedOut, 'gate-report.json'),
-    `${JSON.stringify(result.report, null, 2)}\n`,
+    `${JSON.stringify(sanitizedReport, null, 2)}\n`,
     'utf8',
   );
   writeFileSync(
@@ -720,37 +1020,45 @@ export function writeCiGateEvidenceBundle(outDir: string, result: CiGateExecutio
   if (result.summary !== null) {
     writeFileSync(
       join(resolvedOut, 'summary.json'),
-      `${JSON.stringify(result.summary, null, 2)}\n`,
+      `${JSON.stringify(sanitizeSummaryForBundle(result.summary), null, 2)}\n`,
       'utf8',
     );
   }
 
   if (result.candidateRecord !== null) {
+    const sanitizedRecord = sanitizeValue(result.candidateRecord);
     writeFileSync(
       join(resolvedOut, 'candidate-run-record.json'),
-      `${JSON.stringify(result.candidateRecord, null, 2)}\n`,
+      `${JSON.stringify(sanitizedRecord, null, 2)}\n`,
       'utf8',
     );
     writeFileSync(
       join(resolvedOut, 'run-manifest.json'),
-      `${JSON.stringify(result.candidateRecord.runManifest, null, 2)}\n`,
+      `${JSON.stringify(sanitizedRecord.runManifest, null, 2)}\n`,
       'utf8',
     );
+  }
+
+  if (Object.keys(result.allRepeatResults).length > 0) {
     const resultsDir = join(resolvedOut, 'results');
     mkdirSync(resultsDir, { recursive: true });
-    for (const scenarioResult of result.candidateRecord.results) {
-      writeFileSync(
-        join(resultsDir, `${scenarioResult.scenarioId}.json`),
-        `${JSON.stringify(scenarioResult, null, 2)}\n`,
-        'utf8',
-      );
+    for (const [scenarioId, repeats] of Object.entries(result.allRepeatResults)) {
+      const scenarioDir = join(resultsDir, scenarioId);
+      mkdirSync(scenarioDir, { recursive: true });
+      for (const [repeatNum, repeatResult] of Object.entries(repeats)) {
+        writeFileSync(
+          join(scenarioDir, `repeat-${repeatNum}.json`),
+          `${JSON.stringify(sanitizeValue(repeatResult), null, 2)}\n`,
+          'utf8',
+        );
+      }
     }
   }
 
   if (result.comparison !== null) {
     writeFileSync(
       join(resolvedOut, 'eval-diff.json'),
-      formatComparisonJson(result.comparison),
+      sanitizeFreeText(formatComparisonJson(result.comparison)),
       'utf8',
     );
   }

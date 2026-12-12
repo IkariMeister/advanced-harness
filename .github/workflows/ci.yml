@@ -258,8 +258,8 @@ jobs:
             echo "run_eval=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed_files="$(git diff --name-only "$PR_BASE_SHA...HEAD")"
-          if printf '%s\n' "$changed_files" | grep -Eq '^(agents|commands|skills|src|scripts|eval|e2e)/|^\.github/workflows/ci\.yml$|^package(-lock)?\.json$'; then
+          changed_files="$(git diff --no-renames --name-only "$PR_BASE_SHA...HEAD")"
+          if grep -Eq '^(agents|commands|skills|src|scripts|eval|e2e)/|^test/temp-directory\.ts$|^\.github/workflows/ci\.yml$|^package(-lock)?\.json$' <<<"$changed_files"; then
             echo "run_eval=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_eval=false" >> "$GITHUB_OUTPUT"
@@ -272,7 +272,7 @@ jobs:
   eval-deterministic:
     name: Deterministic Eval Gate (Ubuntu / Node 24 / OpenCode 2.3.0)
     needs: eval-path-filter
-    if: needs.eval-path-filter.outputs.run_eval == 'true'
+    if: ${{ !cancelled() && (needs.eval-path-filter.result != 'success' || needs.eval-path-filter.outputs.run_eval != 'false') }}
     runs-on: ubuntu-latest
     # Documented budget: 4 bound scenarios x 2 repeats = 8 OpenCode runs x 150 s worst-case = 20 min + setup.
     timeout-minutes: 25
@@ -338,15 +338,26 @@ jobs:
           echo "runner_exit=$runner_exit" >> "$GITHUB_OUTPUT"
 
       - name: Compare against baseline and evaluate CI gate
+        if: ${{ !cancelled() }}
         shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUNNER_EXIT: ${{ steps.eval_run.outputs.runner_exit }}
         run: |
           set -euo pipefail
+          commit_sha="${PR_HEAD_SHA:-$GITHUB_SHA}"
+          extra_args=()
+          if [ -n "$RUNNER_EXIT" ]; then
+            extra_args+=(--runner-exit "$RUNNER_EXIT")
+          fi
           npm run eval:ci-gate -- \
             --run-dir "$RUNNER_TEMP/eval-out" \
             --out "$RUNNER_TEMP/eval-evidence" \
+            --commit "$commit_sha" \
             --os "Ubuntu (GitHub Actions ubuntu-latest, unshare --net)" \
             --executed-by "GitHub Actions CI (eval-deterministic)" \
-            --ci-run-ref "${GITHUB_RUN_ID}"
+            --ci-run-ref "${GITHUB_RUN_ID}" \
+            "${extra_args[@]}"
 
       - name: Upload deterministic evaluation evidence
         if: always()

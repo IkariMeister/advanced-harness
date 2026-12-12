@@ -5,7 +5,9 @@ import { fileURLToPath } from 'node:url';
 import {
   evaluateCiGate,
   formatGateSummaryMarkdown,
+  sanitizeFreeText,
   writeCiGateEvidenceBundle,
+  type CiGateExecutionResult,
 } from '../src/eval-ci-gate.ts';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -20,7 +22,7 @@ writes a secret-free evidence bundle, and exits with a distinct status code:
   1  CLI usage or unexpected error
   2  critical-regression
   3  regression (non-critical)
-  4  infrastructure-failure (OpenCode error, infrastructure_error, 0 executed, or missing summary)
+  4  infrastructure-failure (OpenCode error, infrastructure_error, 0 executed, CI invariant violation, or missing summary)
   5  inconclusive (non-repeatable or incompatible comparison)
 
 Options:
@@ -30,10 +32,11 @@ Options:
   --scenarios <dir>        Scenario corpus directory for severity lookup (default: eval/corpus)
   --commit <sha>           Repository commit SHA (default: GITHUB_SHA or git rev-parse HEAD)
   --harness-version <ver>  Harness version (default: package.json version)
-  --dirty                  Mark repository as dirty (default: false)
+  --dirty                  Mark repository as dirty (default: auto-detected via git status)
   --os <label>             Host OS description (default: RUNNER_OS or process.platform)
   --executed-by <label>    Runner identity (default: GitHub Actions CI)
   --ci-run-ref <ref>       CI run reference (default: GITHUB_RUN_ID when set)
+  --runner-exit <n>        Exit code returned by eval:opencode (optional)
   --summary-out <file>     Append Markdown summary to file (default: GITHUB_STEP_SUMMARY when set)
   -h, --help               Show this help message`;
 
@@ -55,6 +58,19 @@ function detectCommit(): string {
     // Fall through to placeholder commit when git is unavailable.
   }
   return '0000000';
+}
+
+function detectDirty(): boolean {
+  try {
+    const out = execFileSync('git', ['status', '--porcelain'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    return out.length > 0;
+  } catch {
+    return false;
+  }
 }
 
 function detectHarnessVersion(): string {
@@ -79,10 +95,11 @@ function main(): void {
   let scenariosDir = DEFAULT_SCENARIOS;
   let commit: string | undefined;
   let harnessVersion: string | undefined;
-  let dirty = false;
+  let dirtyExplicit = false;
   let osLabel: string | undefined;
   let executedBy = 'GitHub Actions CI';
   let ciRunRef = process.env.GITHUB_RUN_ID?.trim() || undefined;
+  let runnerExit: number | undefined;
   let summaryOut = process.env.GITHUB_STEP_SUMMARY?.trim() || undefined;
 
   for (let i = 0; i < args.length; i += 1) {
@@ -93,7 +110,7 @@ function main(): void {
       return;
     }
     if (arg === '--dirty') {
-      dirty = true;
+      dirtyExplicit = true;
       continue;
     }
     const next = args[i + 1];
@@ -132,6 +149,15 @@ function main(): void {
       case '--ci-run-ref':
         ciRunRef = next;
         break;
+      case '--runner-exit': {
+        if (!/^[0-9]+$/.test(next)) {
+          console.error(`Error: --runner-exit must be a non-negative integer, got: ${next}`);
+          process.exitCode = 1;
+          return;
+        }
+        runnerExit = Number(next);
+        break;
+      }
       case '--summary-out':
         summaryOut = next;
         break;
@@ -150,19 +176,49 @@ function main(): void {
     return;
   }
 
-  const result = evaluateCiGate({
-    runDir,
-    baselinePath,
-    scenariosDir,
-    metadata: {
-      commit: commit ?? detectCommit(),
-      harnessVersion: harnessVersion ?? detectHarnessVersion(),
-      dirty,
-      os: osLabel ?? (process.env.RUNNER_OS ? `${process.env.RUNNER_OS} (${process.platform})` : process.platform),
-      executedBy,
-      ...(ciRunRef ? { ciRunRef } : {}),
-    },
-  });
+  let result: CiGateExecutionResult;
+  try {
+    result = evaluateCiGate({
+      runDir,
+      baselinePath,
+      scenariosDir,
+      metadata: {
+        commit: commit ?? detectCommit(),
+        harnessVersion: harnessVersion ?? detectHarnessVersion(),
+        dirty: dirtyExplicit || detectDirty(),
+        os:
+          osLabel ??
+          (process.env.RUNNER_OS ? `${process.env.RUNNER_OS} (${process.platform})` : process.platform),
+        executedBy,
+        ...(ciRunRef ? { ciRunRef } : {}),
+      },
+      ...(runnerExit !== undefined ? { runnerExit } : {}),
+    });
+  } catch (error) {
+    const message = sanitizeFreeText(error instanceof Error ? error.message : String(error));
+    result = {
+      report: {
+        schemaVersion: 1,
+        status: 'infrastructure-failure',
+        exitCode: 1,
+        reason: `CI gate error: ${message}`,
+        baselineRef: 'unknown',
+        runId: null,
+        executedScenarios: 0,
+        totalScenarios: 0,
+        repeatCount: 0,
+        repeatable: false,
+        criticalRegressions: [],
+        regressions: [],
+        infrastructureErrors: ['gate-error'],
+        comparisonVerdict: null,
+      },
+      summary: null,
+      candidateRecord: null,
+      comparison: null,
+      allRepeatResults: {},
+    };
+  }
 
   writeCiGateEvidenceBundle(outDir, result);
   const markdown = formatGateSummaryMarkdown(result);
@@ -178,7 +234,7 @@ function main(): void {
 try {
   main();
 } catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = sanitizeFreeText(error instanceof Error ? error.message : String(error));
   console.error(`Error: ${message}`);
   process.exitCode = 1;
 }
