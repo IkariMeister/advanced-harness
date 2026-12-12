@@ -195,24 +195,18 @@ function computeAggregateNumber(
   if (!isMetricObserved(record, metric)) {
     return 'not-observed';
   }
+  // validateRunRecord guarantees unique scenarioId in results.
   const filtered = record.results.filter((r) => includedScenarioIds.has(r.scenarioId));
   if (filtered.length === 0) {
     return 'unknown';
   }
-  const byScenario = new Map<string, number[]>();
+  let total = 0;
   for (const r of filtered) {
     const val = extractor(r);
     if (typeof val !== 'number' || !Number.isFinite(val)) {
       return 'unknown';
     }
-    const list = byScenario.get(r.scenarioId) ?? [];
-    list.push(val);
-    byScenario.set(r.scenarioId, list);
-  }
-  let total = 0;
-  for (const vals of byScenario.values()) {
-    const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
-    total += mean;
+    total += val;
   }
   return total;
 }
@@ -241,33 +235,13 @@ function extractTokenUsage(metric: TokenUsageMetric): TokenUsageDelta['baseline'
   return { totalTokens: metric.inputTokens + metric.outputTokens };
 }
 
-function groupResultsByScenario(results: EvalResult[]): Map<string, EvalResult[]> {
-  const map = new Map<string, EvalResult[]>();
+// validateRunRecord guarantees unique scenarioId entries in results.
+function indexResultsByScenario(results: EvalResult[]): Map<string, EvalResult> {
+  const map = new Map<string, EvalResult>();
   for (const r of results) {
-    const list = map.get(r.scenarioId) ?? [];
-    list.push(r);
-    map.set(r.scenarioId, list);
+    map.set(r.scenarioId, r);
   }
   return map;
-}
-
-const OUTCOME_RANK: Record<ResultOutcome, number> = {
-  pass: 4,
-  skipped: 3,
-  inconclusive: 2,
-  infrastructure_error: 1,
-  fail: 0,
-};
-
-function summarizeScenarioOutcome(results: EvalResult[]): EvalResult {
-  // Worst-case outcome represents the scenario if multiple repeats exist.
-  let worst = results[0]!;
-  for (const r of results.slice(1)) {
-    if (OUTCOME_RANK[r.outcome] < OUTCOME_RANK[worst.outcome]) {
-      worst = r;
-    }
-  }
-  return worst;
 }
 
 export function compareRunRecords(
@@ -308,6 +282,11 @@ export function compareRunRecords(
   const incompatibilityReasons: string[] = [...runLevelIncompatibilityReasons];
 
   const unknownValues: string[] = [];
+  if (candidate.baselineRef && candidate.baselineRef !== baseline.recordId) {
+    unknownValues.push(
+      `candidate.baselineRef mismatch (${candidate.baselineRef} !== ${baseline.recordId})`,
+    );
+  }
   if (baselineProv.modelVerification.observedRoleModels === 'unknown') {
     unknownValues.push(`baseline.modelVerification (${baseline.modelVerification.status})`);
   }
@@ -322,8 +301,8 @@ export function compareRunRecords(
   }
 
   const severities = options.scenarioSeverities ?? {};
-  const baselineByScenario = groupResultsByScenario(baseline.results);
-  const candidateByScenario = groupResultsByScenario(candidate.results);
+  const baselineByScenario = indexResultsByScenario(baseline.results);
+  const candidateByScenario = indexResultsByScenario(candidate.results);
   const allScenarioIds = Array.from(
     new Set([...baselineByScenario.keys(), ...candidateByScenario.keys()]),
   ).sort();
@@ -344,37 +323,37 @@ export function compareRunRecords(
     if (knownSeverity === undefined) {
       unknownValues.push(`scenario.${scenarioId}.severity (defaulted to medium)`);
     }
-    const baseList = baselineByScenario.get(scenarioId);
-    const candList = candidateByScenario.get(scenarioId);
+    const base = baselineByScenario.get(scenarioId);
+    const cand = candidateByScenario.get(scenarioId);
 
-    if (!baseList || baseList.length === 0) {
-      const cand = summarizeScenarioOutcome(candList!);
+    if (!base) {
+      const c = cand!;
       const entry: ScenarioComparison = {
         scenarioId,
         baselineVersion: 'missing',
-        candidateVersion: cand.scenarioVersion,
+        candidateVersion: c.scenarioVersion,
         severity,
         baselineOutcome: 'missing',
-        candidateOutcome: cand.outcome,
+        candidateOutcome: c.outcome,
         status: 'missing-in-baseline',
         criticalRegression: false,
         reason: 'Scenario present in candidate but missing in baseline',
         metrics: {
           handoffCount: buildMetricDelta(
             'unknown',
-            getScenarioMetricValue(candidate, 'handoffCount', cand, (r) => r.metrics.handoffCount),
+            getScenarioMetricValue(candidate, 'handoffCount', c, (r) => r.metrics.handoffCount),
           ),
           humanInterventions: buildMetricDelta(
             'unknown',
-            getScenarioMetricValue(candidate, 'humanInterventions', cand, (r) => r.metrics.humanInterventions),
+            getScenarioMetricValue(candidate, 'humanInterventions', c, (r) => r.metrics.humanInterventions),
           ),
           durationMs: buildMetricDelta(
             'unknown',
-            getScenarioMetricValue(candidate, 'durationMs', cand, (r) => r.durationMs),
+            getScenarioMetricValue(candidate, 'durationMs', c, (r) => r.durationMs),
           ),
           tokenCostUsd: buildMetricDelta(
             'unknown',
-            getScenarioMetricValue(candidate, 'tokenCostUsd', cand, (r) => r.metrics.tokenCostUsd),
+            getScenarioMetricValue(candidate, 'tokenCostUsd', c, (r) => r.metrics.tokenCostUsd),
           ),
         },
       };
@@ -385,8 +364,7 @@ export function compareRunRecords(
       continue;
     }
 
-    if (!candList || candList.length === 0) {
-      const base = summarizeScenarioOutcome(baseList);
+    if (!cand) {
       const criticalRegression = severity === 'critical' && base.outcome === 'pass';
       const entry: ScenarioComparison = {
         scenarioId,
@@ -427,23 +405,11 @@ export function compareRunRecords(
       continue;
     }
 
-    const baseVersions = new Set(baseList.map((r) => r.scenarioVersion));
-    const candVersions = new Set(candList.map((r) => r.scenarioVersion));
-    const base = summarizeScenarioOutcome(baseList);
-    const cand = summarizeScenarioOutcome(candList);
-
     let status: ScenarioComparisonStatus = 'unchanged';
     let reason: string | undefined;
     let criticalRegression = false;
 
-    if (baseVersions.size > 1 || candVersions.size > 1) {
-      status = 'incompatible';
-      reason = `Mixed scenario versions within a single record: baseline=[${[...baseVersions].join(',')}], candidate=[${[...candVersions].join(',')}]`;
-      incompatibilityReasons.push(`${scenarioId}: ${reason}`);
-      if (severity === 'critical' && base.outcome === 'pass' && cand.outcome !== 'pass') {
-        criticalRegression = true;
-      }
-    } else if (base.scenarioVersion !== cand.scenarioVersion) {
+    if (base.scenarioVersion !== cand.scenarioVersion) {
       status = 'incompatible';
       reason = `Scenario version mismatch: baseline=${base.scenarioVersion}, candidate=${cand.scenarioVersion}`;
       incompatibilityReasons.push(`${scenarioId}: ${reason}`);
@@ -583,6 +549,9 @@ export function compareRunRecords(
     computeAggregateNumber(candidate, 'tokenCostUsd', (r) => r.metrics.tokenCostUsd, comparableIds),
   );
 
+  if (comparable.length > 0 && executedComparable.length === 0) {
+    incompatibilityReasons.push('No executed comparable scenarios (all skipped)');
+  }
   const compatible = incompatibilityReasons.length === 0 && comparable.length > 0;
   // Verdict precedence:
   // 1. Run-level incompatibility (protocol/host/mode/rubric) -> inconclusive (even if criticalRegressions is non-empty, since runs are not comparable)

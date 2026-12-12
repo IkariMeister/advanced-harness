@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -140,6 +140,77 @@ test('compareRunRecords: surfaces critical regression even when aggregate score 
   assert.equal(comparison.criticalRegressions.length, 1);
   assert.equal(comparison.criticalRegressions[0]?.scenarioId, critId);
   assert.ok(comparison.unknownValues.some((u) => u.includes('defaulted to medium')));
+
+  const summary = formatComparisonSummary(comparison);
+  assert.match(summary, /## CRITICAL REGRESSIONS/);
+  assert.match(summary, /Critical regressions detected even though aggregate pass rate improved/);
+});
+
+test('compareRunRecords: missing-in-candidate critical and missing-in-baseline scenarios', () => {
+  const baseline = loadBaseline();
+  const passing = baseline.results.find((r) => r.outcome === 'pass')!;
+
+  // Missing critical passed scenario in candidate
+  const candMissing = cloneRecord(baseline);
+  candMissing.recordId = 'bh051-cand-missing-crit';
+  candMissing.recordKind = 'candidate';
+  candMissing.baselineRef = baseline.recordId;
+  candMissing.results = candMissing.results.filter((r) => r.scenarioId !== passing.scenarioId);
+  candMissing.runManifest.scenarioIds = candMissing.runManifest.scenarioIds.filter(
+    (id) => id !== passing.scenarioId,
+  );
+  candMissing.repeatability.scenarioSummaries = candMissing.repeatability.scenarioSummaries.filter(
+    (s) => s.scenarioId !== passing.scenarioId,
+  );
+  candMissing.repeatability.totalScenarios = candMissing.repeatability.scenarioSummaries.length;
+  candMissing.repeatability.executedScenarios = candMissing.repeatability.scenarioSummaries.filter(
+    (s) => s.outcomes.some((o) => o !== 'skipped'),
+  ).length;
+
+  const compMissingCand = compareRunRecords(baseline, candMissing, {
+    scenarioSeverities: { [passing.scenarioId]: 'critical' },
+  });
+  assert.equal(compMissingCand.compatible, false);
+  assert.equal(compMissingCand.verdict, 'critical-regression');
+  assert.equal(compMissingCand.criticalRegressions.length, 1);
+
+  // Missing in baseline (reverse: candMissing as baseline, baseline as candidate)
+  const candExtra = cloneRecord(baseline);
+  candExtra.recordId = 'bh051-cand-extra';
+  candExtra.recordKind = 'candidate';
+  candExtra.baselineRef = 'different-baseline-id';
+  const compMissingBase = compareRunRecords(candMissing, candExtra);
+  assert.equal(compMissingBase.compatible, false);
+  assert.ok(compMissingBase.scenarios.some((s) => s.status === 'missing-in-baseline'));
+  assert.ok(compMissingBase.unknownValues.some((u) => u.includes('baselineRef mismatch')));
+});
+
+test('compareRunRecords: measured coverage and tokenUsage appear in JSON and summary', () => {
+  const baseline = loadBaseline();
+  const candidate = cloneRecord(baseline);
+  candidate.recordId = 'bh051-cand-measured-supp';
+  candidate.recordKind = 'candidate';
+  candidate.baselineRef = baseline.recordId;
+
+  baseline.supplementaryMetrics.requirementCoverage = { status: 'measured', met: 3, total: 4 };
+  candidate.supplementaryMetrics.requirementCoverage = { status: 'measured', met: 4, total: 4 };
+  baseline.supplementaryMetrics.tokenUsage = {
+    status: 'measured',
+    inputTokens: 100,
+    outputTokens: 50,
+  };
+  candidate.supplementaryMetrics.tokenUsage = {
+    status: 'measured',
+    inputTokens: 80,
+    outputTokens: 40,
+  };
+
+  const comp = compareRunRecords(baseline, candidate);
+  assert.equal(comp.metrics.coverage.deltaRate, 0.25);
+  assert.equal(comp.metrics.tokenUsage.deltaTokens, -30);
+  const summary = formatComparisonSummary(comp);
+  assert.match(summary, /75\.0% \(3\/4\) -> 100\.0% \(4\/4\)/);
+  assert.match(summary, /150 -> 120 \(delta: -30\)/);
 });
 
 test('compareRunRecords: run-level host mismatch yields inconclusive even with critical regression', () => {
@@ -163,6 +234,8 @@ test('compareRunRecords: run-level host mismatch yields inconclusive even with c
   assert.equal(comparison.compatible, false);
   assert.equal(comparison.verdict, 'inconclusive');
   assert.equal(comparison.criticalRegressions.length, 1);
+  assert.equal(comparison.provenance.candidate.modelVerification.observedRoleModels, 'unknown');
+  assert.ok(comparison.unknownValues.some((u) => u.includes('candidate.modelVerification')));
   assert.ok(comparison.incompatibilityReasons.some((r) => r.includes('Host mismatch')));
 });
 
@@ -182,6 +255,9 @@ test('compareRunRecords: critical pass->skipped, inconclusive, and infrastructur
     });
     assert.equal(comp.verdict, 'critical-regression', `expected critical-regression for ${nextOutcome}`);
     assert.equal(comp.criticalRegressions.length, 1);
+    assert.ok(
+      comp.incompatibilityReasons.some((r) => r.includes('Non-decisive outcome transition')),
+    );
   }
 });
 
@@ -238,8 +314,14 @@ test('compareRunRecords: all comparable scenarios skipped on both sides yields i
   candidate.baselineRef = baseline.recordId;
 
   const comp = compareRunRecords(baseline, candidate);
+  assert.equal(comp.compatible, false);
   assert.equal(comp.verdict, 'inconclusive');
   assert.equal(comp.aggregateScore.baselinePassRate, 'unknown');
+  assert.ok(
+    comp.incompatibilityReasons.some((r) => r.includes('No executed comparable scenarios')),
+  );
+  const summary = formatComparisonSummary(comp);
+  assert.match(summary, /No executed comparable scenarios/);
 });
 
 test('compareRunRecords: validateRunRecord rejects requirementCoverage.total < 1', () => {
@@ -291,21 +373,46 @@ test('CLI scripts/compare-eval-runs.ts: --help and all error paths assert exit c
   assert.equal(helpRes.status, 0);
   assert.match(helpRes.stdout, /Usage: node scripts\/compare-eval-runs\.ts/);
 
+  const shortHelpRes = spawnSync(process.execPath, [SCRIPT_PATH, '-h'], { encoding: 'utf8' });
+  assert.equal(shortHelpRes.status, 0);
+  assert.match(shortHelpRes.stdout, /Usage: node scripts\/compare-eval-runs\.ts/);
+
+  const summaryRes = spawnSync(
+    process.execPath,
+    [SCRIPT_PATH, BASELINE_PATH, BASELINE_PATH, '--format', 'summary'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(summaryRes.status, 0);
+  assert.match(summaryRes.stdout, /# EDD Run Comparison: NEUTRAL/);
+
+  const bothRes = spawnSync(
+    process.execPath,
+    [SCRIPT_PATH, BASELINE_PATH, BASELINE_PATH, '--format', 'both'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(bothRes.status, 0);
+  assert.match(bothRes.stdout, /# EDD Run Comparison: NEUTRAL/);
+  assert.match(bothRes.stdout, /"verdict": "neutral"/);
+
   const emptyDir = mkdtempSync(join(tmpdir(), 'eval-compare-empty-'));
   const badDir = mkdtempSync(join(tmpdir(), 'eval-compare-bad-'));
   const badJsonPath = join(badDir, 'bad.json');
+  const invalidSchemaPath = join(badDir, 'invalid-schema.json');
   writeFileSync(badJsonPath, '{invalid json');
+  writeFileSync(invalidSchemaPath, '{"schemaVersion": 999}');
 
   try {
     const errorCases: Array<[string[], RegExp]> = [
       [[BASELINE_PATH, BASELINE_PATH, '--format'], /Missing value for --format/],
       [[BASELINE_PATH, BASELINE_PATH, '--format', 'xml'], /Unsupported --format value: xml/],
+      [[BASELINE_PATH, BASELINE_PATH, '--scenarios'], /Missing value for --scenarios/],
       [[BASELINE_PATH, BASELINE_PATH, '--foramt', 'json'], /Unknown flag: --foramt/],
       [[BASELINE_PATH, BASELINE_PATH, 'extra.json'], /Expected exactly 2 positional arguments/],
       [[BASELINE_PATH, BASELINE_PATH, '--scenarios', '/nonexistent/dir'], /Scenarios directory does not exist/],
       [[BASELINE_PATH, BASELINE_PATH, '--scenarios', emptyDir], /No scenario severities found/],
-      [['/nonexistent/base.json', BASELINE_PATH], /Error:/],
-      [[badJsonPath, BASELINE_PATH], /Error:/],
+      [['/nonexistent/base.json', BASELINE_PATH], /Unable to read run record/],
+      [[badJsonPath, BASELINE_PATH], /Invalid JSON in run record/],
+      [[invalidSchemaPath, BASELINE_PATH], /recordId is required/],
     ];
 
     for (const [args, pattern] of errorCases) {

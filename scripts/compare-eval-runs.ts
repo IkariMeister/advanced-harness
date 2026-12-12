@@ -9,14 +9,11 @@ import {
 import type { ScenarioSeverity } from '../src/eval-contracts.ts';
 import { loadRunRecord } from '../src/eval-run-record.ts';
 
-const DEFAULT_CORPUS_DIR = resolve(
-  dirname(fileURLToPath(import.meta.url)),
-  '../eval/corpus/development',
-);
+const DEFAULT_CORPUS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../eval/corpus');
 
 const USAGE =
   'Usage: node scripts/compare-eval-runs.ts <baseline.json> <candidate.json> [--format json|summary|both] [--scenarios <dir>] [--fail-on-regression] [--help]\n' +
-  'Defaults: --scenarios resolves to eval/corpus/development (preserving the validation holdout rule).\n' +
+  'Defaults: --scenarios resolves to eval/corpus (reads severity metadata only from development/ and validation/; does not tune against holdout scenarios).\n' +
   'Exit codes: 0 = success (or improvement/neutral with --fail-on-regression), 1 = usage/validation error, 2 = regression/critical-regression/inconclusive (with --fail-on-regression)';
 
 function loadCorpusSeverities(scenariosDir: string): Record<string, ScenarioSeverity> {
@@ -121,6 +118,13 @@ function main(): void {
   const candidate = loadRunRecord(resolve(candidateArg));
   const scenarioSeverities = loadCorpusSeverities(scenariosDir);
   const comparison = compareRunRecords(baseline, candidate, { scenarioSeverities });
+
+  const defaultedSeverities = comparison.unknownValues.filter((u) =>
+    u.includes('defaulted to medium'),
+  );
+  if (defaultedSeverities.length > 0) {
+    console.error(`Warning: scenario severities defaulted to medium: ${defaultedSeverities.join(', ')}`);
+  }
 
   if (format === 'json') {
     process.stdout.write(formatComparisonJson(comparison));
