@@ -191,8 +191,8 @@ function withExternalPreflightHandoff(definitions: Record<typeof nativeRoles[num
 const expectedRoleSkills: Partial<Record<typeof nativeRoles[number], readonly string[]>> = {
   lead: ['harness-procedure-meeting-task-extraction', 'harness-procedure-no-ai-slop'],
   planner: ['harness-procedure-adr-authoring', 'harness-procedure-documentation-impact', 'harness-procedure-meeting-task-extraction'],
-  implementer: ['harness-procedure-documentation-impact', 'harness-procedure-documentation-validation', 'harness-procedure-evidence-collection', 'harness-procedure-static-analysis', 'harness-procedure-technical-documentation', 'harness-procedure-unit-tests', 'harness-procedure-no-ai-slop'],
-  reviewer: ['harness-procedure-documentation-review', 'harness-procedure-documentation-validation', 'harness-procedure-evidence-collection', 'harness-procedure-static-analysis', 'harness-procedure-unit-tests', 'harness-procedure-no-ai-slop'],
+  implementer: ['harness-procedure-documentation-impact', 'harness-procedure-documentation-validation', 'harness-procedure-evidence-collection', 'harness-procedure-no-ai-slop', 'harness-procedure-static-analysis', 'harness-procedure-technical-documentation', 'harness-procedure-unit-tests'],
+  reviewer: ['harness-procedure-documentation-review', 'harness-procedure-documentation-validation', 'harness-procedure-evidence-collection', 'harness-procedure-no-ai-slop', 'harness-procedure-static-analysis', 'harness-procedure-unit-tests'],
   qa: ['harness-procedure-evidence-collection', 'harness-procedure-static-analysis', 'harness-procedure-unit-tests'],
   external: ['harness-procedure-no-ai-slop'],
 };
