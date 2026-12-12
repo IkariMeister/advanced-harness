@@ -570,3 +570,79 @@ test('platform-aware canonical path identity treats differently cased runtime en
     assert.equal(preflightRuntimeStatus(folder, alternateCaseManaged, 'win32'), 'present');
   }
 });
+
+test('OpenCode install runtime failure paths and post-runtime save failure retain/recover pending receipts cleanly (R3-01, R3-02)', async t => {
+  // 1. Clean before-write failure in installer-flow rolls back pending receipt.
+  const preRoot = makeTempRoot('preflight-install-prefail-');
+  t.after(() => rmSync(preRoot, { recursive: true, force: true }));
+  const preProject = join(preRoot, 'project');
+  const preRecovery = join(preRoot, 'recovery');
+  mkdirSync(preProject);
+  await assert.rejects(
+    runInstallerFlow({ scope: 'project', project: preProject }, {
+      ask: async question => answers(question),
+      output: () => {},
+      error: () => {},
+      home: preRoot,
+      recoveryDirectory: preRecovery,
+      verify: verified,
+      printReport: () => {},
+      runCommand,
+      applyPreflightRuntime: () => { throw new Error('simulated pre-write runtime failure'); },
+    }),
+    /simulated pre-write runtime failure/
+  );
+  assert.equal(readdirSync(preRecovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(preRecovery, file), 'utf8')).status === 'pending'), false);
+
+  // 2. Partial runtime write failure retains pending recovery evidence and names recovery steps.
+  const partRoot = makeTempRoot('preflight-install-partfail-');
+  t.after(() => rmSync(partRoot, { recursive: true, force: true }));
+  const partProject = join(partRoot, 'project');
+  const partRecovery = join(partRoot, 'recovery');
+  mkdirSync(partProject);
+  const partErrors: string[] = [];
+  await assert.rejects(
+    runInstallerFlow({ scope: 'project', project: partProject }, {
+      ask: async question => answers(question),
+      output: () => {},
+      error: msg => partErrors.push(msg),
+      home: partRoot,
+      recoveryDirectory: partRecovery,
+      verify: verified,
+      printReport: () => {},
+      runCommand,
+      applyPreflightRuntime: deployment => {
+        mkdirSync(deployment.folder, { recursive: true });
+        writeFileSync(join(deployment.folder, 'runtime.json'), 'partial\n');
+        throw new Error('simulated partial runtime failure');
+      },
+    }),
+    /simulated partial runtime failure/
+  );
+  assert.ok(partErrors.some(line => line.includes('pending recovery evidence retained at') && line.includes('Inspect or clean up')), partErrors.join('\n'));
+  assert.ok(readdirSync(partRecovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(partRecovery, file), 'utf8')).status === 'pending'));
+
+  // 3. deps.save throwing after runtime write retains pending recovery evidence and reports exact recovery steps (R3-01).
+  const saveRoot = makeTempRoot('preflight-install-savefail-');
+  t.after(() => rmSync(saveRoot, { recursive: true, force: true }));
+  const saveProject = join(saveRoot, 'project');
+  const saveRecovery = join(saveRoot, 'recovery');
+  mkdirSync(saveProject);
+  const saveErrors: string[] = [];
+  await assert.rejects(
+    runInstallerFlow({ scope: 'project', project: saveProject }, {
+      ask: async question => answers(question),
+      output: () => {},
+      error: msg => saveErrors.push(msg),
+      home: saveRoot,
+      recoveryDirectory: saveRecovery,
+      verify: verified,
+      printReport: () => {},
+      runCommand,
+      save: () => { throw new Error('simulated save failure after runtime'); },
+    }),
+    /simulated save failure after runtime/
+  );
+  assert.ok(saveErrors.some(line => line.includes('pending recovery evidence retained at') && line.includes('Inspect or clean up')), saveErrors.join('\n'));
+  assert.ok(readdirSync(saveRecovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(saveRecovery, file), 'utf8')).status === 'pending'));
+});

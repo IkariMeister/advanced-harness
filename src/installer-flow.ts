@@ -37,6 +37,7 @@ export interface InstallerFlowDependencies {
   updateConfiguration?: typeof updateNativeConfiguration;
   save?: typeof saveInstallation;
   applyCommands?: typeof applyCommandDeployment;
+  applyPreflightRuntime?: typeof applyPreflightRuntimeDeployment;
   writePending?: typeof writePendingSuccessor;
   finalize?: typeof finalizeSuccessor;
   verify?: typeof verifyRuntime;
@@ -319,7 +320,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
     // leaves saved configuration pointing at an absent runtime.
     if (runtimeChanged) {
       runtimeWriteStarted = true;
-      applyPreflightRuntimeDeployment(runtimeDeployment);
+      (deps.applyPreflightRuntime ?? applyPreflightRuntimeDeployment)(runtimeDeployment);
     }
     if (configChanged) {
       backup = (deps.save ?? saveInstallation)(target, original, updated, backupParent);
@@ -348,7 +349,9 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
     if (configMatchesOriginal && commandFilesUnchanged && skillFilesUnchanged && !skillFailureMayHaveBackupOrWrites && isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted)) {
       recoverFailedSuccessor(pending, original);
     } else {
-      errorOutput(`Configuration or command writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}.`);
+      errorOutput(
+        `Configuration, command, or preflight runtime writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}. Inspect or clean up ${preflightRuntime.folder} and resolve the pending receipt at ${receiptPath} before rerunning.`
+      );
     }
     throw err;
   }

@@ -22,6 +22,8 @@ export const preflightPlaceholder = '{{harness-preflight}}';
 export const preflightGuidePlaceholder = '{{harness-preflight-guide}}';
 /** Template token expanding to checkout location phrasing when using `defaultPreflightCommand`, else empty. */
 export const preflightLocationPlaceholder = '{{harness-preflight-location}}';
+/** Template token expanding to the installed-runtime `--version` handoff note when targeting an installed runtime, else empty. */
+export const preflightVersionNotePlaceholder = '{{harness-preflight-version-note}}';
 /** Preflight command used when no installed command is supplied (repository and non-OpenCode output). */
 export const defaultPreflightCommand = 'npm run harness:preflight --';
 /** Handoff guide location used when no installed preflight runtime command is supplied. */
@@ -64,6 +66,13 @@ export function installedPreflightLocation(command: string): string {
   return command === defaultPreflightCommand ? defaultPreflightLocation : '';
 }
 
+/** Installed-runtime `--version` relay note when targeting an installed runtime; empty for the checkout form. */
+export function installedPreflightVersionNote(command: string): string {
+  checkPreflightCommand(command);
+  if (command === defaultPreflightCommand) return '';
+  return ` (for an installed preflight runtime, consume Operator's relayed \`${command} --version\` output and confirm it matches the active install receipt's \`harnessVersion\` formatted as \`<version> (<commit>)\` plus \` (dirty)\` if dirty—version match only, while \`harness:doctor\` checks file integrity—with no harness checkout required; never run \`--version\` yourself)`;
+}
+
 /** Previous name of `installedPreflightCommand`, kept so existing callers keep working. Same function object. */
 export const openCodePreflightCommand = installedPreflightCommand;
 
@@ -101,11 +110,17 @@ export function substitutePreflightCommand(value: string, command: string): stri
   return value
     .split(preflightPlaceholder).join(command)
     .split(preflightGuidePlaceholder).join(installedPreflightGuide(command))
-    .split(preflightLocationPlaceholder).join(installedPreflightLocation(command));
+    .split(preflightLocationPlaceholder).join(installedPreflightLocation(command))
+    .split(preflightVersionNotePlaceholder).join(installedPreflightVersionNote(command));
 }
 
 function assertFilled(value: string, source: string): string {
-  if (value.includes(preflightPlaceholder) || value.includes(preflightGuidePlaceholder) || value.includes(preflightLocationPlaceholder)) {
+  if (
+    value.includes(preflightPlaceholder)
+    || value.includes(preflightGuidePlaceholder)
+    || value.includes(preflightLocationPlaceholder)
+    || value.includes(preflightVersionNotePlaceholder)
+  ) {
     throw new Error(`Unfilled preflight placeholder in ${source}`);
   }
   return value;

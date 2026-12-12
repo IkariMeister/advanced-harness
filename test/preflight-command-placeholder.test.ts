@@ -214,11 +214,17 @@ test('handoff roles receive the installed guide and --version while non-handoff 
   for (const role of nativeRoles) {
     const source = readFileSync(new URL(`../agents/${role}.md`, import.meta.url), 'utf8');
     if (handoffRoles.has(role)) {
-      assert.ok(source.includes(preflightPlaceholder), `${role} source uses command placeholder for --version or run`);
+      if (role === 'operator') {
+        assert.ok(source.includes(preflightPlaceholder), `${role} source uses command placeholder`);
+      }
       assert.ok(source.includes(preflightGuidePlaceholder), `${role} source uses guide placeholder`);
       assert.ok(installed[role].instructions.includes(`\`${installedRoot}/docs/preflight.md\``), `${role} installed instructions point to installed guide`);
       assert.ok(installed[role].instructions.includes(`\`${installedCommand} --version\``), `${role} installed instructions point to installed --version`);
       assert.ok(!installed[role].instructions.includes('confirmed harness checkout'), `${role} installed instructions drop checkout requirement`);
+      if (role !== 'operator') {
+        assert.ok(!defaults[role].instructions.includes('no harness checkout required'), `${role} default instructions omit installed-runtime note (R3-04)`);
+        assert.ok(!defaults[role].instructions.includes('runtime.json'), `${role} default instructions omit runtime.json (R3-04)`);
+      }
     } else {
       assert.ok(!source.includes(preflightPlaceholder), `${role} source has no preflight placeholder`);
       assert.ok(!source.includes(preflightGuidePlaceholder), `${role} source has no guide placeholder`);

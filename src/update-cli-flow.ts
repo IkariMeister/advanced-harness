@@ -701,7 +701,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       recoverFailedSuccessor(pending, original);
     } else {
       errorOutput(
-        `Configuration, command, or preflight runtime writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}.`
+        `Configuration, command, or preflight runtime writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}. Inspect or clean up ${preflightRuntime.folder} and resolve the pending receipt at ${receiptPath} before rerunning.`
       );
     }
     throw err;

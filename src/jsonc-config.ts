@@ -7,7 +7,7 @@ function object(value: unknown): value is Record<string, unknown> {
 }
 
 export function parseConfiguration(text: string, path: string): Record<string, unknown> {
-  if (text.startsWith('﻿')) text = text.slice(1);
+  if (text.startsWith('\uFEFF')) text = text.slice(1);
   const errors: ParseError[] = [];
   const options = { allowTrailingComma: true, disallowComments: false };
   const value: unknown = parse(text, errors, options);

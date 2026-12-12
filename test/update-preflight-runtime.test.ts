@@ -387,3 +387,29 @@ test('a partial runtime write failure before finalization retains pending recove
   assert.ok(failed.errors.some(line => line.includes('pending recovery evidence retained at')), failed.errors.join('\n'));
   assert.ok(readdirSync(fixture.recovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(fixture.recovery, file), 'utf8')).status === 'pending'));
 });
+
+test('deps.save throwing after runtime write in update-cli-flow retains pending recovery evidence and reports exact recovery steps (R3-01)', async t => {
+  const fixture = v2Install(t, released['v0.2.0']!);
+  const errors: string[] = [];
+  await assert.rejects(
+    runUpdateFlow({ scope: 'project', project: fixture.directory, checkRemote: false }, {
+      ask: async question => {
+        if (/^Update (?:lead|operator|reviewer|qa|external) system prompt/.test(question)) return 'yes';
+        if (question.startsWith('Choose new models')) return 'no';
+        if (question.startsWith('Type update')) return 'update';
+        return 'no';
+      },
+      output: () => {},
+      error: text => errors.push(text),
+      home: fixture.root,
+      recoveryDirectory: fixture.recovery,
+      runCommand: (_cmd, args) => args[0] === 'rev-parse' ? '1111222233334444' : '',
+      verify: async () => ({ ok: true, checks: [] } as never),
+      printReport: () => {},
+      save: () => { throw new Error('simulated save failure after runtime'); },
+    }),
+    /simulated save failure after runtime/
+  );
+  assert.ok(errors.some(line => line.includes('pending recovery evidence retained at') && line.includes('Inspect or clean up')), errors.join('\n'));
+  assert.ok(readdirSync(fixture.recovery).some(file => file.endsWith('.json') && JSON.parse(readFileSync(join(fixture.recovery, file), 'utf8')).status === 'pending'));
+});
