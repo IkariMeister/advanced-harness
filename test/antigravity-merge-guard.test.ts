@@ -103,7 +103,9 @@ test('evaluatePreToolUse produces correct Antigravity PreToolUse decision', () =
     ['read_file', 'C:\\Users\\dev\\.aws\\credentials'],
     ['read_file', '~/.config/gh/hosts.yml'],
     ['read_file', 'app/google-services.json'],
+    ['read_file', 'x.google-services.json'],
     ['read_file', 'local.properties'],
+    ['read_file', 'my-local.properties'],
     ['read_file', 'certs/server.pem'],
     ['read_file', 'certs/private.key'],
     ['read_file', 'app/upload.jks'],
@@ -177,6 +179,13 @@ test('standalone antigravity-merge-guard.mjs runs cleanly via node CLI', () => {
     });
     assert.equal(allowedFileRun.status, 0);
     assert.equal(JSON.parse(allowedFileRun.stdout.trim()).decision, 'allow');
+
+    const prefixedRun = spawnSync(process.execPath, [scriptPath], {
+      input: JSON.stringify({ toolCall: { name: 'read_file', args: { Path: 'release.signing.properties' } } }),
+      encoding: 'utf8',
+    });
+    assert.equal(prefixedRun.status, 0);
+    assert.equal(JSON.parse(prefixedRun.stdout.trim()).decision, 'deny');
 
     // 2. Test allow execution on stdin
     const allowPayload = {

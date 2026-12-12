@@ -328,7 +328,9 @@ test('installAntigravity writes the platform merge-guard hook command and doctor
     assert.equal(installed['gh-pr-merge-guard'].PreToolUse[0].hooks[0].command, expectedCommand);
 
     if (!spacedRoot) {
-      installed['gh-pr-merge-guard'].PreToolUse[0].hooks[0].command = `node ${guardPath}`;
+      for (const entry of installed['gh-pr-merge-guard'].PreToolUse) {
+        entry.hooks[0].command = `node ${guardPath}`;
+      }
       writeFileSync(hooksPath, JSON.stringify(installed, null, 2));
       const diagWindows = await diagnoseAntigravity({ project: tempProject, home: tempHome, platform: 'win32' });
       assert.equal(diagWindows.ok, true, diagWindows.issues.join('\n'));
@@ -1340,7 +1342,7 @@ test('diagnoseAntigravity warns on run_command-only hooks.json and stays clean o
   assert.equal(await runInstallerFlow({ scope: 'project', project: f.project, host: 'antigravity' }, f.deps), 0, f.errors.join('\n'));
 
   // Two-entry layout: no WARNING note
-  const healthy = await diagnoseAntigravity({ project: f.project, home: f.home });
+  const healthy = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'linux' });
   assert.equal(healthy.ok, true);
   assert.equal(healthy.notes.some(n => n.includes('missing the file-tool')), false);
 
@@ -1353,7 +1355,7 @@ test('diagnoseAntigravity warns on run_command-only hooks.json and stays clean o
       PreToolUse: [{ matcher: 'run_command', hooks: [{ type: 'command', command: `node "${scriptPath}"`, timeout: 10 }] }],
     },
   }));
-  const legacy = await diagnoseAntigravity({ project: f.project, home: f.home });
+  const legacy = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'linux' });
   assert.equal(legacy.ok, true);
   assert.equal(legacy.notes.some(n => n.startsWith('WARNING:') && n.includes('missing the file-tool')), true);
 
@@ -1367,7 +1369,7 @@ test('diagnoseAntigravity warns on run_command-only hooks.json and stays clean o
       ],
     },
   }));
-  const unrelated = await diagnoseAntigravity({ project: f.project, home: f.home });
+  const unrelated = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'linux' });
   assert.equal(unrelated.ok, true);
   assert.equal(unrelated.notes.some(n => n.startsWith('WARNING:') && n.includes('missing the file-tool')), true);
 });

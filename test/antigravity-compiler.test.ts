@@ -290,7 +290,10 @@ test('mergeAntigravityHooksConfig upgrades the legacy quoted guard without prior
     },
   });
   const mergedUnquoted = mergeAntigravityHooksConfig(unquotedLegacy, guardPath, undefined, 'win32');
+  assert.equal(mergedUnquoted['gh-pr-merge-guard']?.PreToolUse?.[0]?.hooks[0]?.command, `node ${guardPath}`);
   assert.equal(mergedUnquoted['gh-pr-merge-guard']?.PreToolUse?.[1]?.matcher, 'read_file|write_file|edit_file');
+  const foreignUnquoted = unquotedLegacy.replace('antigravity-merge-guard.mjs', 'someone-else.mjs');
+  assert.throws(() => mergeAntigravityHooksConfig(foreignUnquoted, guardPath, undefined, 'win32'), /Conflicting unowned/);
   assert.ok(merged['other-hook']);
 
   // A quoted command for a different script is still an unowned conflict
