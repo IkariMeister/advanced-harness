@@ -212,8 +212,8 @@ test('mapping is a pure function of the policy and never mutates role definition
   assert.equal(JSON.stringify(definitions), before);
 });
 
-test('skill.load does not alter tools or disallowedTools and adds a dedicated unsupported disclosure on the five scoped roles only', () => {
-  const skillScopedRoles = new Set(['lead', 'planner', 'implementer', 'reviewer', 'qa']);
+test('skill.load does not alter tools or disallowedTools and adds a dedicated unsupported disclosure on the six scoped roles only', () => {
+  const skillScopedRoles = new Set(['lead', 'planner', 'implementer', 'reviewer', 'qa', 'external']);
   for (const role of nativeRoles) {
     const policy = definitions[role].deployment.opencode.policy;
     const withoutSkills: CapabilityPolicy = { ...policy, rules: policy.rules.filter(rule => rule.capability !== 'skill.load') };

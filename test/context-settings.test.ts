@@ -35,6 +35,7 @@ test('tracked root project settings are the validated portable Node.js harness p
     additionalChecks: [
       { name: 'typecheck', command: 'npm run typecheck' },
       { name: 'docs-check', command: 'npm run docs:check' },
+      { name: 'knowledge-check', command: 'npm run knowledge:check' },
     ],
     device: { preference: 'ask' },
     worktreeDirectory: '$HOME/Projects/advanced-harness-worktrees',
