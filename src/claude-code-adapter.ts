@@ -122,6 +122,18 @@ export interface ClaudeCodeDeploymentItem {
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 const canonical = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
 const readIfExists = (path: string): string | undefined => existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+const deployStatusLabel = (status: ClaudeCodeDeploymentItem['status']): string => status === 'new'
+  ? 'new'
+  : status === 'current'
+  ? 'current (up to date)'
+  : status === 'outdated'
+  ? 'update'
+  : 'customized/unowned';
+/** The External MCP and allow-rule summary lines (#292); the labels say whether the values are requested or applied. */
+const claudeMcpSummaryLines = (selection: ClaudeMcpSelection, labels: { external: string; allow: string }): [string, string] => [
+  `${labels.external}: ${selection.servers.length ? selection.servers.map(claudeMcpToolEntry).join(', ') : 'none (no MCP server selected)'}`,
+  `${labels.allow}: ${selection.allow.length ? selection.allow.join(', ') : 'none'}`,
+];
 
 /**
  * Where the harness files live. Project scope uses <project>/CLAUDE.md and <project>/.claude;
@@ -441,8 +453,14 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   }
   output('\nModel assignments (availability unverified):');
   for (const role of nativeRoles) output(`  ${role}: ${models[role]}`);
-  output(`\nExternal MCP (normalized): ${mcpSelection.servers.length ? mcpSelection.servers.map(claudeMcpToolEntry).join(', ') : 'none (no MCP server selected)'}`);
-  output(`MCP allow rules (permissions.allow): ${mcpSelection.allow.length ? mcpSelection.allow.join(', ') : 'none'}`);
+  const externalPath = canonical(join(target.claudeDirectory, 'agents', 'external.md'));
+  // The external.md overwrite decision is still open when its file is customized and the MCP selection changes (#292).
+  const mcpDecisionPending = mcpChanged && plan.files.some(f => f.status === 'customized' && canonical(f.absolutePath) === externalPath);
+  const [externalMcpLine, allowRulesLine] = claudeMcpSummaryLines(mcpSelection, mcpDecisionPending
+    ? { external: 'External MCP (requested; depends on the external.md overwrite decision)', allow: 'MCP allow rules (requested)' }
+    : { external: 'External MCP (normalized)', allow: 'MCP allow rules (permissions.allow)' });
+  output(`\n${externalMcpLine}`);
+  output(allowRulesLine);
 
   if (scope === 'project' && !existsSync(join(project!, 'AGENTS.md'))) {
     output('Warning: AGENTS.md was not found in this project. The @AGENTS.md reference in CLAUDE.md will add nothing until it exists.');
@@ -450,18 +468,10 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
 
   const selectedFilesToWrite: ClaudeCodeDeploymentItem[] = [];
   const selectedSkills = new Set<string>();
-  const externalPath = canonical(join(target.claudeDirectory, 'agents', 'external.md'));
   let externalKept = false;
   output('\nFiles to deploy:');
   for (const f of plan.files) {
-    const statusLabel = f.status === 'new'
-      ? 'new'
-      : f.status === 'current'
-      ? 'current (up to date)'
-      : f.status === 'outdated'
-      ? 'update'
-      : 'customized/unowned';
-    output(`  ${f.relativePath} (${statusLabel})`);
+    output(`  ${f.relativePath} (${deployStatusLabel(f.status)})`);
 
     if (f.status === 'new' || f.status === 'outdated') {
       selectedFilesToWrite.push(f);
@@ -486,6 +496,19 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     selectedFilesToWrite.length = 0;
     for (const f of plan.files) {
       if (f.status === 'new' || f.status === 'outdated' || (f.status === 'customized' && acceptedCustomized.has(canonical(f.absolutePath)))) selectedFilesToWrite.push(f);
+    }
+  }
+  if (mcpDecisionPending) {
+    // The early lines were labelled requested; show what is applied now that the external.md decision is made (#292).
+    const [appliedMcpLine, appliedAllowLine] = claudeMcpSummaryLines(mcpSelection, {
+      external: 'External MCP applied (normalized)',
+      allow: 'MCP allow rules applied (permissions.allow)',
+    });
+    output(`\n${appliedMcpLine}`);
+    output(appliedAllowLine);
+    if (externalKept) {
+      output('\nFiles to deploy (revised after keeping external.md):');
+      for (const f of plan.files) output(`  ${f.relativePath} (${deployStatusLabel(f.status)})`);
     }
   }
   output('\nReusable procedure skills:');

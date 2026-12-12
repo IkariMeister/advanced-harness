@@ -1160,6 +1160,9 @@ test('MCP selection: a selected server reaches External only, with typed read-on
   const h = harness(t, mcpAnswers('mcp__github__', 'mcp__github__get_*'));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   assert.ok(h.output.some(line => line.includes('External MCP (normalized): mcp__github__*')), h.output.join('\n'));
+  assert.ok(h.output.some(line => line.includes('MCP allow rules (permissions.allow): mcp__github__get_*')), h.output.join('\n'));
+  // Without a customized external.md the summary is final: no requested, applied, or revised labels (#292).
+  assert.equal(h.output.some(line => /External MCP \(requested|MCP allow rules \(requested|External MCP applied|MCP allow rules applied|revised after keeping external\.md/.test(line)), false, h.output.join('\n'));
   assert.ok(externalTools(h).split(', ').includes('mcp__github__*'));
   for (const role of nativeRoles.filter(role => role !== 'external')) {
     const meta = frontmatterOf(readFileSync(join(h.project, '.claude', 'agents', `${role}.md`), 'utf8'));
@@ -1413,19 +1416,36 @@ test('PR-F2c: entries and rules the installer rejects are reported as malformed,
 });
 
 test('PR-F3: declining the overwrite of a customized external.md keeps the installed selection in settings.json, CLAUDE.md, and the receipt', async t => {
-  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*'));
+  // The answer is swapped between the two installs; the first install runs with the github selection.
+  let answer: Answer = mcpAnswers('github', 'mcp__github__get_*');
+  const h = harness(t, (question, suggested) => answer(question, suggested));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   const customized = `${readFileSync(externalFilePath(h), 'utf8')}\nTeam addition.\n`;
   writeFileSync(externalFilePath(h), customized);
-  const run = await runWith(h, question => {
+  let requestedBeforePrompt = false;
+  answer = question => {
     if (question.startsWith('External MCP server names')) return 'jira';
     if (question.startsWith('Read-only MCP allow rules')) return 'mcp__jira__search*';
-    if (question.startsWith('Overwrite customized/unowned file .claude/agents/external.md')) return 'no';
+    if (question.startsWith('Overwrite customized/unowned file .claude/agents/external.md')) {
+      // The requested-label lines must already be on screen when the overwrite decision is asked (#292).
+      requestedBeforePrompt = h.output.some(line => line.includes('External MCP (requested; depends on the external.md overwrite decision): mcp__jira__*'))
+        && h.output.some(line => line.includes('MCP allow rules (requested): mcp__jira__search*'));
+      return 'no';
+    }
     if (modelPrompt(question) === 'planner') return 'haiku';
     return question.startsWith('Type yes') ? 'yes' : '';
-  });
-  assert.equal(run.status, 0, run.errors.join('\n'));
-  assert.ok(run.output.some(line => /MCP selection was not applied because external\.md was kept/.test(line)), run.output.join('\n'));
+  };
+  const outputStart = h.output.length;
+  const status = await install(h);
+  const run = h.output.slice(outputStart);
+  assert.equal(status, 0, h.errors.join('\n'));
+  assert.equal(requestedBeforePrompt, true, 'the requested selection is printed before the overwrite prompt');
+  assert.ok(run.some(line => /MCP selection was not applied because external\.md was kept/.test(line)), run.join('\n'));
+  assert.ok(run.some(line => line.includes('External MCP applied (normalized): mcp__github__*')), run.join('\n'));
+  assert.ok(run.some(line => line.includes('MCP allow rules applied (permissions.allow): mcp__github__get_*')), run.join('\n'));
+  assert.ok(run.some(line => line.includes('Files to deploy (revised after keeping external.md):')), run.join('\n'));
+  // The unlabelled normalized summary lines are never printed in this run (#292); each output entry may start with "\n".
+  assert.equal(run.some(line => /^\n?(External MCP \(normalized\)|MCP allow rules \(permissions\.allow\))/.test(line)), false, run.join('\n'));
   assert.equal(readFileSync(externalFilePath(h), 'utf8'), customized, 'external.md is kept');
   assert.deepEqual(settingsOf(h).permissions.allow, ['mcp__github__get_*'], 'settings.json keeps the prior allow rules');
   const memory = readFileSync(join(h.project, 'CLAUDE.md'), 'utf8');
@@ -1435,6 +1455,41 @@ test('PR-F3: declining the overwrite of a customized external.md keeps the insta
   const head = discoverReceiptChain(h.recovery, mcpSettingsPath(h), 'claude-code').head;
   assert.equal(head?.receipt.version, 3);
   assert.deepEqual(head?.receipt.version === 3 ? head.receipt.claudeMcp : undefined, { servers: ['github'], allow: ['mcp__github__get_*'] });
+});
+
+test('PR-F3b: accepting the overwrite of a customized external.md applies the requested selection with no revised list or not-applied line (#292)', async t => {
+  let answer: Answer = mcpAnswers('github', 'mcp__github__get_*');
+  const h = harness(t, (question, suggested) => answer(question, suggested));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  writeFileSync(externalFilePath(h), `${readFileSync(externalFilePath(h), 'utf8')}\nTeam addition.\n`);
+  let requestedBeforePrompt = false;
+  answer = question => {
+    if (question.startsWith('External MCP server names')) return 'jira';
+    if (question.startsWith('Read-only MCP allow rules')) return 'mcp__jira__search*';
+    if (question.startsWith('Overwrite customized/unowned file .claude/agents/external.md')) {
+      // The requested-label lines must already be on screen when the overwrite decision is asked (#292).
+      requestedBeforePrompt = h.output.some(line => line.includes('External MCP (requested; depends on the external.md overwrite decision): mcp__jira__*'))
+        && h.output.some(line => line.includes('MCP allow rules (requested): mcp__jira__search*'));
+      return 'yes';
+    }
+    return question.startsWith('Type yes') ? 'yes' : '';
+  };
+  const outputStart = h.output.length;
+  const status = await install(h);
+  const run = h.output.slice(outputStart);
+  assert.equal(status, 0, h.errors.join('\n'));
+  assert.equal(requestedBeforePrompt, true, 'the requested selection is printed before the overwrite prompt');
+  assert.ok(run.some(line => line.includes('External MCP applied (normalized): mcp__jira__*')), run.join('\n'));
+  assert.ok(run.some(line => line.includes('MCP allow rules applied (permissions.allow): mcp__jira__search*')), run.join('\n'));
+  assert.equal(run.some(line => line.includes('revised after keeping external.md')), false, run.join('\n'));
+  assert.equal(run.some(line => /MCP selection was not applied/.test(line)), false, run.join('\n'));
+  // The unlabelled normalized summary lines are never printed in this run (#292); each output entry may start with "\n".
+  assert.equal(run.some(line => /^\n?(External MCP \(normalized\)|MCP allow rules \(permissions\.allow\))/.test(line)), false, run.join('\n'));
+  assert.equal(readFileSync(externalFilePath(h), 'utf8').includes('Team addition.'), false, 'external.md is overwritten');
+  assert.ok(externalTools(h).includes('mcp__jira__*') && !externalTools(h).includes('mcp__github__'), 'External tools take the requested selection');
+  assert.deepEqual(settingsOf(h).permissions.allow, ['mcp__jira__search*']);
+  const head = discoverReceiptChain(h.recovery, mcpSettingsPath(h), 'claude-code').head;
+  assert.deepEqual(head?.receipt.version === 3 ? head.receipt.claudeMcp : undefined, { servers: ['jira'], allow: ['mcp__jira__search*'] });
 });
 
 test('R2-02: declining overwrite of customized external.md while changing MCP keeps the installed preflight command on regenerated roles', async t => {

@@ -13,6 +13,7 @@ version between releases.
   - Disclosed `skill.load` as unmapped/unverified on Claude Code (`tools`/`disallowedTools` unchanged, `roleExposure` remains `advisory`).
   - Updated OpenCode permission reconciliation so `native:` non-guardrail rules insert before security guardrails; overlapping non-fallback custom rules placed after guardrails (or in `[insertAt, bound)`) now fail closed with a `last-match` conflict on update until removed, narrowed, or placed before guardrails where compatible (see [installation](docs/installation.md#safe-harness-update-workflow) and [SECURITY.md](SECURITY.md#security-guardrails)); upgrade existing installs with `npm run harness:update`.
   - Enabled Agent E2E journey J3 and retired J3a in `e2e/opencode-journeys.e2e.ts` (see [docs/agent-e2e.md](docs/agent-e2e.md)).
+- Claude Code installer summary order (#292): when a customized `external.md` is present and the MCP selection changes, the early summary labels the MCP values as requested until the overwrite decision is made, then prints the applied selection (and a revised file list when `external.md` is kept). Files, receipts, and prompts are unchanged.
 
 ### Added
 
