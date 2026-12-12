@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempRoot } from './temp-directory.ts';
@@ -1331,6 +1331,53 @@ test('global Antigravity lifecycle covers tiers, doctor, customized agent preser
     assert.equal(readFileSync(preExistingAgent, 'utf8'), userResearcherContent, 'pre-existing unowned agent preserved on uninstall');
     assert.equal(readFileSync(unrelatedAgent, 'utf8'), '# user own agent\n', 'unrelated user agent preserved on uninstall');
   } finally {
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('diagnoseAntigravity warns when combined always-on rules approach or exceed 20,000-token defaultRulesBudget', async () => {
+  const tempProject = makeTempRoot('ag-budget-proj-');
+  const tempHome = makeTempRoot('ag-budget-home-');
+  try {
+    mkdirSync(join(tempProject, '.agents', 'rules'), { recursive: true });
+    writeFileSync(join(tempProject, '.agents', 'rules', 'advanced-harness-lead.md'), '# Lead rule\n', 'utf8');
+    writeFileSync(join(tempProject, 'AGENTS.md'), 'a'.repeat(4_000), 'utf8');
+
+    const underBudget = await diagnoseAntigravity({ project: tempProject, home: tempHome, scope: 'project' });
+    assert.equal(underBudget.warnings, undefined);
+
+    // ~16,250 estimated tokens (approaching 20,000-token budget)
+    writeFileSync(join(tempProject, 'AGENTS.md'), 'a'.repeat(65_000), 'utf8');
+    const approaching = await diagnoseAntigravity({ project: tempProject, home: tempHome, scope: 'project' });
+    assert.equal(approaching.warnings?.length, 1);
+    assert.match(approaching.warnings?.[0] ?? '', /approach Antigravity's 20,000-token defaultRulesBudget/);
+
+    // >20,000 estimated tokens across AGENTS.md + GEMINI.md (exceeding budget)
+    writeFileSync(join(tempProject, 'GEMINI.md'), 'b'.repeat(20_000), 'utf8');
+    const overBudget = await diagnoseAntigravity({ project: tempProject, home: tempHome, scope: 'project' });
+    assert.equal(overBudget.warnings?.length, 1);
+    assert.match(overBudget.warnings?.[0] ?? '', /exceed Antigravity's 20,000-token defaultRulesBudget/);
+
+    // Non-directory .agents/rules reports incomplete budget estimate without aborting diagnosis
+    rmSync(join(tempProject, '.agents', 'rules'), { recursive: true, force: true });
+    writeFileSync(join(tempProject, '.agents', 'rules'), 'not a directory', 'utf8');
+    writeFileSync(join(tempProject, 'AGENTS.md'), 'a'.repeat(1_000), 'utf8');
+    rmSync(join(tempProject, 'GEMINI.md'), { force: true });
+    const incompleteDiag = await diagnoseAntigravity({ project: tempProject, home: tempHome, scope: 'project' });
+    assert.equal(incompleteDiag.ok, false);
+    assert.ok(incompleteDiag.issues.length > 0);
+    assert.equal(incompleteDiag.warnings?.length, 1);
+    assert.match(incompleteDiag.warnings?.[0] ?? '', /incomplete/i);
+
+    // Broken symlink in .agents/rules/ marks budget estimate incomplete
+    rmSync(join(tempProject, '.agents', 'rules'), { force: true });
+    mkdirSync(join(tempProject, '.agents', 'rules'), { recursive: true });
+    symlinkSync(join(tempProject, 'missing-target.md'), join(tempProject, '.agents', 'rules', 'broken.md'));
+    const brokenSymlinkDiag = await diagnoseAntigravity({ project: tempProject, home: tempHome, scope: 'project' });
+    assert.equal(brokenSymlinkDiag.warnings?.length, 1);
+    assert.match(brokenSymlinkDiag.warnings?.[0] ?? '', /incomplete/i);
+  } finally {
+    rmSync(tempProject, { recursive: true, force: true });
     rmSync(tempHome, { recursive: true, force: true });
   }
 });

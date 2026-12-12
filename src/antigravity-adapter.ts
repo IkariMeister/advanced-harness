@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -70,6 +70,7 @@ export interface AntigravityAdapterInstallOptions {
 export interface AntigravityDoctorResult {
   ok: boolean;
   issues: string[];
+  warnings?: string[];
   notes: string[];
 }
 
@@ -760,8 +761,81 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   return 0;
 }
 
+const ANTIGRAVITY_RULES_TOKEN_BUDGET = 20_000;
+const ANTIGRAVITY_RULES_WARN_THRESHOLD = 16_000;
+const ANTIGRAVITY_BYTES_PER_TOKEN = 4;
+
+/**
+ * Estimates combined always-on rule size against Antigravity's 20,000-token defaultRulesBudget
+ * without modifying files or making network calls.
+ */
+function checkAntigravityRulesBudget(options: {
+  project?: string | undefined;
+  globalDir: string;
+  scope?: 'global' | 'project' | undefined;
+}): string | undefined {
+  const candidates: Array<{ path: string; optional: boolean }> = [];
+  let incomplete = false;
+
+  const isEnoent = (err: unknown): boolean =>
+    typeof err === 'object' && err !== null && 'code' in err && (err as { code?: unknown }).code === 'ENOENT';
+
+  const collectRulesDir = (rulesDir: string) => {
+    try {
+      for (const entry of readdirSync(rulesDir).sort()) {
+        if (entry.endsWith('.md')) candidates.push({ path: join(rulesDir, entry), optional: false });
+      }
+    } catch (err) {
+      if (!isEnoent(err)) incomplete = true;
+    }
+  };
+
+  if (options.project && options.scope !== 'global') {
+    candidates.push(
+      { path: join(options.project, 'AGENTS.md'), optional: true },
+      { path: join(options.project, 'GEMINI.md'), optional: true },
+    );
+    collectRulesDir(join(options.project, '.agents', 'rules'));
+  }
+  if (options.scope !== 'project') {
+    collectRulesDir(join(options.globalDir, 'rules'));
+  }
+
+  let totalBytes = 0;
+  let fileCount = 0;
+  for (const { path: filePath, optional } of candidates) {
+    try {
+      const stat = statSync(filePath);
+      if (!stat.isFile()) continue;
+      totalBytes += stat.size;
+      fileCount += 1;
+    } catch (err) {
+      if (!optional || !isEnoent(err)) incomplete = true;
+    }
+  }
+
+  if (fileCount === 0) {
+    return incomplete
+      ? 'Aggregate always-on rules budget estimate is incomplete because one or more rule paths could not be inspected.'
+      : undefined;
+  }
+  const estimatedTokens = Math.ceil(totalBytes / ANTIGRAVITY_BYTES_PER_TOKEN);
+  const incompleteSuffix = incomplete ? ' (estimate is incomplete because one or more rule paths could not be inspected)' : '';
+  if (estimatedTokens >= ANTIGRAVITY_RULES_TOKEN_BUDGET) {
+    return `Combined always-on rules (~${estimatedTokens.toLocaleString('en-US')} estimated tokens across ${fileCount} file(s), ${totalBytes.toLocaleString('en-US')} bytes) exceed Antigravity's 20,000-token defaultRulesBudget${incompleteSuffix}; over-budget rules may be demoted to file-path pointers.`;
+  }
+  if (estimatedTokens >= ANTIGRAVITY_RULES_WARN_THRESHOLD) {
+    return `Combined always-on rules (~${estimatedTokens.toLocaleString('en-US')} estimated tokens across ${fileCount} file(s), ${totalBytes.toLocaleString('en-US')} bytes) approach Antigravity's 20,000-token defaultRulesBudget${incompleteSuffix}; over-budget rules may be demoted to file-path pointers.`;
+  }
+  if (incomplete) {
+    return 'Aggregate always-on rules budget estimate is incomplete because one or more rule paths could not be inspected.';
+  }
+  return undefined;
+}
+
 export async function diagnoseAntigravity(options: { project?: string | undefined; globalDirectory?: string | undefined; home?: string | undefined; platform?: NodeJS.Platform | undefined; scope?: 'global' | 'project' | undefined }): Promise<AntigravityDoctorResult> {
   const issues: string[] = [];
+  const warnings: string[] = [];
   const notes: string[] = [];
   const platform = options.platform ?? process.platform;
   const home = options.home ?? process.env.USERPROFILE ?? process.env.HOME ?? '';
@@ -972,6 +1046,9 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
     }
   }
 
+  const budgetWarning = checkAntigravityRulesBudget({ project, globalDir, scope: options.scope });
+  if (budgetWarning) warnings.push(budgetWarning);
+
   notes.push('Declarative subagent tool allowlists and role boundaries are unverified until tested live in Antigravity.');
   notes.push('PreToolUse hook guards direct run_command calls; subshells, aliases, or separate processes are not sandboxed.');
   notes.push('Interactive skill execution and hook enforcement are unverified until tested live in TUI.');
@@ -979,6 +1056,7 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
   return {
     ok: issues.length === 0,
     issues,
+    ...(warnings.length ? { warnings } : {}),
     notes,
   };
 }
