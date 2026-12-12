@@ -131,7 +131,8 @@ export function installedAntigravityTiers(scope: 'project' | 'global', projectRo
 
 /**
  * Asks for an explicit runtime tier per child role. Enter keeps the shown default (installed, else preset).
- * Antigravity binds tiers, not exact models, and exposes no model catalog to this harness.
+ * The harness configures tiers; exact-ID Antigravity host acceptance and routing are unverified.
+ * No model catalog is exposed to this harness.
  */
 export async function askAntigravityTiers(defaults: Record<NativeRole, AntigravityTier>, ask: Ask, output: (message: string) => void): Promise<Record<NativeRole, AntigravityTier>> {
   output('\nAntigravity child role tiers. Exact per-role model binding and model discovery are unsupported; the tier sets only the declarative subagent model tier.');
@@ -531,7 +532,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   if (nativeRoles.some(role => tiers[role] !== plan.tiers[role])) {
     plan = planAntigravityDeployment(scope, project, home, agentsDir, commandsDir, priorManagedFiles, tiers, preflightRuntime.command);
   }
-  output('\nRole tiers (tier only; exact model and availability unverified):');
+  output('\nRole tiers (harness-configured tiers; exact-ID Antigravity host acceptance and routing unverified):');
   for (const role of nativeRoles) output(`  ${role}: ${tiers[role]}${role === 'lead' ? ' (session model)' : ''}`);
 
   const selectedFilesToWrite: AntigravityDeploymentItem[] = [];
@@ -604,7 +605,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   if (preferenceSkillCollisions.length) throw new Error(`Antigravity preference paths overlap canonical procedure skills: ${preferenceSkillCollisions.join(', ')}.`);
   output('\nDesired model preference preview (labels only; no runtime assignment or access verification):');
   for (const role of nativeRoles) {
-    output(`  ${role} (runtime tier ${tiers[role]}, not changed by preferences): ${preferencePlan.preferences.preferences[role] ?? 'unconfigured'}`);
+    output(`  ${role} (harness-configured tier ${tiers[role]}, not changed by preferences; exact-ID host acceptance and routing unverified): ${preferencePlan.preferences.preferences[role] ?? 'unconfigured'}`);
   }
   output('Preference files to update:');
   if (preferencePlan.writes.length) preferencePlan.writes.forEach(file => output(`  ${file.path} (${file.currentContent === undefined ? 'new' : 'update'}${file.currentContent === undefined ? '' : `; private before-state backup under ${backupParent}`})`));
