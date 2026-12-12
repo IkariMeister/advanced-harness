@@ -24,3 +24,17 @@ To roll back generated content, remove or regenerate the four files under
 `knowledge/`. Do not revert or alter canonical source documents as part of bundle
 rollback. The generator derives provenance from Git at runtime rather than storing
 revision hashes in code.
+
+## Consuming the bundle
+
+Start at `knowledge/index.md` to discover the projected resources and their types
+(`glossary`, `architecture-decision`, and `workflow`). Each resource carries
+`status: draft` and a revision-pinned `sources[].resource` permalink back to its
+canonical source in `docs/`.
+
+When reading the bundle, distinguish the current workflow
+(`knowledge/workflows/opencode-native-workflow.md`, `type: workflow`) from the
+Proposed architecture decision (`knowledge/architecture/0003-multi-methodology-development-architecture.md`,
+`type: architecture-decision`, which remains Proposed pending its pilot). Canonical
+documents under `docs/` remain authoritative. Run `npm run knowledge:check` to
+verify OKF v0.2 conformance and reproducible generation against `HEAD`.
