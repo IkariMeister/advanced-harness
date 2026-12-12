@@ -11,7 +11,7 @@ import { compileWorkflowArtifacts, workflowCommandIds } from '../src/workflow-co
 import { applyProcedureFiles, canonicalProcedurePath, mergeProcedureManagedEvidence, planProcedureDeployment, procedureManagedEvidence } from '../src/procedure-deployment.ts';
 import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, writePendingSuccessor } from '../src/receipt-lineage.ts';
 import { assertNoForeignManagedFileClaims } from '../src/procedure-deployment.ts';
-import { writeFileSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 
 const source = new URL('../skills/meeting-task-extraction/', import.meta.url);
 const hosts: ProcedureSkillHost[] = ['opencode', 'claude-code', 'antigravity', 'codex'];
@@ -339,8 +339,14 @@ test('procedure selection, predecessor lookup, evidence, and execution share pla
   assert.equal(selected.has(canonicalProcedurePath(next[0]!.path)), true);
   assert.deepEqual(procedureManagedEvidence(next, selected), []);
   if (process.platform !== 'win32') {
+    const caseInsensitiveFilesystem = existsSync(join(root, '.opencode', 'skills', 'caseskill', 'SKILL.md'));
     const differentlyCased = planProcedureDeployment([{ ...artifact[0]!, relativePath: '.opencode/skills/caseskill/SKILL.md' }], root, evidence);
-    assert.equal(differentlyCased[0]!.status, 'new');
+    if (caseInsensitiveFilesystem) {
+      t.diagnostic('Case-insensitive filesystem: differently-cased path resolves to the deployed file, so status is asserted as current; ownership is still asserted as not owned.');
+      assert.equal(differentlyCased[0]!.status, 'current');
+    } else {
+      assert.equal(differentlyCased[0]!.status, 'new');
+    }
     assert.equal(differentlyCased[0]!.owned, false);
   }
 });
