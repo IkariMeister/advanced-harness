@@ -1334,3 +1334,31 @@ test('global Antigravity lifecycle covers tiers, doctor, customized agent preser
     rmSync(tempHome, { recursive: true, force: true });
   }
 });
+
+test('diagnoseAntigravity warns when combined always-on rules approach or exceed 20,000-token defaultRulesBudget', async () => {
+  const tempProject = makeTempRoot('ag-budget-proj-');
+  const tempHome = makeTempRoot('ag-budget-home-');
+  try {
+    mkdirSync(join(tempProject, '.agents', 'rules'), { recursive: true });
+    writeFileSync(join(tempProject, '.agents', 'rules', 'advanced-harness-lead.md'), '# Lead rule\n', 'utf8');
+    writeFileSync(join(tempProject, 'AGENTS.md'), 'a'.repeat(4_000), 'utf8');
+
+    const underBudget = await diagnoseAntigravity({ project: tempProject, home: tempHome, scope: 'project' });
+    assert.equal(underBudget.warnings, undefined);
+
+    // ~16,250 estimated tokens (approaching 20,000-token budget)
+    writeFileSync(join(tempProject, 'AGENTS.md'), 'a'.repeat(65_000), 'utf8');
+    const approaching = await diagnoseAntigravity({ project: tempProject, home: tempHome, scope: 'project' });
+    assert.equal(approaching.warnings?.length, 1);
+    assert.match(approaching.warnings?.[0] ?? '', /approach Antigravity's 20,000-token defaultRulesBudget/);
+
+    // >20,000 estimated tokens across AGENTS.md + GEMINI.md (exceeding budget)
+    writeFileSync(join(tempProject, 'GEMINI.md'), 'b'.repeat(20_000), 'utf8');
+    const overBudget = await diagnoseAntigravity({ project: tempProject, home: tempHome, scope: 'project' });
+    assert.equal(overBudget.warnings?.length, 1);
+    assert.match(overBudget.warnings?.[0] ?? '', /exceed Antigravity's 20,000-token defaultRulesBudget/);
+  } finally {
+    rmSync(tempProject, { recursive: true, force: true });
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
