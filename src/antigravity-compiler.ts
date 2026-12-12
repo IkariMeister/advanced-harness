@@ -388,19 +388,42 @@ export function compileAntigravityHooks(
  * The quoted hook command written by earlier harness versions; treated as owned on update.
  */
 function compileLegacyAntigravityHooks(guardScriptPath: string): AntigravityHookConfig {
-  return buildAntigravityGuardHooks(`node "${guardScriptPath}"`, 'run_command');
-}
-
-function buildAntigravityGuardHooks(
-  command: string,
-  matcher = 'run_command|read_file|write_file|edit_file'
-): AntigravityHookConfig {
   return {
     'gh-pr-merge-guard': {
       enabled: true,
       PreToolUse: [
         {
-          matcher,
+          matcher: 'run_command',
+          hooks: [
+            {
+              type: 'command',
+              command: `node "${guardScriptPath}"`,
+              timeout: 10,
+            },
+          ],
+        },
+      ],
+    },
+  };
+}
+
+function buildAntigravityGuardHooks(command: string): AntigravityHookConfig {
+  return {
+    'gh-pr-merge-guard': {
+      enabled: true,
+      PreToolUse: [
+        {
+          matcher: 'run_command',
+          hooks: [
+            {
+              type: 'command',
+              command,
+              timeout: 10,
+            },
+          ],
+        },
+        {
+          matcher: 'read_file|write_file|edit_file',
           hooks: [
             {
               type: 'command',
