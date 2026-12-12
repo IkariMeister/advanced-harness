@@ -1,8 +1,8 @@
 # ADR: External `* -> ask` Default for User-Installed MCP Servers
 
-**Status:** Proposed
-**Date:** 2026-12-12
-**Project:** Advanced Harness
+**Status:** Proposed\
+**Date:** 2026-12-12\
+**Project:** Advanced Harness\
 **Decision scope:** `agents/external.md`, `src/capability-policy.ts`, `src/security-guardrails.ts`
 
 ## Context
@@ -18,11 +18,11 @@ In OpenCode, MCP tool names are prefixed by the user's configured server key (fo
 
 ## Considered Options
 
-### Option 1: Keep `* -> deny` and hardcode more MCP prefixes
+### A. Keep `* -> deny` and hardcode more MCP prefixes
 
 Fails for arbitrary user-configured MCP server names and requires ongoing harness updates.
 
-### Option 2: Set `* -> ask` on `external` with explicit `deny` for `edit`, `subagent`, and `skill`
+### B. Set `* -> ask` on `external` with explicit `deny` for `edit`, `subagent`, and `skill`
 
 Prompts for unlisted MCP servers while keeping restricted capabilities denied.
 
@@ -35,16 +35,16 @@ Prompts for unlisted MCP servers while keeping restricted capabilities denied.
 
 ## Consequences
 
-### Positive
+**Positive:**
 
 - User-installed MCP servers prompt with `ask` on `external` without requiring a harness update.
 - `edit`, `subagent` delegation, and unlisted `skill` loads remain `deny` on `external` under ordered-last-match.
 
-### Negative
+**Negative:**
 
 - **Trade-off:** Every unlisted tool on `external`, including `question`, other built-in tools, and any user-installed MCP server's tools, now prompts (`ask`) instead of being denied.
 
-### Neutral
+**Neutral:**
 
 - `external_directory` remains `ask` rather than `deny` so External can request external-directory access when explicitly approved by the user.
 - Because `edit * -> deny` makes `edit` unreachable on `external`, `openCodeGuardrailRules` no longer appends redundant sensitive-path `edit` guardrails to `external`.

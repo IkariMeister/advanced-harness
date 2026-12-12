@@ -451,7 +451,7 @@ test('skill.load normalizes, lowers, rejects mismatched bindings, and scopes ski
 
 test('mcp.tool capability mapping is restricted to external and rejects malformed or reserved patterns', () => {
   const reserved = ['read', 'glob', 'grep', 'edit', 'external_directory', 'shell', 'question', 'subagent', 'webfetch', 'websearch', 'execute', 'skill'];
-  for (const bad of ['_*', 'a*b', '', ...reserved.map(k => `${k}*`)]) {
+  for (const bad of ['_*', 'a*b', '', 'e*', 'su*', ...reserved.map(k => `${k}*`)]) {
     const res = normalizeOpenCodePolicy('external', [{ action: bad, resource: '*', effect: 'ask' }]);
     assert.equal(res.diagnostics[0]?.code, 'unknown-capability', `expected unknown-capability for ${JSON.stringify(bad)}`);
   }
@@ -460,7 +460,7 @@ test('mcp.tool capability mapping is restricted to external and rejects malforme
     resolution: 'ordered-last-match',
     rules: [{ capability: 'mcp.tool', resource: { kind: 'all' }, effect: 'ask', binding: { host: 'opencode', action: 'shell*' } }],
   });
-  assert.ok(loweredBad.diagnostics.length > 0, 'lowering rejects reserved action prefix');
+  assert.equal(loweredBad.diagnostics[0]?.code, 'unknown-capability', 'lowering rejects reserved action prefix');
   const star = normalizeOpenCodePolicy('external', [{ action: '*', resource: '*', effect: 'ask' }]);
   assert.equal(star.policy.rules[0]?.capability, 'all');
   const nonExternal = normalizeOpenCodePolicy('lead', [{ action: 'figma*', resource: '*', effect: 'ask' }]);

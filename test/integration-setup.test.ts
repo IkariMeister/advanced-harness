@@ -372,8 +372,12 @@ test('gh runtime check queries Jira MCP only and retains backend-specific discov
   assert.ok(!discoveryPrompt(ghProfile).includes('MCP alias undefined'));
 });
 
-test('updating an existing External install with prior * deny reconciles to * ask plus edit/subagent/skill denies without conflicts', () => {
-  const prior = [{ action: '*', resource: '*', effect: 'deny' as const }];
+test('updating an existing External install with prior * deny and old edit guardrails reconciles to * ask plus edit/subagent/skill denies without conflicts', () => {
+  const prior = [
+    { action: '*', resource: '*', effect: 'deny' as const },
+    { action: 'edit', resource: '*.jks', effect: 'deny' as const },
+    { action: 'edit', resource: '*.pem', effect: 'deny' as const },
+  ];
   const desired = definitions.external.permissions as PermissionRule[];
   const plan = reconcilePermissions({
     existing: prior,

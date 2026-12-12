@@ -20,8 +20,10 @@ const mcpAction = /^[a-zA-Z0-9][a-zA-Z0-9._-]*\*$/;
 const allowedEffects = ['allow', 'ask', 'deny'] as const;
 function mappedCapability(role: NativeRole, action: string): Capability | undefined {
   if (Object.hasOwn(actionCapabilities, action)) return actionCapabilities[action];
-  if (role === 'external' && mcpAction.test(action) && !Object.hasOwn(actionCapabilities, action.slice(0, -1))) {
-    return 'mcp.tool';
+  if (role === 'external' && mcpAction.test(action)) {
+    const prefix = action.slice(0, -1);
+    const shadowsReserved = Object.keys(actionCapabilities).some(k => k !== '*' && k.startsWith(prefix));
+    if (!shadowsReserved) return 'mcp.tool';
   }
   return undefined;
 }
