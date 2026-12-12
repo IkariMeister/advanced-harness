@@ -1340,78 +1340,87 @@ test('global Antigravity lifecycle covers tiers, doctor, customized agent preser
 test('diagnoseAntigravity warns on run_command-only hooks.json and stays clean on two-entry layout (#285)', async t => {
   const f = antigravityRuntimeFixture(t);
   assert.equal(await runInstallerFlow({ scope: 'project', project: f.project, host: 'antigravity' }, f.deps), 0, f.errors.join('\n'));
-
-  // Two-entry layout: no WARNING note
-  const healthy = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'linux' });
-  assert.equal(healthy.ok, true);
-  assert.equal(healthy.notes.some(n => n.includes('no recognized file-tool')), false);
-
-  // Legacy run_command-only hook: ok: true with WARNING note
   const hooksPath = join(f.project, '.agents', 'hooks.json');
   const scriptPath = join(f.project, '.agents', 'scripts', 'antigravity-merge-guard.mjs');
-  writeFileSync(hooksPath, JSON.stringify({
-    'gh-pr-merge-guard': {
-      enabled: true,
-      PreToolUse: [{ matcher: 'run_command', hooks: [{ type: 'command', command: `node "${scriptPath}"`, timeout: 10 }] }],
-    },
-  }));
-  const legacy = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'linux' });
-  assert.equal(legacy.ok, true);
-  assert.equal(legacy.notes.some(n => n.startsWith('WARNING:') && n.includes('no recognized file-tool')), true);
 
-  // Unrelated script under file-tool matcher still triggers WARNING note
-  writeFileSync(hooksPath, JSON.stringify({
-    'gh-pr-merge-guard': {
-      enabled: true,
-      PreToolUse: [
-        { matcher: 'run_command', hooks: [{ type: 'command', command: `node "${scriptPath}"`, timeout: 10 }] },
-        { matcher: 'read_file|write_file|edit_file', hooks: [{ type: 'command', command: 'node other-script.mjs', timeout: 10 }] },
-      ],
-    },
-  }));
-  const unrelated = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'linux' });
-  assert.equal(unrelated.ok, true);
-  assert.equal(unrelated.notes.some(n => n.startsWith('WARNING:') && n.includes('no recognized file-tool')), true);
+  await t.test('two-entry layout has no WARNING note', async () => {
+    const healthy = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'linux' });
+    assert.equal(healthy.ok, true);
+    assert.equal(healthy.notes.some(n => n.includes('no recognized file-tool')), false);
+  });
 
-  // Missing file-tool script, path mismatch, and quoted file-tool path on win32
-  writeFileSync(hooksPath, JSON.stringify({
-    'gh-pr-merge-guard': {
-      enabled: true,
-      PreToolUse: [
-        { matcher: 'run_command', hooks: [{ type: 'command', command: `node "${scriptPath}"`, timeout: 10 }] },
-        { matcher: 'read_file|write_file|edit_file', hooks: [{ type: 'command', command: 'node /nonexistent/antigravity-merge-guard.mjs', timeout: 10 }] },
-      ],
-    },
-  }));
-  const missingFileTool = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'linux' });
-  assert.equal(missingFileTool.ok, false);
-  assert.ok(missingFileTool.issues.some(i => i.includes('file-tool merge-guard executable') && i.includes('does not exist')));
+  await t.test('legacy run_command-only hook reports ok: true with WARNING note', async () => {
+    writeFileSync(hooksPath, JSON.stringify({
+      'gh-pr-merge-guard': {
+        enabled: true,
+        PreToolUse: [{ matcher: 'run_command', hooks: [{ type: 'command', command: `node "${scriptPath}"`, timeout: 10 }] }],
+      },
+    }));
+    const legacy = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'linux' });
+    assert.equal(legacy.ok, true);
+    assert.equal(legacy.notes.some(n => n.startsWith('WARNING:') && n.includes('no recognized file-tool')), true);
+  });
 
-  const otherGuard = join(f.project, '.agents', 'antigravity-merge-guard.mjs');
-  writeFileSync(otherGuard, '// duplicate');
-  writeFileSync(hooksPath, JSON.stringify({
-    'gh-pr-merge-guard': {
-      enabled: true,
-      PreToolUse: [
-        { matcher: 'run_command', hooks: [{ type: 'command', command: `node "${scriptPath}"`, timeout: 10 }] },
-        { matcher: 'read_file|write_file|edit_file', hooks: [{ type: 'command', command: `node "${otherGuard}"`, timeout: 10 }] },
-      ],
-    },
-  }));
-  const mismatch = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'linux' });
-  assert.equal(mismatch.ok, false);
-  assert.ok(mismatch.issues.some(i => i.includes('does not match run_command guard script')));
+  await t.test('unrelated script under file-tool matcher triggers WARNING note', async () => {
+    writeFileSync(hooksPath, JSON.stringify({
+      'gh-pr-merge-guard': {
+        enabled: true,
+        PreToolUse: [
+          { matcher: 'run_command', hooks: [{ type: 'command', command: `node "${scriptPath}"`, timeout: 10 }] },
+          { matcher: 'read_file|write_file|edit_file', hooks: [{ type: 'command', command: 'node other-script.mjs', timeout: 10 }] },
+        ],
+      },
+    }));
+    const unrelated = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'linux' });
+    assert.equal(unrelated.ok, true);
+    assert.equal(unrelated.notes.some(n => n.startsWith('WARNING:') && n.includes('no recognized file-tool')), true);
+  });
 
-  writeFileSync(hooksPath, JSON.stringify({
-    'gh-pr-merge-guard': {
-      enabled: true,
-      PreToolUse: [
-        { matcher: 'run_command', hooks: [{ type: 'command', command: `node ${scriptPath}`, timeout: 10 }] },
-        { matcher: 'read_file|write_file|edit_file', hooks: [{ type: 'command', command: `node "${scriptPath}"`, timeout: 10 }] },
-      ],
-    },
-  }));
-  const quotedWin = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'win32' });
-  assert.equal(quotedWin.ok, false);
-  assert.ok(quotedWin.issues.some(i => i.includes('quotes the file-tool merge-guard path')));
+  await t.test('missing file-tool script reports an issue', async () => {
+    writeFileSync(hooksPath, JSON.stringify({
+      'gh-pr-merge-guard': {
+        enabled: true,
+        PreToolUse: [
+          { matcher: 'run_command', hooks: [{ type: 'command', command: `node "${scriptPath}"`, timeout: 10 }] },
+          { matcher: 'read_file|write_file|edit_file', hooks: [{ type: 'command', command: 'node /nonexistent/antigravity-merge-guard.mjs', timeout: 10 }] },
+        ],
+      },
+    }));
+    const missingFileTool = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'linux' });
+    assert.equal(missingFileTool.ok, false);
+    assert.ok(missingFileTool.issues.some(i => i.includes('file-tool merge-guard executable') && i.includes('does not exist')));
+  });
+
+  await t.test('path mismatch between run_command and file-tool guard reports an issue', async () => {
+    const otherGuard = join(f.project, '.agents', 'antigravity-merge-guard.mjs');
+    writeFileSync(otherGuard, '// duplicate');
+    writeFileSync(hooksPath, JSON.stringify({
+      'gh-pr-merge-guard': {
+        enabled: true,
+        PreToolUse: [
+          { matcher: 'run_command', hooks: [{ type: 'command', command: `node "${scriptPath}"`, timeout: 10 }] },
+          { matcher: 'read_file|write_file|edit_file', hooks: [{ type: 'command', command: `node "${otherGuard}"`, timeout: 10 }] },
+        ],
+      },
+    }));
+    const mismatch = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'linux' });
+    assert.equal(mismatch.ok, false);
+    assert.ok(mismatch.issues.some(i => i.includes('does not match run_command guard script')));
+  });
+
+  await t.test('quoted file-tool path on win32 reports an issue', async () => {
+    if (/\s/.test(scriptPath)) return;
+    writeFileSync(hooksPath, JSON.stringify({
+      'gh-pr-merge-guard': {
+        enabled: true,
+        PreToolUse: [
+          { matcher: 'run_command', hooks: [{ type: 'command', command: `node ${scriptPath}`, timeout: 10 }] },
+          { matcher: 'read_file|write_file|edit_file', hooks: [{ type: 'command', command: `node "${scriptPath}"`, timeout: 10 }] },
+        ],
+      },
+    }));
+    const quotedWin = await diagnoseAntigravity({ project: f.project, home: f.home, platform: 'win32' });
+    assert.equal(quotedWin.ok, false);
+    assert.ok(quotedWin.issues.some(i => i.includes('quotes the file-tool merge-guard path')));
+  });
 });

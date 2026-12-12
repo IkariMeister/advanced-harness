@@ -935,6 +935,7 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
                 notes.push(`WARNING: ${label} hooks.json gh-pr-merge-guard PreToolUse has no recognized file-tool (read_file|write_file|edit_file) guard entry. Run harness:update to upgrade.`);
               } else {
                 const actualFileToolScript = resolve(dirname(hookPath), fileToolScript);
+                // Deliberately case-insensitive on win32/darwin without realpath resolution.
                 const sameScript = (platform === 'win32' || platform === 'darwin')
                   ? actualFileToolScript.toLowerCase() === actualScript.toLowerCase()
                   : actualFileToolScript === actualScript;

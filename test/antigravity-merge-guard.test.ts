@@ -5,7 +5,7 @@ import { isGhPrMergeCommand, evaluatePreToolUse } from '../scripts/antigravity-m
 import { getAntigravityMergeGuardMjsSource } from '../src/antigravity-compiler.ts';
 import { makeTempRoot } from './temp-directory.ts';
 import { join } from 'node:path';
-import { writeFileSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, rmSync } from 'node:fs';
 
 test('isGhPrMergeCommand accurately detects gh pr merge variants and evasions', () => {
   // Direct calls
@@ -187,22 +187,14 @@ test('standalone antigravity-merge-guard.mjs runs cleanly via node CLI', () => {
     assert.equal(prefixedRun.status, 0);
     assert.equal(JSON.parse(prefixedRun.stdout.trim()).decision, 'deny');
 
-    // 1d. Assert compiled .mjs isSensitivePath patterns match scripts/antigravity-merge-guard.ts
-    const compiledSrc = getAntigravityMergeGuardMjsSource();
-    for (const pattern of [
-      '/\\.jks$/i',
-      '/\\.keystore$/i',
-      '/(?:^|\\/)(?:[^/]*[-._])?local\\.properties$/i',
-      '/(?:^|\\/)(?:[^/]*[-._])?google-services\\.json$/i',
-      '/(?:^|\\/)(?:[^/]*[-._])?signing\\.properties$/i',
-      '/\\.pem$/i',
-      '/\\.key$/i',
-      '/(?:^|\\/)\\.ssh\\//i',
-      '/(?:^|\\/)\\.aws\\/credentials$/i',
-      '/(?:^|\\/)\\.config\\/gh\\/hosts\\.yml$/i',
-    ]) {
-      assert.ok(compiledSrc.includes(pattern), `compiled .mjs missing pattern: ${pattern}`);
-    }
+    // 1d. Assert compiled .mjs isSensitivePath pattern array matches scripts/antigravity-merge-guard.ts exactly
+    const extractPatterns = (src: string) => {
+      const match = /export function isSensitivePath[\s\S]*?return \[([\s\S]*?)\]\.some/.exec(src);
+      assert.ok(match, 'isSensitivePath pattern array found');
+      return match[1]!.split('\n').map(l => l.trim()).filter(Boolean);
+    };
+    const tsSrc = readFileSync(new URL('../scripts/antigravity-merge-guard.ts', import.meta.url), 'utf8');
+    assert.deepEqual(extractPatterns(getAntigravityMergeGuardMjsSource()), extractPatterns(tsSrc));
 
     // 2. Test allow execution on stdin
     const allowPayload = {
