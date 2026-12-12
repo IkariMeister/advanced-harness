@@ -178,12 +178,12 @@ function getScenarioMetricValue(
   metric: CoreMetricName,
   result: EvalResult,
   extractor: (r: EvalResult) => number | undefined,
-): number | 'not-observed' {
+): number | 'unknown' | 'not-observed' {
   if (!isMetricObserved(record, metric)) {
     return 'not-observed';
   }
   const val = extractor(result);
-  return typeof val === 'number' && Number.isFinite(val) ? val : 'not-observed';
+  return typeof val === 'number' && Number.isFinite(val) ? val : 'unknown';
 }
 
 function computeAggregateNumber(
@@ -230,9 +230,6 @@ function buildMetricDelta(
 function extractCoverage(metric: RequirementCoverageMetric): CoverageDelta['baseline'] {
   if (metric.status !== 'measured') {
     return metric.status;
-  }
-  if (metric.total === 0) {
-    return 'unknown';
   }
   return { met: metric.met, total: metric.total, rate: metric.met / metric.total };
 }
@@ -342,7 +339,11 @@ export function compareRunRecords(
   const criticalRegressions: ScenarioComparison[] = [];
 
   for (const scenarioId of allScenarioIds) {
-    const severity: ScenarioSeverity = severities[scenarioId] ?? 'medium';
+    const knownSeverity = severities[scenarioId];
+    const severity: ScenarioSeverity = knownSeverity ?? 'medium';
+    if (knownSeverity === undefined) {
+      unknownValues.push(`scenario.${scenarioId}.severity (defaulted to medium)`);
+    }
     const baseList = baselineByScenario.get(scenarioId);
     const candList = candidateByScenario.get(scenarioId);
 
@@ -584,9 +585,9 @@ export function compareRunRecords(
 
   const compatible = incompatibilityReasons.length === 0 && comparable.length > 0;
   // Verdict precedence:
-  // 1. Run-level incompatibility (protocol/host/mode/rubric) -> inconclusive
+  // 1. Run-level incompatibility (protocol/host/mode/rubric) -> inconclusive (even if criticalRegressions is non-empty, since runs are not comparable)
   // 2. Any critical regression -> critical-regression (takes precedence over scenario-level incompatibility)
-  // 3. Scenario-level incompatibility or no comparable scenarios -> inconclusive
+  // 3. Scenario-level incompatibility, no comparable scenarios, or no executed comparable scenarios -> inconclusive
   // 4. Non-critical regression -> regression
   // 5. Improvement -> improvement
   // 6. Otherwise -> neutral
@@ -595,7 +596,7 @@ export function compareRunRecords(
     verdict = 'inconclusive';
   } else if (criticalRegressions.length > 0) {
     verdict = 'critical-regression';
-  } else if (!compatible) {
+  } else if (!compatible || executedComparable.length === 0) {
     verdict = 'inconclusive';
   } else if (scenarios.some((s) => s.status === 'regressed')) {
     verdict = 'regression';

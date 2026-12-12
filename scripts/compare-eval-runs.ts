@@ -9,10 +9,14 @@ import {
 import type { ScenarioSeverity } from '../src/eval-contracts.ts';
 import { loadRunRecord } from '../src/eval-run-record.ts';
 
-const DEFAULT_CORPUS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../eval/corpus');
+const DEFAULT_CORPUS_DIR = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  '../eval/corpus/development',
+);
 
 const USAGE =
-  'Usage: node scripts/compare-eval-runs.ts <baseline.json> <candidate.json> [--format json|summary|both] [--scenarios <dir>] [--fail-on-regression]\n' +
+  'Usage: node scripts/compare-eval-runs.ts <baseline.json> <candidate.json> [--format json|summary|both] [--scenarios <dir>] [--fail-on-regression] [--help]\n' +
+  'Defaults: --scenarios resolves to eval/corpus/development (preserving the validation holdout rule).\n' +
   'Exit codes: 0 = success (or improvement/neutral with --fail-on-regression), 1 = usage/validation error, 2 = regression/critical-regression/inconclusive (with --fail-on-regression)';
 
 function loadCorpusSeverities(scenariosDir: string): Record<string, ScenarioSeverity> {
@@ -59,7 +63,10 @@ function main(): void {
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === undefined) continue;
-    if (arg === '--format') {
+    if (arg === '--help' || arg === '-h') {
+      process.stdout.write(`${USAGE}\n`);
+      return;
+    } else if (arg === '--format') {
       const next = args[i + 1];
       if (!next || next.startsWith('--')) {
         console.error('Error: Missing value for --format (expected json, summary, or both)');
@@ -135,4 +142,11 @@ function main(): void {
   }
 }
 
-main();
+try {
+  main();
+} catch (error) {
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`Error: ${message}`);
+  console.error(USAGE);
+  process.exitCode = 1;
+}
