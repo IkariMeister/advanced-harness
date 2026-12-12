@@ -122,7 +122,7 @@ test('evaluatePreToolUse produces correct Antigravity PreToolUse decision', () =
   assert.equal(evaluatePreToolUse({ toolCall: { name: 'edit_file', args: { filePath: '~/.ssh/id_rsa' } } }).decision, 'deny');
 
   // Allow cases, missing/empty/non-string paths, and run_command with path-like arg
-  for (const allowedPath of ['src/main.kt', 'app/build.gradle', 'docs/signing-guide.md', '']) {
+  for (const allowedPath of ['src/main.kt', 'app/build.gradle', 'docs/signing-guide.md', 'mylocal.properties', '']) {
     assert.equal(evaluatePreToolUse({ toolCall: { name: 'read_file', args: { Path: allowedPath } } }).decision, 'allow', allowedPath);
   }
   assert.equal(evaluatePreToolUse({ toolCall: { name: 'read_file', args: {} } }).decision, 'allow');
@@ -160,6 +160,21 @@ test('standalone antigravity-merge-guard.mjs runs cleanly via node CLI', () => {
     const parsedSensitive = JSON.parse(sensitiveRun.stdout.trim());
     assert.equal(parsedSensitive.decision, 'deny');
     assert.match(parsedSensitive.reason ?? '', /sensitive signing or credential path/i);
+
+    // 1c. Test Windows path deny and allowed path on stdin (compiled .mjs)
+    const winRun = spawnSync(process.execPath, [scriptPath], {
+      input: JSON.stringify({ toolCall: { name: 'read_file', args: { Path: 'C:\\Users\\dev\\.aws\\credentials' } } }),
+      encoding: 'utf8',
+    });
+    assert.equal(winRun.status, 0);
+    assert.equal(JSON.parse(winRun.stdout.trim()).decision, 'deny');
+
+    const allowedFileRun = spawnSync(process.execPath, [scriptPath], {
+      input: JSON.stringify({ toolCall: { name: 'read_file', args: { Path: 'src/main.kt' } } }),
+      encoding: 'utf8',
+    });
+    assert.equal(allowedFileRun.status, 0);
+    assert.equal(JSON.parse(allowedFileRun.stdout.trim()).decision, 'allow');
 
     // 2. Test allow execution on stdin
     const allowPayload = {

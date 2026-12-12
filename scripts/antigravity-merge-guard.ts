@@ -259,9 +259,9 @@ export function isSensitivePath(filePath: string): boolean {
   return [
     /\.jks$/i,
     /\.keystore$/i,
-    /(?:^|\/)[^/]*local\.properties$/i,
-    /(?:^|\/)[^/]*google-services\.json$/i,
-    /(?:^|\/)[^/]*signing\.properties$/i,
+    /(?:^|\/)local\.properties$/i,
+    /(?:^|\/)google-services\.json$/i,
+    /(?:^|\/)signing\.properties$/i,
     /\.pem$/i,
     /\.key$/i,
     /(?:^|\/)\.ssh\//i,

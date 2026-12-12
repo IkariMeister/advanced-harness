@@ -281,6 +281,7 @@ test('mergeAntigravityHooksConfig upgrades the legacy quoted guard without prior
 
   const merged = mergeAntigravityHooksConfig(legacy, guardPath, undefined, 'win32');
   assert.equal(merged['gh-pr-merge-guard']?.PreToolUse?.[0]?.hooks[0]?.command, `node ${guardPath}`);
+  assert.equal(merged['gh-pr-merge-guard']?.PreToolUse?.[1]?.matcher, 'read_file|write_file|edit_file');
   assert.ok(merged['other-hook']);
 
   // A quoted command for a different script is still an unowned conflict
