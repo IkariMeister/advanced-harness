@@ -36,6 +36,7 @@ function createRunnerFixtureFromBaseline(
     overrideRepeat2Outcomes?: Record<string, ResultOutcome>;
     overrideReasons?: Record<string, string>;
     overrideVersions?: Record<string, string>;
+    infraDurationMs?: number;
     allSkipped?: boolean;
     openCode?: RunnerSummary['openCode'];
     enforcement?: 'netns' | 'none';
@@ -84,7 +85,8 @@ function createRunnerFixtureFromBaseline(
           }
         : resOutcome === 'infrastructure_error' || resOutcome === 'skipped'
           ? {
-              durationMs: 0,
+              durationMs:
+                resOutcome === 'infrastructure_error' ? (options?.infraDurationMs ?? 0) : 0,
               reason:
                 options?.overrideReasons?.[baseResult.scenarioId] ??
                 (resOutcome === 'skipped'
@@ -448,6 +450,9 @@ test('scripts/eval-ci-gate.ts CLI resolves parent run-dir, writes step summary, 
     const outDir = join(tempRoot, 'bundle');
     const summaryFile = join(tempRoot, 'step-summary.md');
 
+    const childEnv = { ...process.env };
+    delete childEnv.GITHUB_STEP_SUMMARY;
+
     execFileSync(
       process.execPath,
       [
@@ -459,7 +464,7 @@ test('scripts/eval-ci-gate.ts CLI resolves parent run-dir, writes step summary, 
         '--summary-out',
         summaryFile,
       ],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', env: childEnv },
     );
 
     const summaryText = readFileSync(summaryFile, 'utf8');
@@ -480,7 +485,7 @@ test('scripts/eval-ci-gate.ts CLI resolves parent run-dir, writes step summary, 
         '--baseline',
         join(tempRoot, 'missing-baseline.json'),
       ],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', env: childEnv },
     );
     assert.equal(badRun.status, 1);
     assert.ok(existsSync(join(badOutDir, 'gate-report.json')));
@@ -502,8 +507,12 @@ test('sanitizeFreeText redacts every FORBIDDEN_FREE_TEXT_PATTERNS shape plus pri
     ['file uri', 'see file:///Users/alice/secret.txt'],
     ['windows path', 'see C:\\Users\\alice\\secret.txt'],
     ['GITHUB_TOKEN', 'GITHUB_TOKEN=ghs_1234567890123456789012345'],
-    ['Authorization header', 'Authorization: Basic dXNlcjpwYXNz'],
+    ['GH_TOKEN arbitrary', 'GH_TOKEN=custom_nonstandard_val'],
+    ['ANTHROPIC_API_KEY arbitrary', 'ANTHROPIC_API_KEY=custom_key_val'],
+    ['Authorization Basic header', 'Authorization: Basic dXNlcjpwYXNz'],
+    ['Authorization token header', 'Authorization: token my_secret_tok'],
     ['PEM private key block', '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----'],
+    ['Truncated PEM private key', '-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA_TRUNCATED_BODY'],
     ['Slack token', 'xoxb-1234567890-1234567890-abcdef'],
     ['Google API key', 'AIzaSyD-123456789012345678901234567890'],
   ];
@@ -518,6 +527,11 @@ test('sanitizeFreeText redacts every FORBIDDEN_FREE_TEXT_PATTERNS shape plus pri
       );
     }
     assert.doesNotMatch(cleaned, /MIIEvQIBADAN/, `${label} leaked PEM body`);
+    assert.doesNotMatch(cleaned, /MIIEpAIBAAKCAQEA/, `${label} leaked truncated PEM body`);
+    assert.doesNotMatch(cleaned, /dXNlcjpwYXNz/, `${label} leaked Basic auth credential`);
+    assert.doesNotMatch(cleaned, /my_secret_tok/, `${label} leaked token auth credential`);
+    assert.doesNotMatch(cleaned, /custom_nonstandard_val/, `${label} leaked GH_TOKEN`);
+    assert.doesNotMatch(cleaned, /custom_key_val/, `${label} leaked ANTHROPIC_API_KEY`);
     assert.doesNotMatch(cleaned, /GITHUB_TOKEN=/, `${label} leaked GITHUB_TOKEN`);
   }
 });
@@ -536,15 +550,17 @@ test('eval-ci-gate checks critical regression before non-repeatability, keeps ev
       runDir: r2CritDir,
       baselinePath: BASELINE_PATH,
       scenariosDir: SCENARIOS_DIR,
-      metadata: DEFAULT_METADATA,
+      metadata: { ...DEFAULT_METADATA, os: 'Windows (C:\\Users\\dev\\runner)' },
     });
     assert.equal(r2CritResult.report.status, 'critical-regression');
     assert.equal(r2CritResult.report.exitCode, 2);
     writeCiGateEvidenceBundle(r2CritOut, r2CritResult);
-    // eval-diff.json must remain valid JSON after sanitization
-    assert.doesNotThrow(() => JSON.parse(readFileSync(join(r2CritOut, 'eval-diff.json'), 'utf8')));
+    // eval-diff.json carries provenance.os; must remain valid JSON and redact the Windows path (F14)
+    const diffRaw = readFileSync(join(r2CritOut, 'eval-diff.json'), 'utf8');
+    assert.doesNotMatch(diffRaw, /C:\\\\Users\\\\dev/);
+    assert.doesNotThrow(() => JSON.parse(diffRaw));
 
-    // All-infrastructure_error run publishes per-repeat results and reports no regressions (F15, F17)
+    // All-infrastructure_error run with non-zero duration triggers validation failure yet still publishes per-repeat results (F15, F17)
     const outageDir = createRunnerFixtureFromBaseline(join(tempRoot, 'outage'), {
       overrideOutcomes: {
         'EDD-DEV-003': 'infrastructure_error',
@@ -552,6 +568,7 @@ test('eval-ci-gate checks critical regression before non-repeatability, keeps ev
         'EDD-DEV-008': 'infrastructure_error',
         'EDD-DEV-010': 'infrastructure_error',
       },
+      infraDurationMs: 250,
     });
     const outageOut = join(tempRoot, 'outage-out');
     const outageResult = evaluateCiGate({
@@ -562,6 +579,7 @@ test('eval-ci-gate checks critical regression before non-repeatability, keeps ev
     });
     assert.equal(outageResult.report.status, 'infrastructure-failure');
     assert.equal(outageResult.report.exitCode, 4);
+    assert.equal(outageResult.candidateRecord, null);
     assert.deepEqual(outageResult.report.criticalRegressions, []);
     assert.deepEqual(outageResult.report.regressions, []);
     writeCiGateEvidenceBundle(outageOut, outageResult);
@@ -591,7 +609,9 @@ test('eval-ci-gate checks critical regression before non-repeatability, keeps ev
     assert.equal(repeat1Result.report.exitCode, 4);
     assert.match(repeat1Result.report.reason, /repeat=1/);
 
-    // CLI propagates exit code 2
+    // CLI propagates exit code 2 without polluting GITHUB_STEP_SUMMARY (F20)
+    const childEnv = { ...process.env };
+    delete childEnv.GITHUB_STEP_SUMMARY;
     const cliCritRun = spawnSync(
       process.execPath,
       [
@@ -601,7 +621,7 @@ test('eval-ci-gate checks critical regression before non-repeatability, keeps ev
         '--out',
         join(tempRoot, 'cli-crit-out'),
       ],
-      { encoding: 'utf8' },
+      { encoding: 'utf8', env: childEnv },
     );
     assert.equal(cliCritRun.status, 2);
   } finally {
