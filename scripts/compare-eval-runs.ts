@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   compareRunRecords,
   formatComparisonJson,
@@ -8,11 +9,17 @@ import {
 import type { ScenarioSeverity } from '../src/eval-contracts.ts';
 import { loadRunRecord } from '../src/eval-run-record.ts';
 
+const DEFAULT_CORPUS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../eval/corpus');
+
+const USAGE =
+  'Usage: node scripts/compare-eval-runs.ts <baseline.json> <candidate.json> [--format json|summary|both] [--scenarios <dir>] [--fail-on-regression]\n' +
+  'Exit codes: 0 = success (or improvement/neutral with --fail-on-regression), 1 = usage/validation error, 2 = regression/critical-regression/inconclusive (with --fail-on-regression)';
+
 function loadCorpusSeverities(scenariosDir: string): Record<string, ScenarioSeverity> {
-  const severities: Record<string, ScenarioSeverity> = {};
   if (!existsSync(scenariosDir)) {
-    return severities;
+    throw new Error(`Scenarios directory does not exist: ${scenariosDir}`);
   }
+  const severities: Record<string, ScenarioSeverity> = {};
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const fullPath = join(dir, entry.name);
@@ -36,47 +43,76 @@ function loadCorpusSeverities(scenariosDir: string): Record<string, ScenarioSeve
     }
   };
   walk(scenariosDir);
+  if (Object.keys(severities).length === 0) {
+    throw new Error(`No scenario severities found in: ${scenariosDir}`);
+  }
   return severities;
 }
 
 function main(): void {
   const args = process.argv.slice(2);
   let format: 'json' | 'summary' | 'both' = 'both';
+  let scenariosDir = DEFAULT_CORPUS_DIR;
+  let failOnRegression = false;
   const positional: string[] = [];
 
   for (let i = 0; i < args.length; i += 1) {
-    if (args[i] === '--format') {
+    const arg = args[i];
+    if (arg === undefined) continue;
+    if (arg === '--format') {
       const next = args[i + 1];
       if (!next || next.startsWith('--')) {
-        throw new Error('Missing value for --format (expected json, summary, or both)');
+        console.error('Error: Missing value for --format (expected json, summary, or both)');
+        console.error(USAGE);
+        process.exitCode = 1;
+        return;
       }
       if (next === 'json' || next === 'summary' || next === 'both') {
         format = next;
       } else {
-        throw new Error(`Unsupported --format value: ${next}`);
+        console.error(`Error: Unsupported --format value: ${next}`);
+        console.error(USAGE);
+        process.exitCode = 1;
+        return;
       }
       i += 1;
-    } else {
-      const arg = args[i];
-      if (arg !== undefined) {
-        positional.push(arg);
+    } else if (arg === '--scenarios') {
+      const next = args[i + 1];
+      if (!next || next.startsWith('--')) {
+        console.error('Error: Missing value for --scenarios <dir>');
+        console.error(USAGE);
+        process.exitCode = 1;
+        return;
       }
+      scenariosDir = resolve(next);
+      i += 1;
+    } else if (arg === '--fail-on-regression') {
+      failOnRegression = true;
+    } else if (arg.startsWith('--')) {
+      console.error(`Error: Unknown flag: ${arg}`);
+      console.error(USAGE);
+      process.exitCode = 1;
+      return;
+    } else {
+      positional.push(arg);
     }
   }
 
-  const baselineArg = positional[0];
-  const candidateArg = positional[1];
-  if (!baselineArg || !candidateArg) {
+  if (positional.length !== 2) {
     console.error(
-      'Usage: node scripts/compare-eval-runs.ts <baseline.json> <candidate.json> [--format json|summary|both]',
+      `Error: Expected exactly 2 positional arguments (<baseline.json> <candidate.json>), got ${positional.length}`,
     );
+    console.error(USAGE);
     process.exitCode = 1;
     return;
   }
 
+  const baselineArg = positional[0]!;
+  const candidateArg = positional[1]!;
+
   const baseline = loadRunRecord(resolve(baselineArg));
   const candidate = loadRunRecord(resolve(candidateArg));
-  const scenarioSeverities = loadCorpusSeverities(resolve(process.cwd(), 'eval/scenarios'));
+  const scenarioSeverities = loadCorpusSeverities(scenariosDir);
   const comparison = compareRunRecords(baseline, candidate, { scenarioSeverities });
 
   if (format === 'json') {
@@ -87,6 +123,15 @@ function main(): void {
     process.stdout.write(formatComparisonSummary(comparison));
     process.stdout.write('\n---\n\n');
     process.stdout.write(formatComparisonJson(comparison));
+  }
+
+  if (
+    failOnRegression &&
+    (comparison.verdict === 'regression' ||
+      comparison.verdict === 'critical-regression' ||
+      comparison.verdict === 'inconclusive')
+  ) {
+    process.exitCode = 2;
   }
 }
 

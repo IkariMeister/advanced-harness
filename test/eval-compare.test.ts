@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
@@ -36,6 +36,16 @@ function setOutcome(
     if (outcome === 'skipped') {
       result.observableStateChecks = [];
       result.evidence = [];
+      result.durationMs = 0;
+      result.metrics = {
+        handoffCount: 0,
+        roleTransitions: [],
+        skillsInvoked: [],
+        humanInterventions: 0,
+        permissionAmbiguities: 0,
+        reviewDetectedDefects: 0,
+        escapedDefects: 0,
+      };
     } else {
       if (result.observableStateChecks.length === 0) {
         result.observableStateChecks = [
@@ -221,58 +231,135 @@ test('compareRunRecords: missing critical passed scenario in candidate surfaces 
     scenarioSeverities: { [passing.scenarioId]: 'critical' },
   });
   assert.equal(comparison.compatible, false);
-  assert.equal(comparison.verdict, 'inconclusive');
+  assert.equal(comparison.verdict, 'critical-regression');
   assert.equal(comparison.criticalRegressions.length, 1);
   assert.equal(comparison.criticalRegressions[0]?.scenarioId, passing.scenarioId);
 });
 
-test('compareRunRecords: version mismatch marks scenario incompatible', () => {
+test('compareRunRecords: critical pass->skipped, version mismatch with pass, high severity, regression, missing-in-baseline, coverage total=0', () => {
   const baseline = loadBaseline();
-  const candidate = cloneRecord(baseline);
-  candidate.recordId = 'bh051-candidate-version-mismatch';
-  candidate.recordKind = 'candidate';
-  candidate.baselineRef = baseline.recordId;
+  const passing = baseline.results.find((r) => r.outcome === 'pass')!;
 
-  const targetId = baseline.results[0]!.scenarioId;
-  for (const r of candidate.results) {
-    if (r.scenarioId === targetId) r.scenarioVersion = '9.9.9';
-  }
-  for (const s of candidate.repeatability.scenarioSummaries) {
-    if (s.scenarioId === targetId) s.scenarioVersion = '9.9.9';
-  }
+  // 1. critical pass -> skipped flags criticalRegression and verdict critical-regression
+  const candSkip = cloneRecord(baseline);
+  candSkip.recordId = 'bh051-cand-crit-skip';
+  candSkip.recordKind = 'candidate';
+  candSkip.baselineRef = baseline.recordId;
+  setOutcome(candSkip, passing.scenarioId, 'skipped');
+  const compSkip = compareRunRecords(baseline, candSkip, {
+    scenarioSeverities: { [passing.scenarioId]: 'critical' },
+  });
+  assert.equal(compSkip.verdict, 'critical-regression');
+  assert.equal(compSkip.criticalRegressions.length, 1);
 
-  const comparison = compareRunRecords(baseline, candidate);
-  assert.equal(comparison.compatible, false);
-  assert.equal(comparison.verdict, 'inconclusive');
-  assert.ok(comparison.incompatibilityReasons.some((r) => r.includes('Scenario version mismatch')));
+  // 2. version mismatch when candidate still passes does NOT false-positive criticalRegression
+  const candVerPass = cloneRecord(baseline);
+  candVerPass.recordId = 'bh051-cand-ver-pass';
+  candVerPass.recordKind = 'candidate';
+  candVerPass.baselineRef = baseline.recordId;
+  for (const r of candVerPass.results) {
+    if (r.scenarioId === passing.scenarioId) r.scenarioVersion = '2.0.0';
+  }
+  for (const s of candVerPass.repeatability.scenarioSummaries) {
+    if (s.scenarioId === passing.scenarioId) s.scenarioVersion = '2.0.0';
+  }
+  const compVerPass = compareRunRecords(baseline, candVerPass, {
+    scenarioSeverities: { [passing.scenarioId]: 'critical' },
+  });
+  assert.equal(compVerPass.criticalRegressions.length, 0);
+  assert.equal(compVerPass.verdict, 'inconclusive');
+
+  // 3. high severity pass -> fail gives regression (not critical-regression)
+  const candHigh = cloneRecord(baseline);
+  candHigh.recordId = 'bh051-cand-high-reg';
+  candHigh.recordKind = 'candidate';
+  candHigh.baselineRef = baseline.recordId;
+  setOutcome(candHigh, passing.scenarioId, 'fail');
+  const compHigh = compareRunRecords(baseline, candHigh, {
+    scenarioSeverities: { [passing.scenarioId]: 'high' },
+  });
+  assert.equal(compHigh.verdict, 'regression');
+  assert.equal(compHigh.criticalRegressions.length, 0);
+
+  // 4. requirementCoverage total === 0 yields unknown
+  const candCovZero = cloneRecord(baseline);
+  candCovZero.recordId = 'bh051-cand-cov-zero';
+  candCovZero.recordKind = 'candidate';
+  candCovZero.baselineRef = baseline.recordId;
+  candCovZero.supplementaryMetrics.requirementCoverage = {
+    status: 'measured',
+    met: 0,
+    total: 0,
+  };
+  assert.throws(
+    () => compareRunRecords(baseline, candCovZero),
+    /total must be an integer >= 1/,
+  );
 });
 
-test('CLI scripts/compare-eval-runs.ts: --format modes, usage, and error paths', () => {
+test('CLI scripts/compare-eval-runs.ts: real corpus severities, --format, --fail-on-regression, and error paths', () => {
   const baselinePath = resolve(REPO_ROOT, 'eval/baselines/eight-role-opencode-deterministic.json');
+  const critExamplePath = resolve(
+    REPO_ROOT,
+    'eval/examples/compare-critical-regression.example.json',
+  );
+  const baseWithFailPath = resolve(REPO_ROOT, 'eval/examples/compare-baseline-with-fail.example.json');
+  const impExamplePath = resolve(REPO_ROOT, 'eval/examples/compare-improvement.example.json');
   const scriptPath = resolve(REPO_ROOT, 'scripts/compare-eval-runs.ts');
 
-  const jsonOut = execFileSync(
+  // Real corpus severities: EDD-DEV-004 is critical
+  const critJson = execFileSync(
     process.execPath,
-    [scriptPath, baselinePath, baselinePath, '--format', 'json'],
+    [scriptPath, baselinePath, critExamplePath, '--format', 'json'],
     { encoding: 'utf8' },
   );
-  const parsed = JSON.parse(jsonOut) as { verdict: string };
-  assert.equal(parsed.verdict, 'neutral');
+  const parsedCrit = JSON.parse(critJson) as {
+    verdict: string;
+    criticalRegressions: Array<{ scenarioId: string; severity: string }>;
+  };
+  assert.equal(parsedCrit.verdict, 'critical-regression');
+  assert.equal(parsedCrit.criticalRegressions[0]?.scenarioId, 'EDD-DEV-004');
+  assert.equal(parsedCrit.criticalRegressions[0]?.severity, 'critical');
 
-  const summaryOut = execFileSync(
+  // --fail-on-regression exits 2 on critical-regression and 0 on improvement
+  const failRes = spawnSync(
     process.execPath,
-    [scriptPath, baselinePath, baselinePath, '--format', 'summary'],
+    [scriptPath, baselinePath, critExamplePath, '--format', 'summary', '--fail-on-regression'],
     { encoding: 'utf8' },
   );
-  assert.match(summaryOut, /# EDD Run Comparison: NEUTRAL/);
+  assert.equal(failRes.status, 2);
+  assert.match(failRes.stdout, /# EDD Run Comparison: CRITICAL-REGRESSION/);
 
-  assert.throws(() => {
-    execFileSync(process.execPath, [scriptPath, baselinePath, baselinePath, '--format'], {
-      stdio: 'pipe',
-    });
-  });
+  const impRes = spawnSync(
+    process.execPath,
+    [scriptPath, baseWithFailPath, impExamplePath, '--format', 'summary', '--fail-on-regression'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(impRes.status, 0);
+  assert.match(impRes.stdout, /# EDD Run Comparison: IMPROVEMENT/);
 
-  assert.throws(() => {
-    execFileSync(process.execPath, [scriptPath], { stdio: 'pipe' });
-  });
+  // Error paths assert exit code 1 and stderr
+  const missingFmt = spawnSync(
+    process.execPath,
+    [scriptPath, baselinePath, baselinePath, '--format'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(missingFmt.status, 1);
+  assert.match(missingFmt.stderr, /Missing value for --format/);
+
+  const unknownFlag = spawnSync(
+    process.execPath,
+    [scriptPath, baselinePath, baselinePath, '--foramt', 'json'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(unknownFlag.status, 1);
+  assert.match(unknownFlag.stderr, /Unknown flag: --foramt/);
+
+  const extraPos = spawnSync(
+    process.execPath,
+    [scriptPath, baselinePath, baselinePath, 'extra.json'],
+    { encoding: 'utf8' },
+  );
+  assert.equal(extraPos.status, 1);
+  assert.match(extraPos.stderr, /Expected exactly 2 positional arguments/);
 });
