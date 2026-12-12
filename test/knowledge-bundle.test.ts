@@ -22,9 +22,9 @@ async function createIsolatedBundleRepo(): Promise<string> {
   execFileSync("git", ["add", "."], { cwd: tempRoot, stdio: "ignore" });
   execFileSync("git", ["commit", "-m", "Initial sources"], { cwd: tempRoot, stdio: "ignore" });
 
+  await cp(join(repoRoot, "knowledge"), join(tempRoot, "knowledge"), { recursive: true });
   const composed = composeKnowledgeBundle(tempRoot);
   for (const entry of composed) {
-    await cp(join(repoRoot, "knowledge"), join(tempRoot, "knowledge"), { recursive: true });
     await writeFile(join(tempRoot, entry.output), entry.content, "utf8");
   }
   return tempRoot;
@@ -53,6 +53,9 @@ test("knowledge bundle check rejects unexpected files and symlinks in knowledge/
 test("knowledge bundle check rejects missing output, invalid index metadata, stale output, and dirty sources", async () => {
   const tempRoot = await createIsolatedBundleRepo();
   try {
+    const baseline = await checkKnowledgeBundle(tempRoot);
+    assert.equal(baseline.checkedFiles, 4);
+
     // 1. Missing output
     await rm(join(tempRoot, "knowledge", "glossary.md"));
     await assert.rejects(() => checkKnowledgeBundle(tempRoot), /Missing expected knowledge bundle file: knowledge\/glossary\.md/);
