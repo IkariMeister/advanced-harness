@@ -20,7 +20,7 @@ async function listFilesRecursive(dir: string): Promise<string[]> {
     const full = resolve(dir, entry.name);
     if (entry.isDirectory()) {
       files.push(...(await listFilesRecursive(full)));
-    } else if (entry.isFile()) {
+    } else {
       files.push(full);
     }
   }
