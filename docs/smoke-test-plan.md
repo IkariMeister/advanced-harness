@@ -132,9 +132,9 @@ journey never starts a real Codex binary: the live catalog prompt is answered `n
 | CX-01 | `harness:install --host codex --scope project` | Exit 2; "Codex installation is global only"; project tree byte-identical; no recovery directory |
 | CX-02 | `harness:update --host codex --scope project` | Exit 2; "Codex update is global only"; project tree unchanged |
 | CX-03 | Global install, Enter at `Type install` | Exit 0; "Cancelled. No files, backups, or receipts were written."; sandbox home unchanged |
-| CX-04 | Global install confirmed | Exit 0; seven `~/.codex/harness-<role>.config.toml`, launcher, Lead block in `~/.codex/AGENTS.md`, `multi_agent = false`; no `agents/`; project and real home untouched |
+| CX-04 | Global install confirmed | Exit 0; seven `~/.codex/harness-<role>.config.toml`, launcher, Lead block in `~/.codex/AGENTS.md`, `multi_agent = false`; no `agents/`; the `codex-global` preflight runtime folder under the sandbox home (`.advanced-harness/preflight/codex-global`) is written; project and real home untouched |
 | CX-05 | `harness:doctor --host codex` | Exit 0; reports role-process mode |
-| CX-06 | `harness:uninstall --host codex --scope global` | Exit 0; prior `config.toml` restored byte for byte; profiles, launcher, Lead block and state removed |
+| CX-06 | `harness:uninstall --host codex --scope global` | Exit 0; prior `config.toml` restored byte for byte; profiles, launcher, Lead block and state removed; the `codex-global` preflight runtime folder and its receipt entries are removed |
 
 The Windows linked-worktree cases that were CX-07 and CX-08 are manual cases CX-M4 and CX-M5 below. They are not automated and are not passed.
 

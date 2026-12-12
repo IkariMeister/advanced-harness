@@ -62,12 +62,17 @@ function legacyInstall(t: test.TestContext) {
 const snapshotFiles = (directory: string) => readdirSync(directory).sort().map(name => [name, readFileSync(join(directory, name), 'utf8')] as const);
 const headPath = (recovery: string, config: string) => join(recovery, discoverReceiptChain(recovery, config, 'opencode').head!.file);
 
-async function update(fixture: ReturnType<typeof legacyInstall>, answers: { migrate: string; final?: string }) {
+async function update(fixture: ReturnType<typeof legacyInstall>, answers: { migrate: string; template?: string; final?: string }) {
   const questions: string[] = [], output: string[] = [], errors: string[] = [];
   const status = await runUpdateFlow({ scope: 'project', project: fixture.project, checkRemote: false }, {
     ask: async question => {
       questions.push(question);
       if (question.startsWith('Type migrate')) return answers.migrate;
+      // ADR-014 D7 changed installed preflight command/guide references in role prompts, so template prompts are asked once.
+      if (/^Update (?:lead|operator|reviewer|qa|external) system prompt/.test(question)) {
+        if (answers.template === undefined) throw new Error(`Unscripted prompt: ${question}`);
+        return answers.template;
+      }
       if (question.startsWith('Choose new models')) return 'no';
       if (question.startsWith('Type update')) return answers.final ?? 'cancel';
       throw new Error(`Unexpected prompt: ${question}`);
@@ -112,7 +117,7 @@ test('skipping the legacy migration keeps update blocked with no writes', async 
 test('cancelling the final confirmation after migrate writes nothing', async t => {
   const fixture = legacyInstall(t);
   const before = snapshotFiles(fixture.recovery);
-  const result = await update(fixture, { migrate: 'migrate', final: 'cancel' });
+  const result = await update(fixture, { migrate: 'migrate', template: 'yes', final: 'cancel' });
   assert.equal(result.status, 0);
   assert.ok(result.output.includes('Update cancelled. No files or receipts were modified.'));
   assert.equal(readFileSync(fixture.config, 'utf8'), fixture.cleaned);
@@ -122,7 +127,7 @@ test('cancelling the final confirmation after migrate writes nothing', async t =
 
 test('consented migration applies the current policy and lets uninstall restore cleanly', async t => {
   const fixture = legacyInstall(t);
-  const result = await update(fixture, { migrate: 'migrate', final: 'update' });
+  const result = await update(fixture, { migrate: 'migrate', template: 'yes', final: 'update' });
   assert.equal(result.status, 0, result.errors.join('\n'));
   const saved = readFileSync(fixture.config, 'utf8');
   const operator = (parseConfiguration(saved, fixture.config).agents as Record<string, { permissions: PermissionRule[] }>).operator!.permissions;
@@ -151,7 +156,7 @@ test('consented migration applies the current policy and lets uninstall restore 
 
 test('receipt lineage rejects opaque evidence changed without migration evidence', async t => {
   const fixture = legacyInstall(t);
-  assert.equal((await update(fixture, { migrate: 'migrate', final: 'update' })).status, 0);
+  assert.equal((await update(fixture, { migrate: 'migrate', template: 'yes', final: 'update' })).status, 0);
   const path = headPath(fixture.recovery, fixture.config);
   const receipt = JSON.parse(readFileSync(path, 'utf8'));
   const operator = receipt.permissions.find((p: { path: string[] }) => p.path[1] === 'operator');

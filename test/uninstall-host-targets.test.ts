@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { makeTempRoot } from './temp-directory.ts';
 import { runInstallerFlow } from '../src/installer-flow.ts';
@@ -9,6 +9,8 @@ import { effectiveReceiptHost } from '../src/installation-receipt.ts';
 import { discoverReceiptChain, isLineageReceipt, readReceiptForRestore } from '../src/receipt-lineage.ts';
 import { runUninstallFlow } from '../src/uninstall-cli-flow.ts';
 import { selectUninstallTarget, uninstallPruneRoot } from '../src/uninstall-target.ts';
+import { preflightRuntimeFolder } from '../src/preflight-runtime-install.ts';
+import { projectId } from '../src/shared-locations.ts';
 import type { HostId } from '../src/host-registry.ts';
 
 type Fixture = { root: string; project: string; home: string; recovery: string; output: string[]; errors: string[]; prompts: string[] };
@@ -137,6 +139,46 @@ test('Antigravity global uninstall removes the global footprint without touching
   assert.equal(existsSync(join(globalConfig, 'rules')), false);
   assert.equal(existsSync(join(globalConfig, 'scripts')), false);
   assert.equal(existsSync(globalConfig), true, 'the global config root itself is never pruned');
+  assert.deepEqual(filesUnder(f.project), []);
+});
+
+/** Preflight-runtime receipt entries of the active Antigravity head for a target (ADR-014 D3). */
+function antigravityRuntimeEntries(f: Fixture, target: string) {
+  const head = discoverReceiptChain(f.recovery, target, 'antigravity').head;
+  return head?.receipt.version === 2 ? (head.receipt.managedFiles ?? []).filter(entry => entry.kind === 'preflight-runtime') : [];
+}
+
+test('Antigravity project uninstall removes the antigravity-project runtime folder and its receipt entries (ADR-014 D5, #265 U3.5)', async t => {
+  const f = fixture(t);
+  await install(f, 'antigravity', 'project');
+  const folder = preflightRuntimeFolder({ host: 'antigravity', scope: 'project', projectId: projectId(f.project), home: f.home });
+  const entries = antigravityRuntimeEntries(f, join(f.project, '.agents', 'hooks.json'));
+  assert.ok(entries.length > 0, 'the install records the runtime files');
+  assert.ok(entries.every(entry => resolve(entry.path).startsWith(resolve(folder))), 'every runtime entry is inside the runtime folder');
+  assert.equal(await uninstall(f, 'antigravity', { scope: 'project', project: f.project }, 'uninstall'), 0, f.errors.join('\n'));
+  for (const entry of entries) {
+    assert.equal(existsSync(entry.path), false, entry.path);
+    assert.ok(f.output.includes(`Preflight runtime file removed: ${entry.path}`), entry.path);
+  }
+  assert.equal(existsSync(folder), false, 'the runtime folder is removed once it is empty');
+  assert.ok(f.output.some(line => line.startsWith('Removed empty preflight runtime folder: ') && resolve(line.slice('Removed empty preflight runtime folder: '.length)) === resolve(folder)), f.output.join('\n'));
+  assert.equal(f.errors.length, 0, f.errors.join('\n'));
+});
+
+test('Antigravity global uninstall removes the antigravity-global runtime folder and its receipt entries (ADR-014 D5, #265 U3.5)', async t => {
+  const f = fixture(t);
+  await install(f, 'antigravity', 'global');
+  const folder = preflightRuntimeFolder({ host: 'antigravity', scope: 'global', home: f.home });
+  const entries = antigravityRuntimeEntries(f, join(f.home, '.gemini', 'config', 'hooks.json'));
+  assert.ok(entries.length > 0, 'the install records the runtime files');
+  assert.ok(entries.every(entry => resolve(entry.path).startsWith(resolve(folder))), 'every runtime entry is inside the runtime folder');
+  assert.equal(await uninstall(f, 'antigravity', { scope: 'global' }, 'uninstall'), 0, f.errors.join('\n'));
+  for (const entry of entries) {
+    assert.equal(existsSync(entry.path), false, entry.path);
+    assert.ok(f.output.includes(`Preflight runtime file removed: ${entry.path}`), entry.path);
+  }
+  assert.equal(existsSync(folder), false, 'the runtime folder is removed once it is empty');
+  assert.ok(f.output.some(line => line.startsWith('Removed empty preflight runtime folder: ') && resolve(line.slice('Removed empty preflight runtime folder: '.length)) === resolve(folder)), f.output.join('\n'));
   assert.deepEqual(filesUnder(f.project), []);
 });
 

@@ -26,7 +26,7 @@ export type LegacyMigrationEvidence = { from: unknown; replaced: PermissionRule[
 export type PermissionEvidence = { path: string[]; order: PermissionRule[]; owned: AttributedRule[]; opaque?: FieldChange; legacyMigration?: LegacyMigrationEvidence };
 export type ManagedFileEvidence = {
   path: string;
-  kind: 'config' | 'instructions' | 'rules' | 'skills' | 'settings' | 'commands';
+  kind: 'config' | 'instructions' | 'rules' | 'skills' | 'settings' | 'commands' | 'preflight-runtime';
   before: { absent: true } | { digest?: string; content?: string; contentBase64?: string };
   after: { absent: true } | { digest?: string; content?: string; contentBase64?: string };
 };
@@ -70,7 +70,7 @@ export function validateV2Receipt(value: unknown, target: string, allowPending =
   if (managedFiles !== undefined) {
     if (!Array.isArray(managedFiles)) throw new Error('Invalid managedFiles array in lineage receipt.');
     for (const f of managedFiles) {
-      if (!record(f) || typeof f.path !== 'string' || !['config', 'instructions', 'rules', 'skills', 'settings', 'commands'].includes(String(f.kind)) || !record(f.before) || !record(f.after)) {
+      if (!record(f) || typeof f.path !== 'string' || !['config', 'instructions', 'rules', 'skills', 'settings', 'commands', 'preflight-runtime'].includes(String(f.kind)) || !record(f.before) || !record(f.after)) {
         throw new Error('Invalid managedFiles evidence item.');
       }
       for (const state of [f.before, f.after]) {
@@ -348,10 +348,13 @@ export function planV2Restore(receipt: V2Receipt, text: string): { updated: stri
   const managedTargets = new Set<string>();
   if (receipt.managedFiles) {
     for (const f of receipt.managedFiles) {
-      const safePath = assertSafeFilesystemPath(f.path, 'file');
+      // Preflight runtime paths are not path-checked here: a symlink or directory there is kept and reported by planPreflightRuntimeUninstall.
+      const safePath = f.kind === 'preflight-runtime' ? resolve(f.path) : assertSafeFilesystemPath(f.path, 'file');
       const identity = canonicalTarget(safePath);
       if ([...managedTargets].some(existing => existing === identity || existing.startsWith(identity + (process.platform === 'win32' ? '\\' : '/')) || identity.startsWith(existing + (process.platform === 'win32' ? '\\' : '/')))) conflicts.push(`${f.path} (duplicate or overlapping managed target)`);
       managedTargets.add(identity);
+      // Installed preflight runtime files are planned and removed by planPreflightRuntimeUninstall (ADR-014); they never block here.
+      if (f.kind === 'preflight-runtime') continue;
       const exists = existsSync(f.path);
       const current = exists ? readFileSync(f.path) : undefined;
       const readState = (state: { absent?: true; content?: string; contentBase64?: string; digest?: string }, label: string): Buffer | undefined | null => {
@@ -404,10 +407,12 @@ export function prepareManagedFilePlan(receipt: V2Receipt, backupParent: string)
   const plans: ManagedRestorePlan['plans'] = [];
   const targets = new Set<string>();
   for (const f of receipt.managedFiles) {
-    const safePath = assertSafeFilesystemPath(f.path, 'file');
+    // Preflight runtime paths are not path-checked here: a symlink or directory there is kept and reported by planPreflightRuntimeUninstall.
+    const safePath = f.kind === 'preflight-runtime' ? resolve(f.path) : assertSafeFilesystemPath(f.path, 'file');
     const identity = canonicalTarget(safePath);
     if ([...targets].some(existing => existing === identity || existing.startsWith(identity + (process.platform === 'win32' ? '\\' : '/')) || identity.startsWith(existing + (process.platform === 'win32' ? '\\' : '/')))) throw new Error(`Duplicate or overlapping managed restore target: ${f.path}`);
     targets.add(identity);
+    if (f.kind === 'preflight-runtime') continue;
     const exists = existsSync(f.path);
     const current = exists ? readFileSync(f.path) : undefined;
     const stateMatches = (state: { absent?: true; content?: string; contentBase64?: string; digest?: string }) => {

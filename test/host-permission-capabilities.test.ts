@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { diagnoseHost } from '../src/native-diagnostics.ts';
-import { supportedHosts } from '../src/host-registry.ts';
+import { resolve } from 'node:path';
+import { HOST_CAPABILITIES, supportedHosts } from '../src/host-registry.ts';
+import { planPreflightRuntimeDeployment, preflightRuntimeFolder } from '../src/preflight-runtime-install.ts';
+import { planPreflightRuntime } from '../src/preflight-runtime.ts';
 import { formatHostPermissionRow, hostPermissionMatrix, permissionBoundaryStatuses, permissionCapabilities, type HostPermissionRow } from '../src/host-permission-capabilities.ts';
 
 const documentation = readFileSync(new URL('../docs/host-permission-capabilities.md', import.meta.url), 'utf8');
@@ -62,4 +65,36 @@ test('healthy installation does not promote unsupported or unverified boundaries
   assert.equal(report.permissionCapabilities, hostPermissionMatrix.cursor);
   assert.ok(Object.values(report.permissionCapabilities.capabilities).every(cell => cell.status === 'unsupported'));
   assert.ok(formatHostPermissionRow(hostPermissionMatrix.codex).join('\n').includes(': unverified'));
+});
+
+test('HOST_CAPABILITIES.configLocations covers installed preflight runtime folders for every deploying host and scope (R3-03)', () => {
+  const repoRoot = resolve(import.meta.dirname, '..');
+  const plan = planPreflightRuntime(repoRoot, { version: '0.0.0-test', commit: '0'.repeat(40) });
+  const cases: Array<readonly ['opencode' | 'claude-code' | 'antigravity' | 'codex', 'project' | 'global']> = [
+    ['opencode', 'project'],
+    ['opencode', 'global'],
+    ['claude-code', 'project'],
+    ['claude-code', 'global'],
+    ['antigravity', 'project'],
+    ['antigravity', 'global'],
+    ['codex', 'global'],
+  ];
+  for (const [host, scope] of cases) {
+    const rawFolder = preflightRuntimeFolder({
+      host,
+      scope,
+      home: '/placeholder-home',
+      ...(scope === 'project' ? { projectId: 'placeholder-project' } : {}),
+    });
+    const expectedLocation = rawFolder
+      .replace('/placeholder-home', '~')
+      .replace('placeholder-project', '<project ID>');
+    assert.ok(HOST_CAPABILITIES[host].configLocations[scope].includes(expectedLocation), `${host} ${scope} configLocations missing ${expectedLocation}`);
+    assert.ok(HOST_CAPABILITIES[host].disclosures.some(line => line.includes(expectedLocation)), `${host} disclosures missing ${expectedLocation}`);
+    const deployment = planPreflightRuntimeDeployment(plan, repoRoot, rawFolder);
+    for (const file of deployment.files) {
+      const normalized = file.path.replace(/\\/g, '/').replace('/placeholder-home', '~').replace('placeholder-project', '<project ID>');
+      assert.ok(normalized.startsWith(`${expectedLocation}/`), `${host} ${scope} planned path ${normalized} outside ${expectedLocation}`);
+    }
+  }
 });

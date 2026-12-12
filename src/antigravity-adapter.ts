@@ -37,6 +37,7 @@ import {
   type AntigravityTier,
 } from './antigravity-compiler.ts';
 import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts';
+import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, formatPartialRuntimeRecoveryMessage, isPreflightRuntimeUnchanged, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
 import { HOST_CAPABILITIES, HOST_MODEL_PRESETS, type HostRolePreset } from './host-registry.ts';
 import { antigravityGlobalModelPreferencesPath, antigravityPreferenceEvidence, assertAntigravityPreferencePredecessorState, assertNoAntigravityPreferenceDeploymentOverlap, planAntigravityModelPreferenceWrites, preflightAntigravityPreferenceWrites } from './antigravity-model-preferences.ts';
 import { discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims, type ProcedureFilePlan } from './procedure-deployment.ts';
@@ -50,6 +51,14 @@ export interface AntigravityAdapterInstallOptions {
   commandsDirectory?: string | undefined;
   context?: string | undefined;
   harnessVersion?: HarnessVersionStamp | undefined;
+  /** The harness checkout that supplies the preflight runtime sources. Defaults to this repository. */
+  harnessRoot?: string | undefined;
+  /**
+   * install (default) vs update: both write the runtime before finalizing the successor receipt (ADR-014 D5, #265);
+   * update asks before replacing locally modified or unowned runtime files.
+   */
+  mode?: 'install' | 'update' | undefined;
+  applyPreflightRuntime?: typeof applyPreflightRuntimeDeployment | undefined;
   hasPendingSharedLocations?: boolean | undefined;
   onBeforeApply?: (() => void) | undefined;
   onConfirmed?: (() => boolean | void) | undefined;
@@ -140,6 +149,17 @@ export async function askAntigravityTiers(defaults: Record<NativeRole, Antigravi
   return tiers;
 }
 
+/** The installed Operator command for a scope when the caller does not supply one (ADR-014 D2). Pure: reads and writes nothing. */
+function installedAntigravityPreflightCommand(scope: 'project' | 'global', projectRoot: string | undefined, home: string): string {
+  if (scope === 'project' && !projectRoot) throw new Error('Project scope requires a valid project root directory.');
+  return resolvePreflightCommand({ host: 'antigravity', home, scope, ...(scope === 'project' ? { project: projectRoot! } : {}) }).command;
+}
+
+/**
+ * Compiles the Antigravity Lead rule and the target configs for one scope. `preflightCommand` is the installed Operator
+ * command (ADR-014 D7) named in the generated child summaries; when omitted it is the installed command for the scope,
+ * never the checkout command.
+ */
 export function planAntigravityDeployment(
   scope: 'project' | 'global',
   projectRoot: string | undefined,
@@ -147,14 +167,15 @@ export function planAntigravityDeployment(
   agentsDir: string,
   commandsDir: string,
   priorManagedFiles?: readonly ManagedFileEvidence[],
-  tiers: Record<NativeRole, AntigravityTier> = installedAntigravityTiers(scope, projectRoot, home)
+  tiers: Record<NativeRole, AntigravityTier> = installedAntigravityTiers(scope, projectRoot, home),
+  preflightCommand?: string | undefined
 ): {
   targetConfig: string;
   filesToDeploy: AntigravityDeploymentItem[];
   tiers: Record<NativeRole, AntigravityTier>;
   skills: ProcedureFilePlan[];
 } {
-  const roles = loadRoleDefinitions(agentsDir);
+  const roles = loadRoleDefinitions(agentsDir, preflightCommand ?? installedAntigravityPreflightCommand(scope, projectRoot, home));
   const presetsWithTiers = antigravityPresetsWithTiers(tiers);
   const leadRule = compileLeadOrchestrationRule(roles, presetsWithTiers);
   const subagentFiles = compileAntigravitySubagents(roles, presetsWithTiers, scope);
@@ -438,9 +459,27 @@ export function checkAntigravityConfigMerge(options: AntigravityPlanLocations): 
 export async function installAntigravity(options: AntigravityAdapterInstallOptions): Promise<number> {
   const { scope, project, ask, output, error } = options;
   const { home, agentsDir, commandsDir, backupParent, initialTarget } = resolveAntigravityLocations(options);
+  const harnessRoot = options.harnessRoot ?? resolve(fileURLToPath(new URL('..', import.meta.url)));
+  const updating = options.mode === 'update';
 
   output(`\nTarget Host: Google Antigravity\nScope: ${scope}`);
   if (project) output(`Project: ${project}`);
+
+  // ADR-014 (#265 H6): the installed runtime is stamped with the harness version. A missing stamp throws here, before any write.
+  let preflightRuntime: PreflightRuntime;
+  try {
+    preflightRuntime = preparePreflightRuntime({
+      host: 'antigravity',
+      home,
+      scope,
+      ...(scope === 'project' ? { project: project! } : {}),
+      harnessRoot,
+      stamp: options.harnessVersion as HarnessVersionStamp,
+    });
+  } catch (err) {
+    error(err instanceof Error ? err.message : String(err));
+    return 2;
+  }
 
   const snapshot = discoverReceiptChain(backupParent, initialTarget, 'antigravity');
   const priorManagedFiles = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.managedFiles
@@ -464,11 +503,21 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
 
   let plan: ReturnType<typeof planAntigravityDeployment>;
   try {
-    plan = planAntigravityDeployment(scope, project, home, agentsDir, commandsDir, priorManagedFiles);
+    plan = planAntigravityDeployment(scope, project, home, agentsDir, commandsDir, priorManagedFiles, undefined, preflightRuntime.command);
   } catch (err) {
     if (!(err instanceof AntigravityConfigMergeError)) throw err;
     error(formatAntigravityConfigMergeError(err, backupParent));
     return 1;
+  }
+
+  // Read-only planning of the runtime (ADR-014 D5). Install refuses a locally modified or unowned file here, before any prompt;
+  // update reports it as a replacement candidate that needs an explicit yes (#265 H2).
+  let runtimeDeployment: PreflightRuntimeDeployment;
+  try {
+    runtimeDeployment = planPreflightRuntimeDeployment(preflightRuntime.plan, harnessRoot, preflightRuntime.folder, priorManagedFiles, { mode: updating ? 'update' : 'install' });
+  } catch (err) {
+    error(err instanceof Error ? err.message : String(err));
+    return 2;
   }
 
   let tiers: Record<NativeRole, AntigravityTier>;
@@ -479,7 +528,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
     return 2;
   }
   if (nativeRoles.some(role => tiers[role] !== plan.tiers[role])) {
-    plan = planAntigravityDeployment(scope, project, home, agentsDir, commandsDir, priorManagedFiles, tiers);
+    plan = planAntigravityDeployment(scope, project, home, agentsDir, commandsDir, priorManagedFiles, tiers, preflightRuntime.command);
   }
   output('\nRole tiers (tier only; exact model and availability unverified):');
   for (const role of nativeRoles) output(`  ${role}: ${tiers[role]}${role === 'lead' ? ' (session model)' : ''}`);
@@ -520,6 +569,25 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
     else if (f.status === 'customized' && /^(yes|y)$/i.test((await ask(`Overwrite customized/unowned procedure skill ${f.path}? (yes/no)`, 'no')).trim())) selectedSkills.add(canonicalPath(f.path));
   }
 
+  // ADR-014 (#265): the installed Operator runtime is listed before the final confirmation. Replacing a locally
+  // modified or unowned runtime file needs an explicit yes (default No); declining stops the whole update, with no writes.
+  let runtimeConfirm: Awaited<ReturnType<typeof confirmPreflightRuntimeUpdate>>;
+  try {
+    runtimeConfirm = await confirmPreflightRuntimeUpdate({
+      runtime: preflightRuntime,
+      deployment: runtimeDeployment,
+      mode: updating ? 'update' : 'install',
+      ask,
+      output,
+    });
+  } catch (err) {
+    error(err instanceof Error ? err.message : String(err));
+    return 2;
+  }
+  if (!runtimeConfirm.proceed) return 0;
+  const runtimeChanged = runtimeConfirm.hasWrites;
+  const runtimeReplaceCandidates = runtimeConfirm.replaceCandidates;
+
   const preferencePlan = await planAntigravityModelPreferenceWrites({
     scope,
     ...(project ? { project } : {}),
@@ -543,6 +611,9 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
 
   const exclude = previewGitExclude(scope === 'project' ? project : undefined, 'antigravity', output);
   const canonicalHook = scope === 'project' ? await promptCanonicalHook(project, 'antigravity', ask, output) : undefined;
+  if (scope === 'project') {
+    output('Note (project scope): generated .agents/agents/ files embed an absolute path under your home directory for the installed preflight runtime, which is machine-specific if committed for teammates or CI (ADR-014).');
+  }
   if (options.harnessVersion) output(`Harness version: ${formatVersionStamp(options.harnessVersion)}`);
   // Enter does not apply a default here: only an explicit yes writes files.
   output('');
@@ -594,9 +665,14 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
       combinedManagedFiles.push(ev);
     }
   }
+  // Runtime entries keep the earliest before-state; only the latest after-state changes (ADR-014 D3).
+  for (const ev of runtimeDeployment.evidence) {
+    const existing = combinedManagedFiles.find(m => canonicalPath(m.path) === canonicalPath(ev.path));
+    if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(structuredClone(ev));
+  }
 
   const configChanged = targetFinal !== (targetInitial ?? '');
-  const hasWrites = selectedFilesToWrite.length > 0 || preferencePlan.writes.length > 0 || selectedSkills.size > 0;
+  const hasWrites = selectedFilesToWrite.length > 0 || preferencePlan.writes.length > 0 || selectedSkills.size > 0 || runtimeChanged;
 
   if (!hasWrites && !configChanged) {
     output('Configuration and artifacts already match; no files, backups, or receipts were modified.');
@@ -617,6 +693,8 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
 
   const pending = writePendingSuccessor(snapshot, successor);
   const receiptPath = pending.path;
+  let runtimeWriteStarted = false;
+  let runtimeWrittenCount = 0;
 
   try {
     revalidatePendingSuccessor(pending);
@@ -624,6 +702,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
     preflightAntigravityDeployment(plan.filesToDeploy);
     preflightAntigravityPreferenceWrites(preferencePlan.writes);
     preflightProcedureFiles(plan.skills.filter(file => selectedSkills.has(canonicalPath(file.path))));
+    if (runtimeChanged) preflightPreflightRuntimeDeployment(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates });
 
     for (const f of selectedFilesToWrite) {
       saveInstallation(f.absolutePath, f.currentContent, f.content, backupParent);
@@ -632,6 +711,11 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
       saveInstallation(file.path, file.currentContent, file.content, backupParent);
     }
     if (selectedSkills.size) applyProcedureFiles(plan.skills, selectedSkills, backupParent, path => output(`Procedure skill backup: ${path}`));
+    // Both install and update write runtime files before finalizing the successor receipt (ADR-014 D5).
+    if (runtimeChanged) {
+      runtimeWriteStarted = true;
+      runtimeWrittenCount = (options.applyPreflightRuntime ?? applyPreflightRuntimeDeployment)(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths.length;
+    }
   } catch (err) {
     const targetUnchanged = (existsSync(plan.targetConfig) ? readFileSync(plan.targetConfig, 'utf8') : undefined) === targetInitial;
     const allFilesUnchanged = selectedFilesToWrite.every(f => {
@@ -643,17 +727,23 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
       const current = existsSync(file.path) ? readFileSync(file.path) : undefined;
       return current === undefined ? file.current === undefined : file.current !== undefined && current.equals(file.current);
     });
+    const runtimeFilesUnchanged = isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted);
 
-    if (targetUnchanged && allFilesUnchanged && !(err instanceof Error && err.message.includes('Procedure skill deployment may be partial'))) {
+    if (runtimeFilesUnchanged && targetUnchanged && allFilesUnchanged && !(err instanceof Error && err.message.includes('Procedure skill deployment may be partial'))) {
       recoverFailedSuccessor(pending, targetInitial);
     } else {
-      error(`Configuration or artifact writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}.`);
+      error(formatPartialRuntimeRecoveryMessage('Configuration, artifact, or preflight runtime', preflightRuntime.folder, receiptPath));
     }
     throw err;
   }
 
   finalizeSuccessor(pending, targetFinal);
   finishGitExclude(exclude, output, error);
+  if (runtimeChanged) {
+    output(updating
+      ? `Preflight runtime written: ${preflightRuntime.folder} (${runtimeWrittenCount} file(s)).`
+      : `Preflight runtime written: ${preflightRuntime.folder}`);
+  }
   if (!finishCanonicalHook(canonicalHook, output, error)) return 1;
   if (options.onConfirmed?.() === false) return 1;
 
@@ -665,6 +755,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   output('• Workflow skills and MCP config generated.\n');
   output('• Child role tiers are written to each subagent frontmatter; exact models and access are not configured or verified.');
   output('• Per-role desired model labels saved as preferences only; effective models/access are not configured or verified.');
+  output(`• Installed preflight command: ${preflightRuntime.command} (runtime not verified by this harness; the Operator and External subagent files name it).`);
 
   return 0;
 }
@@ -890,4 +981,26 @@ export async function diagnoseAntigravity(options: { project?: string | undefine
     issues,
     notes,
   };
+}
+
+/**
+ * Read-only report for the installed Antigravity preflight runtime of one scope (ADR-014 D4). The receipt is read from the
+ * active head of that scope's Antigravity target (`.agents/hooks.json` or `~/.gemini/config/hooks.json`). Writes nothing.
+ * The doctor prints it; it does not change the exit status, which matches the Claude Code and Codex reports.
+ */
+export function diagnoseAntigravityPreflightRuntime(options: { home: string; scope: 'project' | 'global'; project?: string | undefined; recoveryDirectory?: string | undefined }): PreflightRuntimeReport {
+  const project = options.project ? resolve(options.project) : undefined;
+  if (options.scope === 'project' && project === undefined) throw new Error('Project-scope Antigravity runtime requires a project directory.');
+  const receiptTarget = options.scope === 'project'
+    ? join(project!, '.agents', 'hooks.json')
+    : join(options.home, '.gemini', 'config', 'hooks.json');
+  const backupParent = options.recoveryDirectory ?? process.env.ADVANCED_HARNESS_RECOVERY_DIR ?? join(options.home, 'Projects', 'advanced-harness-backups');
+  return diagnosePreflightRuntime({
+    host: 'antigravity',
+    home: options.home,
+    scope: options.scope,
+    ...(options.scope === 'project' ? { project: project! } : {}),
+    receiptTarget,
+    backupParent,
+  });
 }

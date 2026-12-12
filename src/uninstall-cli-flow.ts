@@ -5,6 +5,7 @@ import { planUninstall } from './installation-receipt.ts';
 import { applyManagedFilePlan, isLineageReceipt, planV2Restore, prepareManagedFilePlan } from './receipt-lineage.ts';
 import type { HostId } from './host-registry.ts';
 import { finishGitExclude, previewGitExclude, type GitExcludeOwner } from './git-exclude.ts';
+import { applyPreflightRuntimeUninstall, planPreflightRuntimeUninstall } from './preflight-runtime-install.ts';
 import { finishCanonicalHook, previewCanonicalHookRemoval, type CanonicalHookOwner } from './canonical-git-hook.ts';
 
 export async function runUninstallFlow(input: {
@@ -38,8 +39,11 @@ export async function runUninstallFlow(input: {
       return 1;
     }
   }
-  input.output(`Planned actions (${plan.actions.length + (input.hostStep?.actions.length ?? 0)}):`);
-  for (const action of [...plan.actions, ...(input.hostStep?.actions ?? [])]) input.output(`  ${action}`);
+  // Installed preflight runtime (ADR-014): planned here, re-checked after confirmation, applied after the managed restore.
+  const runtimeManagedFiles = isLineageReceipt(input.receipt) ? input.receipt.managedFiles ?? [] : [];
+  const runtime = planPreflightRuntimeUninstall(runtimeManagedFiles);
+  input.output(`Planned actions (${plan.actions.length + (input.hostStep?.actions.length ?? 0) + runtime.actions.length}):`);
+  for (const action of [...plan.actions, ...(input.hostStep?.actions ?? []), ...runtime.actions]) input.output(`  ${action}`);
   const excludeOwner = (['opencode', 'claude-code', 'antigravity'] as const).find(owner => owner === (input.host ?? 'opencode')) as GitExcludeOwner | undefined;
   const exclude = excludeOwner ? previewGitExclude(input.excludeRoot, excludeOwner, input.output, { remove: true }) : undefined;
   const canonicalHook = excludeOwner ? previewCanonicalHookRemoval(input.excludeRoot, excludeOwner as CanonicalHookOwner, input.output) : undefined;
@@ -56,6 +60,11 @@ export async function runUninstallFlow(input: {
   }
   if (reviewedAgain.updated !== plan.updated) {
     input.error('Uninstall plan changed during confirmation. No writes made; review and retry.');
+    return 1;
+  }
+  const runtimeAgain = planPreflightRuntimeUninstall(runtimeManagedFiles);
+  if (JSON.stringify({ remove: runtime.remove, kept: runtime.kept, folders: runtime.folders }) !== JSON.stringify({ remove: runtimeAgain.remove, kept: runtimeAgain.kept, folders: runtimeAgain.folders })) {
+    input.error('Uninstall blocked because the installed preflight runtime changed during confirmation. No writes made.');
     return 1;
   }
   if (isLineageReceipt(input.receipt) && input.receipt.managedFiles?.length) {
@@ -87,6 +96,17 @@ export async function runUninstallFlow(input: {
       input.error(`Uninstall partially completed${saved ? '; configuration was restored' : ''}. ${String(err)}. Review completed work and backups before retrying.`);
       return 1;
     }
+  }
+  if (runtime.actions.length) {
+    let runtimeResult: ReturnType<typeof applyPreflightRuntimeUninstall>;
+    try { runtimeResult = applyPreflightRuntimeUninstall(runtime); }
+    catch (err) {
+      input.error(`Uninstall partially completed; the preflight runtime was not fully removed. ${String(err)}. Review completed work and backups before retrying.`);
+      return 1;
+    }
+    for (const path of runtimeResult.removed) input.output(`Preflight runtime file removed: ${path}`);
+    for (const kept of runtimeResult.kept) input.output(`Kept preflight runtime file (${kept.reason}): ${kept.path}`);
+    for (const folder of runtimeResult.removedFolders) input.output(`Removed empty preflight runtime folder: ${folder}`);
   }
   if (input.hostStep) {
     try { for (const line of input.hostStep.apply()) input.output(line); }

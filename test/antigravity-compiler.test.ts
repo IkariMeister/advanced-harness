@@ -108,11 +108,11 @@ test('compileAntigravitySubagents emits deterministic YAML frontmatter files for
   const expectedBodies: Partial<Record<(typeof antigravityChildRoles)[number], { title: string; body: string }>> = {
     operator: {
       title: 'Harness Git & Memory Operator',
-      body: 'Owns local Git, worktree lifecycle, and shared MEMORY.md updates (plus approved AGENTS.md / AGENTS.personal.md consolidation). Does not edit app source.',
+      body: 'Owns local Git, worktree lifecycle, and shared MEMORY.md updates (plus approved AGENTS.md / AGENTS.personal.md consolidation). Does not edit app source. Runs preflight with `npm run harness:preflight -- --worktree <path> --base <confirmed-base> --task <key> --json`.',
     },
     external: {
       title: 'Harness Remote & Service Integrator',
-      body: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source.',
+      body: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source. Preflight command: `npm run harness:preflight --`.',
     },
     researcher: {
       title: 'Codebase Researcher',

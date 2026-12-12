@@ -8,7 +8,7 @@ import {
   resolveProjectLocations,
   validateProfile,
   type ProjectProfile,
-} from '../project-setup.ts';
+} from '../project-profile.ts';
 import type { ChangeOrigin, Changeset, CheckOutcome, PreflightCheck } from './types.ts';
 import { addedTextByteLength, MAX_SECRET_SCAN_BYTES, safeGitleaksRuleId, scanAddedText, type SecretFinding } from './secret-scanner.ts';
 import { markConfigurableBuiltIn, markTrustedPolicyDependent, matchesGlob, validateSensitivePathGlobs } from './path-policy.ts';

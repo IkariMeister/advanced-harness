@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempRoot } from './temp-directory.ts';
 import { runUpdateFlow } from '../src/update-cli-flow.ts';
+import { PREFLIGHT_RUNTIME_DOC, traceRuntimeClosure } from '../src/preflight-runtime.ts';
 import { nativeRoles, parseConfiguration } from '../src/native-installer.ts';
 import type { PermissionRule } from '../src/permission-reconciliation.ts';
 import { discoverReceiptChain } from '../src/receipt-lineage.ts';
@@ -820,12 +821,23 @@ test('update flow partial command write failure retains pending recovery evidenc
   assert.ok(errors.some(e => e.includes('pending recovery evidence retained')));
 });
 
+/** Copies the planner inputs of the preflight runtime (static closure, docs, src/preflight, jsonc-parser) from a real checkout. */
+function copyPreflightRuntimeInputs(from: string, to: string): void {
+  for (const file of [...traceRuntimeClosure(from).files, PREFLIGHT_RUNTIME_DOC]) {
+    mkdirSync(dirname(join(to, file)), { recursive: true });
+    copyFileSync(join(from, file), join(to, file));
+  }
+  cpSync(join(from, 'src', 'preflight'), join(to, 'src', 'preflight'), { recursive: true });
+  cpSync(join(from, 'node_modules', 'jsonc-parser'), join(to, 'node_modules', 'jsonc-parser'), { recursive: true });
+}
+
 test('update flow shows a -dev harness checkout version and compares by commit', async t => {
   const root = makeTempRoot('harness-update-dev-');
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const harnessRoot = join(root, 'checkout');
   mkdirSync(harnessRoot);
   writeFileSync(join(harnessRoot, 'package.json'), JSON.stringify({ version: '0.3.0-dev' }));
+  copyPreflightRuntimeInputs(fileURLToPath(new URL('..', import.meta.url)), harnessRoot);
   const project = join(root, 'project');
   mkdirSync(project);
   writeFileSync(join(project, 'opencode.json'), JSON.stringify(createDummyInstalledConfig(), null, 2));

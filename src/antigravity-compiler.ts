@@ -160,7 +160,7 @@ export function compileAntigravitySubagentSpec(
         enableMCPTools: false,
         tools,
         workspace: 'inherit',
-        instructionSummary: 'Owns local Git, worktree lifecycle, and shared MEMORY.md updates (plus approved AGENTS.md / AGENTS.personal.md consolidation). Does not edit app source.',
+        instructionSummary: `Owns local Git, worktree lifecycle, and shared MEMORY.md updates (plus approved AGENTS.md / AGENTS.personal.md consolidation). Does not edit app source. Runs preflight with \`${definition.preflightCommand} --worktree <path> --base <confirmed-base> --task <key> --json\`.`,
       };
     case 'external':
       return {
@@ -172,7 +172,7 @@ export function compileAntigravitySubagentSpec(
         enableMCPTools: true,  // Exclusively owns MCP and remote services
         tools,
         workspace: 'inherit',
-        instructionSummary: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source.',
+        instructionSummary: `Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source. Preflight command: \`${definition.preflightCommand}\`.`,
       };
     case 'researcher':
       return {

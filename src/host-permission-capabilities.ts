@@ -51,8 +51,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
       },
       roleCommands: {
         status: 'unverified',
-        scope: 'Native allow/ask/deny policies compile per role; static policy tests do not demonstrate all command routes or Reviewer/QA runtime re-runs.',
-        evidence: [doc('docs/opencode-native-workflow.md'), regression('test/role-definitions.test.ts')],
+        scope: 'Native allow/ask/deny policies compile per role (including Operator allow + ordered ASK guards for the installed node preflight command, ADR-014); static policy tests do not demonstrate all command routes or Reviewer/QA runtime re-runs.',
+        evidence: [doc('docs/opencode-native-workflow.md'), regression('test/role-definitions.test.ts'), doc('docs/adr/0014-self-contained-installed-preflight-runtime.md')],
       },
       roleExposure: {
         status: 'advisory',
@@ -76,8 +76,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
       },
       localRemoteIsolation: {
         status: 'advisory',
-        scope: 'Operator has whole-tool Bash for local Git bootstrap (ADR-005, #200); its git push/pull/clone and gh denies are instruction-only and its Bash calls use Claude default prompts. Project settings deny destructive Git and git fetch --upload-pack/-u for every role. Not a sandbox.',
-        evidence: [doc('docs/adr/0005-claude-code-operator-bash.md'), regression('test/claude-code-compiler.test.ts'), doc('README.md#agents-and-fixed-per-host-model-presets')],
+        scope: 'Operator has whole-tool Bash for local Git bootstrap (ADR-005, #200); its git push/pull/clone and gh denies are instruction-only and its Bash calls (including the installed preflight command, ADR-014) use Claude default prompts without adding preflight allow rules. Project settings deny destructive Git and git fetch --upload-pack/-u for every role. Not a sandbox.',
+        evidence: [doc('docs/adr/0005-claude-code-operator-bash.md'), regression('test/claude-code-compiler.test.ts'), doc('README.md#agents-and-fixed-per-host-model-presets'), doc('docs/adr/0014-self-contained-installed-preflight-runtime.md')],
       },
       roleCommands: {
         status: 'unsupported',
@@ -106,8 +106,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
       },
       localRemoteIsolation: {
         status: 'advisory',
-        scope: 'Local/external ownership is instructional. Direct-command hooks are not isolation against indirect scripts or other processes.',
-        evidence: [doc('SECURITY.md'), regression('test/antigravity-compiler.test.ts')],
+        scope: 'Local/external ownership is instructional. PreToolUse hooks guard destructive Git and gh pr merge with no per-command preflight allowlist (ADR-014); direct-command hooks are not isolation against indirect scripts or other processes.',
+        evidence: [doc('SECURITY.md'), regression('test/antigravity-compiler.test.ts'), doc('docs/adr/0014-self-contained-installed-preflight-runtime.md')],
       },
       roleCommands: {
         status: 'advisory',
@@ -136,8 +136,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
       },
       localRemoteIsolation: {
         status: 'unverified',
-        scope: 'Operator and External run with danger-full-access, so the sandbox does not restrict their writes or network; Operator\'s remote-Git and gh denies are instruction-only, and enforcement of the managed rules for those roles is unverified. Profiles configure network/MCP differences and command rules; these do not establish complete local/remote isolation across shell and tool routes.',
-        evidence: [doc('SECURITY.md'), regression('test/codex-role-processes.test.ts')],
+        scope: 'Operator and External run with danger-full-access, so the sandbox does not restrict their writes or network; Operator\'s remote-Git and gh denies are instruction-only, the installed preflight command runs without a preflight-specific guard in role-process mode (ADR-014), and enforcement of the managed rules for those roles is unverified. Profiles configure network/MCP differences and command rules; these do not establish complete local/remote isolation across shell and tool routes.',
+        evidence: [doc('SECURITY.md'), regression('test/codex-role-processes.test.ts'), doc('docs/adr/0014-self-contained-installed-preflight-runtime.md')],
       },
       roleCommands: {
         status: 'unverified',

@@ -32,6 +32,20 @@ import { saveInstallation, type Ask } from './native-installer.ts';
 import { nativeRoles, type NativeRole } from './native-role-types.ts';
 import { discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims, type ProcedureFilePlan } from './procedure-deployment.ts';
 import { loadRoleDefinitions } from './role-definitions.ts';
+import {
+  applyPreflightRuntimeDeployment,
+  confirmPreflightRuntimeUpdate,
+  diagnosePreflightRuntime,
+  formatPartialRuntimeRecoveryMessage,
+  isPreflightRuntimeUnchanged,
+  planPreflightRuntimeDeployment,
+  preflightPreflightRuntimeDeployment,
+  preparePreflightRuntime,
+  resolvePreflightCommand,
+  type PreflightRuntime,
+  type PreflightRuntimeDeployment,
+  type PreflightRuntimeReport,
+} from './preflight-runtime-install.ts';
 import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts';
 import {
   claudeAdvisories,
@@ -62,6 +76,14 @@ export interface ClaudeCodeInstallOptions {
   commandsDirectory?: string | undefined;
   skillsDirectory?: string | undefined;
   harnessVersion?: HarnessVersionStamp | undefined;
+  /** The harness checkout that supplies the preflight runtime sources. Defaults to this repository. */
+  harnessRoot?: string | undefined;
+  /**
+   * install (default) vs update: both write the runtime before finalizing the successor receipt (ADR-014 D5, #265);
+   * update asks before replacing locally modified or unowned runtime files.
+   */
+  mode?: 'install' | 'update' | undefined;
+  applyPreflightRuntime?: typeof applyPreflightRuntimeDeployment | undefined;
   hasPendingSharedLocations?: boolean | undefined;
   onBeforeApply?: (() => void) | undefined;
   onConfirmed?: (() => boolean | void) | undefined;
@@ -248,11 +270,13 @@ export function planClaudeDeployment(
   priorManagedFiles: readonly ManagedFileEvidence[] = [],
   models: Record<NativeRole, string> = installedClaudeModels(targetOrProject),
   mcp: ClaudeMcpSelection = installedClaudeMcp(asTarget(targetOrProject)),
-  previousMcp: ClaudeMcpSelection = installedClaudeMcp(asTarget(targetOrProject))
+  previousMcp: ClaudeMcpSelection = installedClaudeMcp(asTarget(targetOrProject)),
+  /** The Operator preflight command substituted into role text (ADR-014 D7). Required so callers never fall back silently. */
+  preflightCommand: string
 ): { files: ClaudeCodeDeploymentItem[]; mappings: Record<NativeRole, ClaudeRoleMapping>; settingsPath: string; models: Record<NativeRole, string>; skills: ProcedureFilePlan[]; mcp: ClaudeMcpSelection } {
   const target = asTarget(targetOrProject);
   const { claudeDirectory, label } = target;
-  const roles = loadRoleDefinitions(agentsDirectory);
+  const roles = loadRoleDefinitions(agentsDirectory, preflightCommand);
   const mappings = mappingsFor(roles, mcp);
   const commands = loadWorkflowCommands(commandsDirectory);
 
@@ -346,8 +370,26 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const agentsDir = options.agentsDirectory ?? defaultAgentsDirectory();
   const commandsDir = options.commandsDirectory ?? defaultCommandsDirectory();
   const backupParent = options.recoveryDirectory ?? process.env.ADVANCED_HARNESS_RECOVERY_DIR ?? join(home, 'Projects', 'advanced-harness-backups');
+  const harnessRoot = options.harnessRoot ?? resolve(fileURLToPath(new URL('..', import.meta.url)));
+  const updating = options.mode === 'update';
 
   output(`\nTarget Host: Claude Code\nScope: ${scope}\n${scope === 'global' ? `User directory: ${target.claudeDirectory}` : `Project: ${project}`}`);
+
+  // ADR-014 (#265 H6): the installed runtime is stamped with the harness version. A missing stamp throws here, before any write.
+  let preflightRuntime: PreflightRuntime;
+  try {
+    preflightRuntime = preparePreflightRuntime({
+      host: 'claude-code',
+      home,
+      scope,
+      ...(scope === 'project' ? { project: project! } : {}),
+      harnessRoot,
+      stamp: options.harnessVersion as HarnessVersionStamp,
+    });
+  } catch (err) {
+    error(err instanceof Error ? err.message : String(err));
+    return 2;
+  }
 
   const snapshot = discoverReceiptChain(backupParent, join(target.claudeDirectory, 'settings.json'), 'claude-code');
   const priorManagedFiles = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.managedFiles
@@ -358,7 +400,17 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   let plan: ReturnType<typeof planClaudeDeployment>;
   try {
     // Plan once with the installed models and MCP selection so malformed targets stop before any prompt.
-    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, undefined, installedMcp, installedMcp);
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, undefined, installedMcp, installedMcp, preflightRuntime.command);
+  } catch (err) {
+    error(err instanceof Error ? err.message : String(err));
+    return 2;
+  }
+
+  // Read-only planning of the runtime (ADR-014 D5). Install refuses a locally modified or unowned file here, before any prompt;
+  // update reports it as a replacement candidate that needs an explicit yes (#265 H2).
+  let runtimeDeployment: PreflightRuntimeDeployment;
+  try {
+    runtimeDeployment = planPreflightRuntimeDeployment(preflightRuntime.plan, harnessRoot, preflightRuntime.folder, priorManagedFiles, { mode: updating ? 'update' : 'install' });
   } catch (err) {
     error(err instanceof Error ? err.message : String(err));
     return 2;
@@ -381,7 +433,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const mcpChanged = JSON.stringify(mcpSelection) !== JSON.stringify(plan.mcp);
   if (mcpChanged || nativeRoles.some(role => models[role] !== plan.models[role])) {
     try {
-      plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, mcpSelection, installedMcp);
+      plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, mcpSelection, installedMcp, preflightRuntime.command);
     } catch (err) {
       error(err instanceof Error ? err.message : String(err));
       return 2;
@@ -429,7 +481,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   if (externalKept) {
     // External's tools live in the kept file, so the new selection must not reach any other file or the receipt.
     mcpSelection = installedMcp;
-    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, installedMcp);
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, installedMcp, preflightRuntime.command);
     const acceptedCustomized = new Set(selectedFilesToWrite.filter(f => f.status === 'customized').map(f => canonical(f.absolutePath)));
     selectedFilesToWrite.length = 0;
     for (const f of plan.files) {
@@ -443,13 +495,32 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     else if (f.status === 'customized' && /^(yes|y)$/i.test((await ask(`Overwrite customized/unowned procedure skill ${f.path}? (yes/no)`, 'no')).trim())) selectedSkills.add(canonical(f.path));
   }
 
+  // ADR-014 (#265): the installed Operator runtime is listed before the final confirmation. Replacing a locally
+  // modified or unowned runtime file needs an explicit yes (default No); declining stops the whole update, with no writes.
+  let runtimeConfirm: Awaited<ReturnType<typeof confirmPreflightRuntimeUpdate>>;
+  try {
+    runtimeConfirm = await confirmPreflightRuntimeUpdate({
+      runtime: preflightRuntime,
+      deployment: runtimeDeployment,
+      mode: updating ? 'update' : 'install',
+      ask,
+      output,
+    });
+  } catch (err) {
+    error(err instanceof Error ? err.message : String(err));
+    return 2;
+  }
+  if (!runtimeConfirm.proceed) return 0;
+  const runtimeChanged = runtimeConfirm.hasWrites;
+  const runtimeReplaceCandidates = runtimeConfirm.replaceCandidates;
+
   const targetInitial = readIfExists(plan.settingsPath);
   const targetFinal = plan.files.find(f => f.absolutePath === plan.settingsPath)?.content ?? (targetInitial ?? '');
   const configChanged = targetFinal !== (targetInitial ?? '');
   // A user-level install has no project whose Git exclude could hold harness scratch state.
   const exclude = scope === 'project' ? previewGitExclude(project, 'claude-code', output) : undefined;
   const canonicalHook = scope === 'project' ? await promptCanonicalHook(project, 'claude-code', ask, output) : undefined;
-  const filesChanged = selectedFilesToWrite.length > 0 || configChanged || selectedSkills.size > 0;
+  const filesChanged = selectedFilesToWrite.length > 0 || configChanged || selectedSkills.size > 0 || runtimeChanged;
   if (!filesChanged && exclude?.status !== 'change' && canonicalHook?.status !== 'change' && !options.hasPendingSharedLocations) {
     output('No selected file needs changes; no files, backups, or receipts were modified.');
     return 0;
@@ -461,6 +532,9 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   if (advisories.length) {
     output('Advisory on Claude Code (instruction only, not enforced):');
     for (const line of advisories) output(`  - ${line}`);
+  }
+  if (scope === 'project') {
+    output('Note (project scope): generated .claude/agents/ files embed an absolute path under your home directory for the installed preflight runtime, which is machine-specific if committed for teammates or CI (ADR-014).');
   }
   if (scope === 'global') {
     output('Global scope writes your Claude Code user settings (CLI and Desktop): Lead becomes the default agent in every');
@@ -521,6 +595,11 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
       combinedManagedFiles.push(ev);
     }
   }
+  // Runtime entries keep the earliest before-state; only the latest after-state changes (ADR-014 D3).
+  for (const ev of runtimeDeployment.evidence) {
+    const existing = combinedManagedFiles.find(m => canonical(m.path) === canonical(ev.path));
+    if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(structuredClone(ev));
+  }
 
   const successor = createSuccessorReceipt(
     snapshot,
@@ -532,30 +611,44 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   );
   const pending = writePendingSuccessor(snapshot, successor);
   const receiptPath = pending.path;
+  let runtimeWriteStarted = false;
+  let runtimeWrittenCount = 0;
 
   try {
     revalidatePendingSuccessor(pending);
     assertNoForeignManagedFileClaims(backupParent, 'claude-code', [...selectedSkills]);
     preflight();
     preflightProcedureFiles(plan.skills.filter(file => selectedSkills.has(canonical(file.path))));
+    if (runtimeChanged) preflightPreflightRuntimeDeployment(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates });
     for (const f of selectedFilesToWrite) {
       saveInstallation(f.absolutePath, f.currentContent, f.content, backupParent);
     }
     if (selectedSkills.size) applyProcedureFiles(plan.skills, selectedSkills, backupParent, path => output(`Procedure skill backup: ${path}`));
+    // Both install and update write runtime files before finalizing the successor receipt (ADR-014 D5).
+    if (runtimeChanged) {
+      runtimeWriteStarted = true;
+      runtimeWrittenCount = (options.applyPreflightRuntime ?? applyPreflightRuntimeDeployment)(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths.length;
+    }
   } catch (err) {
-    const allUnchanged = plan.files.every(f => readIfExists(f.absolutePath) === f.currentContent || !selectedFilesToWrite.includes(f)) && plan.skills.every(file => {
+    const runtimeFilesUnchanged = isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted);
+    const allUnchanged = runtimeFilesUnchanged && plan.files.every(f => readIfExists(f.absolutePath) === f.currentContent || !selectedFilesToWrite.includes(f)) && plan.skills.every(file => {
       const now = existsSync(file.path) ? readFileSync(file.path) : undefined;
       return !selectedSkills.has(canonical(file.path)) || (now === undefined ? file.current === undefined : file.current !== undefined && now.equals(file.current));
     });
     if (allUnchanged && !(err instanceof Error && err.message.includes('Procedure skill deployment may be partial'))) {
       recoverFailedSuccessor(pending, targetInitial);
     } else {
-      error(`Configuration or artifact writes may have partially succeeded; pending recovery evidence retained at ${receiptPath}.`);
+      error(formatPartialRuntimeRecoveryMessage('Configuration, artifact, or preflight runtime', preflightRuntime.folder, receiptPath));
     }
     throw err;
   }
   finalizeSuccessor(pending, targetFinal);
   finishGitExclude(exclude, output, error);
+  if (runtimeChanged) {
+    output(updating
+      ? `Preflight runtime written: ${preflightRuntime.folder} (${runtimeWrittenCount} file(s)).`
+      : `Preflight runtime written: ${preflightRuntime.folder}`);
+  }
   if (!finishCanonicalHook(canonicalHook, output, error)) return 1;
   if (options.onConfirmed?.() === false) return 1;
 
@@ -626,7 +719,14 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
 
   let plan: ReturnType<typeof planClaudeDeployment>;
   try {
-    plan = planClaudeDeployment(target, options.agentsDirectory ?? defaultAgentsDirectory(), options.commandsDirectory ?? defaultCommandsDirectory(), [], undefined, mcp, mcp);
+    // The expected Operator prompt names the installed runtime command for this scope (ADR-014 D7). Read-only.
+    const preflightCommand = resolvePreflightCommand({
+      host: 'claude-code',
+      home: options.home ?? homedir(),
+      scope: target.scope,
+      ...(target.scope === 'project' ? { project: project! } : {}),
+    }).command;
+    plan = planClaudeDeployment(target, options.agentsDirectory ?? defaultAgentsDirectory(), options.commandsDirectory ?? defaultCommandsDirectory(), [], undefined, mcp, mcp, preflightCommand);
   } catch (err) {
     issues.push(`Cannot compile the expected Claude Code files: ${err instanceof Error ? err.message : String(err)}`);
     return { ok: false, issues, warnings, notes };
@@ -716,4 +816,24 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
   notes.push('Discovery is checked by file presence and frontmatter only; Claude Code runtime discovery, agent: lead, and Agent(...) delegation are not verified (no claude CLI or session was invoked).');
   notes.push(`Expected Lead marker: ${claudeMarkers.start} ... ${claudeMarkers.end}`);
   return { ok: issues.length === 0, issues, warnings, notes };
+}
+
+/**
+ * Read-only report for the installed Claude Code preflight runtime of one scope (ADR-014 D4). The receipt is read from the
+ * active head of that scope's Claude Code settings target. Writes nothing. The doctor prints it; it does not change the
+ * exit status, which matches the OpenCode runtime report.
+ */
+export function diagnoseClaudePreflightRuntime(options: { home: string; scope: 'project' | 'global'; project?: string | undefined; recoveryDirectory?: string | undefined }): PreflightRuntimeReport {
+  const project = options.project ? resolve(options.project) : undefined;
+  if (options.scope === 'project' && project === undefined) throw new Error('Project-scope Claude Code runtime requires a project directory.');
+  const target = claudeTarget(options.scope, options.scope === 'global' ? options.home : project!);
+  const backupParent = options.recoveryDirectory ?? process.env.ADVANCED_HARNESS_RECOVERY_DIR ?? join(options.home, 'Projects', 'advanced-harness-backups');
+  return diagnosePreflightRuntime({
+    host: 'claude-code',
+    home: options.home,
+    scope: options.scope,
+    ...(options.scope === 'project' && project !== undefined ? { project } : {}),
+    receiptTarget: join(target.claudeDirectory, 'settings.json'),
+    backupParent,
+  });
 }

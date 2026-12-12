@@ -4,16 +4,20 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from 'node:path';
 import { makeTempRoot } from './temp-directory.ts';
 import { ANTIGRAVITY_MODEL_LABELS, parseAntigravityModelPreferences, planAntigravityModelPreferenceWrites, antigravityGlobalModelPreferencesPath } from '../src/antigravity-model-preferences.ts';
-import { installAntigravity } from '../src/antigravity-adapter.ts';
+import { installAntigravity as installAntigravityWithoutStamp } from '../src/antigravity-adapter.ts';
 import { runInstallerFlow } from '../src/installer-flow.ts';
 import { discoverReceiptChain, readReceiptForRestore } from '../src/receipt-lineage.ts';
 import { runUninstallFlow } from '../src/uninstall-cli-flow.ts';
 import { updateContext } from '../src/project-context.ts';
 import { nativeRoles, saveInstallation } from '../src/native-installer.ts';
+import { readSourceVersion, toVersionStamp } from '../src/harness-version.ts';
 import { fileURLToPath } from 'node:url';
 
 const rolesDir = fileURLToPath(new URL('../agents/', import.meta.url));
 const commandsDir = fileURLToPath(new URL('../commands/', import.meta.url));
+// Direct installs carry the stamp that the install and update flows compute from this checkout (ADR-014 D3).
+const testHarnessVersion = toVersionStamp(readSourceVersion(fileURLToPath(new URL('..', import.meta.url))));
+const installAntigravity = (options: Parameters<typeof installAntigravityWithoutStamp>[0]) => installAntigravityWithoutStamp({ harnessVersion: testHarnessVersion, ...options });
 const prefsPath = (home: string) => join(home, '.gemini', 'config', 'harness.model-preferences.json');
 const emptyPreferences = () => ({ version: 1, preferences: Object.fromEntries(nativeRoles.map(role => [role, null])) });
 const defaultAnswer = async (question: string, suggested?: string) => question.trimStart().startsWith('Type yes to install the Antigravity') ? 'yes' : (suggested ?? 'yes');

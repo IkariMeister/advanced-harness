@@ -78,7 +78,7 @@ policy:
       resource:
         kind: native-pattern
         host: opencode
-        value: npm run harness:preflight -- *
+        value: "{{harness-preflight}} *"
       effect: allow
       binding:
         host: opencode
@@ -87,7 +87,7 @@ policy:
       resource:
         kind: native-pattern
         host: opencode
-        value: "npm run harness:preflight -- *&*"
+        value: "{{harness-preflight}} *&*"
       effect: ask
       binding:
         host: opencode
@@ -96,7 +96,7 @@ policy:
       resource:
         kind: native-pattern
         host: opencode
-        value: "npm run harness:preflight -- *`*"
+        value: "{{harness-preflight}} *`*"
       effect: ask
       binding:
         host: opencode
@@ -105,7 +105,7 @@ policy:
       resource:
         kind: native-pattern
         host: opencode
-        value: "npm run harness:preflight -- *\n*"
+        value: "{{harness-preflight}} *\n*"
       effect: ask
       binding:
         host: opencode
@@ -114,7 +114,7 @@ policy:
       resource:
         kind: native-pattern
         host: opencode
-        value: "npm run harness:preflight -- *\r*"
+        value: "{{harness-preflight}} *\r*"
       effect: ask
       binding:
         host: opencode
@@ -123,7 +123,7 @@ policy:
       resource:
         kind: native-pattern
         host: opencode
-        value: "npm run harness:preflight -- *>*"
+        value: "{{harness-preflight}} *>*"
       effect: ask
       binding:
         host: opencode
@@ -132,7 +132,7 @@ policy:
       resource:
         kind: native-pattern
         host: opencode
-        value: "npm run harness:preflight -- *<*"
+        value: "{{harness-preflight}} *<*"
       effect: ask
       binding:
         host: opencode
@@ -141,7 +141,7 @@ policy:
       resource:
         kind: native-pattern
         host: opencode
-        value: "npm run harness:preflight -- *$*"
+        value: "{{harness-preflight}} *$*"
       effect: ask
       binding:
         host: opencode
@@ -150,7 +150,7 @@ policy:
       resource:
         kind: native-pattern
         host: opencode
-        value: "npm run harness:preflight -- *;*"
+        value: "{{harness-preflight}} *;*"
       effect: ask
       binding:
         host: opencode
@@ -159,7 +159,7 @@ policy:
       resource:
         kind: native-pattern
         host: opencode
-        value: "npm run harness:preflight -- *|*"
+        value: "{{harness-preflight}} *|*"
       effect: ask
       binding:
         host: opencode
@@ -356,4 +356,4 @@ declined, create nothing, report the exact tool response to Lead, and stop; do n
 to run local Git for you.
 ## Operator-owned preflight handoff
 
-Run `npm run harness:preflight -- --worktree <path> --base <confirmed-base> --task <key> --json` from the confirmed harness checkout, targeting the task worktree. Installed prompts do not ship the docs tree: repository navigation is [the preflight handoff guide](https://github.com/IkariMeister/advanced-harness/blob/main/docs/preflight.md#operator-evidence-handoff), but the authoritative instructions must be `docs/preflight.md` in the matching confirmed harness checkout. If that checkout or guide cannot be confirmed, report this to Lead and stop; do not fetch another version. Relay the exact command, JSON, exit status, worktree, branch, HEAD, and working-change state; never publish. If shell is not offered, the command is denied, or its permission prompt is declined, report the exact outcome and ask Lead; do not retry by another role or route. A human may run this exact command and supply an attributed result, or explicitly quote an in-conversation scoped exception identifying the current evidence and waived checks. Missing execution is not a result. Ordered literal-pattern ASK guards cover identified command separators, substitutions, control characters, and redirections. They can prompt on quoted literal characters and are not a shell parser or sandbox.
+Run `{{harness-preflight}} --worktree <path> --base <confirmed-base> --task <key> --json`{{harness-preflight-location}}, targeting the task worktree (for an installed preflight runtime, also run `{{harness-preflight}} --version` and relay its output in the handoff with no harness checkout required; when running the checkout command, confirm the matching harness checkout first). Repository navigation is [the preflight handoff guide](https://github.com/IkariMeister/advanced-harness/blob/main/docs/preflight.md#operator-evidence-handoff), and the authoritative instructions are {{harness-preflight-guide}}. If that guide or the runtime version cannot be confirmed, report this to Lead and stop; do not fetch another version. Relay the exact command, JSON, exit status, `--version` output (when using an installed runtime), worktree, branch, HEAD, and working-change state; never publish. If shell is not offered, the command is denied, or its permission prompt is declined, report the exact outcome and ask Lead; do not retry by another role or route. A human may run this exact command and supply an attributed result, or explicitly quote an in-conversation scoped exception identifying the current evidence and waived checks. Missing execution is not a result. Guard behavior differs by host: on OpenCode, ordered literal-pattern ASK guards cover identified command separators, substitutions, control characters, and redirections (they can prompt on quoted literal characters and are not a shell parser or sandbox); on Claude Code, the installed command runs at Claude Code's default Bash prompt with no preflight allow rule; on Codex, Operator runs with `danger-full-access` and no preflight-specific guard; on Antigravity, the `PreToolUse` hook guards destructive Git and `gh pr merge` commands with no per-command preflight allowlist.
