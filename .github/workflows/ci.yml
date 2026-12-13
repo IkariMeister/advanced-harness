@@ -233,3 +233,137 @@ jobs:
           name: agent-e2e-journey-records
           path: ${{ runner.temp }}/e2e-records
           if-no-files-found: warn
+
+  eval-path-filter:
+    name: Check deterministic eval triggers
+    runs-on: ubuntu-latest
+    outputs:
+      run_eval: ${{ steps.filter.outputs.run_eval }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Determine whether relevant eval paths changed
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "run_eval=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed_files="$(git diff --no-renames --name-only "$PR_BASE_SHA...HEAD")"
+          if grep -Eq '^(agents|commands|skills|src|scripts|eval|e2e)/|^test/temp-directory\.ts$|^\.github/workflows/ci\.yml$|^package(-lock)?\.json$' <<<"$changed_files"; then
+            echo "run_eval=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_eval=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # EDD v1 deterministic CI gate (#229).
+  # Runs the bound development scenarios (4 scenarios x 2 repeats = 8 OpenCode runs) inside a loopback-only
+  # network namespace with no model credentials, compares against eval/baselines/eight-role-opencode-deterministic.json,
+  # and publishes run manifest, results, and evaluation diff artifacts even on failure.
+  eval-deterministic:
+    name: Deterministic Eval Gate (Ubuntu / Node 24 / OpenCode 2.3.0)
+    needs: eval-path-filter
+    if: ${{ !cancelled() && (needs.eval-path-filter.result != 'success' || needs.eval-path-filter.outputs.run_eval != 'false') }}
+    runs-on: ubuntu-latest
+    # Documented budget: 4 bound scenarios x 2 repeats = 8 OpenCode runs x 150 s worst-case = 20 min + setup.
+    timeout-minutes: 25
+    env:
+      OPENCODE_VERSION: '2.3.0'
+      OPENCODE_SHA256: 'fc0f81522aceeabac47693d88389efa2bc517ce74c2c38fd6967819fcc6e4d3b'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js 24.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24.x'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download and verify pinned OpenCode
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive_name="opencode-linux-x64.tar.gz"
+          download_dir="$(mktemp -d "$RUNNER_TEMP/opencode-eval-download.XXXXXX")"
+          curl --fail --location --silent --show-error --retry 3 \
+            "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/${archive_name}" \
+            -o "$download_dir/$archive_name"
+          (cd "$download_dir" && printf '%s  %s\n' "$OPENCODE_SHA256" "$archive_name" | sha256sum --check)
+
+          extract_dir="$(mktemp -d "$RUNNER_TEMP/opencode-eval-${OPENCODE_VERSION}.XXXXXX")"
+          tar -xzf "$download_dir/$archive_name" -C "$extract_dir"
+          mapfile -t candidates < <(find "$extract_dir" -type f -name opencode)
+          if [ "${#candidates[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one regular file named opencode in the OpenCode release archive; found ${#candidates[@]}." >&2
+            exit 1
+          fi
+          chmod +x "${candidates[0]}"
+          echo "HARNESS_E2E_OPENCODE=${candidates[0]}" >> "$GITHUB_ENV"
+
+      - name: Run deterministic evaluation suite in loopback-only network namespace
+        id: eval_run
+        timeout-minutes: 21
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm_bin="$(command -v npm)"
+          runner_user="$(id -un)"
+          eval_out="$RUNNER_TEMP/eval-out"
+          mkdir -p "$eval_out"
+          set +e
+          sudo unshare --net -- bash -c '
+            set -euo pipefail
+            ip link set lo up
+            exec sudo -n -u "$1" env \
+              "HARNESS_E2E_OPENCODE=$2" HARNESS_E2E_NETNS=1 \
+              "PATH=$3" "HOME=$4" \
+              "$5" run eval:opencode -- --set development --repeat 2 --out "$6"
+          ' bash "$runner_user" "$HARNESS_E2E_OPENCODE" "$PATH" "$HOME" "$npm_bin" "$eval_out"
+          runner_exit=$?
+          set -e
+          echo "runner_exit=$runner_exit" >> "$GITHUB_OUTPUT"
+
+      - name: Compare against baseline and evaluate CI gate
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUNNER_EXIT: ${{ steps.eval_run.outputs.runner_exit }}
+        run: |
+          set -euo pipefail
+          commit_sha="${PR_HEAD_SHA:-$GITHUB_SHA}"
+          extra_args=()
+          if [ -n "$RUNNER_EXIT" ]; then
+            extra_args+=(--runner-exit "$RUNNER_EXIT")
+          fi
+          npm run eval:ci-gate -- \
+            --run-dir "$RUNNER_TEMP/eval-out" \
+            --out "$RUNNER_TEMP/eval-evidence" \
+            --commit "$commit_sha" \
+            --os "Ubuntu (GitHub Actions ubuntu-latest, unshare --net)" \
+            --executed-by "GitHub Actions CI (eval-deterministic)" \
+            --ci-run-ref "${GITHUB_RUN_ID}" \
+            "${extra_args[@]}"
+
+      - name: Upload deterministic evaluation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-deterministic-evidence
+          path: ${{ runner.temp }}/eval-evidence
+          if-no-files-found: warn
