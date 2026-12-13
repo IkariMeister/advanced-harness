@@ -18,6 +18,7 @@ import {
   compileClaudeLeadBlock,
   mappingsFor,
   mergeClaudeSettings,
+  mergeClaudeSettingsWithOwnership,
 } from '../src/claude-code-compiler.ts';
 
 const definitions = loadRoleDefinitions(fileURLToPath(new URL('../agents/', import.meta.url)));
@@ -110,15 +111,21 @@ test('settings merge unions and dedupes selected allow rules, keeps other rules,
   assert.deepEqual(first.permissions.allow, ['Read(./docs/**)', 'mcp__github__get_*', 'mcp__jira__search']);
   assert.ok(!JSON.stringify(first.permissions.ask).includes('mcp__'));
   const once = mergeClaudeSettings(undefined, selection);
-  assert.equal(mergeClaudeSettings(once, selection, ['github', 'jira']), once, 'idempotent for an unchanged selection');
+  assert.equal(mergeClaudeSettings(once, selection), once, 'idempotent for an unchanged selection');
 });
 
-test('settings merge replaces a changed selection and clears it without touching unrelated rules', () => {
-  const first = mergeClaudeSettings(JSON.stringify({ permissions: { allow: ['Read(./docs/**)'] } }), selection);
-  const replaced = JSON.parse(mergeClaudeSettings(first, { servers: ['jira'], allow: ['mcp__jira__search*'] }, ['github', 'jira']));
-  assert.deepEqual(replaced.permissions.allow, ['Read(./docs/**)', 'mcp__jira__search*']);
-  const cleared = JSON.parse(mergeClaudeSettings(JSON.stringify(replaced), { servers: [], allow: [] }, ['jira']));
-  assert.deepEqual(cleared.permissions.allow, ['Read(./docs/**)']);
+test('settings merge retires only owned allow rules when the selection changes or clears, and keeps hand-added rules (#295)', () => {
+  const baseline = JSON.stringify({ permissions: { allow: ['Read(./docs/**)'] } });
+  const first = mergeClaudeSettingsWithOwnership(baseline, { servers: ['github'], allow: ['mcp__github__get_*'] });
+  assert.deepEqual(first.ownership.owned.allow, ['mcp__github__get_*']);
+  const edited = JSON.parse(first.text) as { permissions: { allow: string[] } };
+  edited.permissions.allow.push('mcp__github__hand_added');
+  const prior = { kind: 'receipt' as const, baseline, ownership: first.ownership };
+  const replaced = mergeClaudeSettingsWithOwnership(JSON.stringify(edited), { servers: ['jira'], allow: ['mcp__jira__search*'] }, prior);
+  assert.deepEqual(JSON.parse(replaced.text).permissions.allow, ['Read(./docs/**)', 'mcp__github__hand_added', 'mcp__jira__search*']);
+  assert.deepEqual(replaced.retired, ['permissions.allow: mcp__github__get_*']);
+  const cleared = mergeClaudeSettingsWithOwnership(replaced.text, { servers: [], allow: [] }, { ...prior, ownership: replaced.ownership });
+  assert.deepEqual(JSON.parse(cleared.text).permissions.allow, ['Read(./docs/**)', 'mcp__github__hand_added']);
   const none = JSON.parse(mergeClaudeSettings(undefined));
   assert.equal(none.permissions.allow, undefined, 'no allow key is created for a none selection');
 });

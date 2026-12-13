@@ -148,6 +148,25 @@ describe('SMK-CC MCP none install (non-TTY piped answers)', () => {
   });
 });
 
+describe('SMK-CC edited settings.json uninstall (non-TTY piped answers)', () => {
+  let box: Sandbox;
+  const args = () => ['--host', 'claude-code', '--scope', 'project', '--project', box.project];
+  const settingsPath = () => join(box.project, '.claude', 'settings.json');
+  before(() => { box = createSandbox('claude-settings-edited'); });
+  after(() => box.dispose());
+
+  it('SMK-CC-08 an edit to settings.json after install is kept; uninstall removes only the harness entries (#295)', async () => {
+    assert.equal((await box.run('install-native-harness.ts', args(), { steps: claudeCodeInstall('yes', 'no', { servers: 'github', allow: 'mcp__github__get_*' }) })).code, 0);
+    const edited = JSON.parse(readFileSync(settingsPath(), 'utf8')) as Record<string, unknown>;
+    edited.editorHint = true;
+    writeFileSync(settingsPath(), JSON.stringify(edited, null, 2) + '\n');
+    const result = await box.run('uninstall-native-harness.ts', args(), { steps: [ask('Type uninstall to continue', 'uninstall')] });
+    assert.equal(result.code, 0, result.transcript);
+    assert.match(result.stdout, /settings\.json: remove harness entries; keep your edits/);
+    assert.deepEqual(JSON.parse(readFileSync(settingsPath(), 'utf8')), { editorHint: true });
+  });
+});
+
 describe('SMK-AG edited AGENTS.md uninstall (non-TTY piped answers)', () => {
   let box: Sandbox;
   const args = () => ['--host', 'antigravity', '--scope', 'project', '--project', box.project];

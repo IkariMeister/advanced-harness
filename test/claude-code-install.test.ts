@@ -589,11 +589,17 @@ async function seedPre200ClaudeInstall(h: ReturnType<typeof harness>): Promise<{
   assert.notEqual(pre200Memory, currentMemory);
 
   const snapshot = discoverReceiptChain(h.recovery, settingsPath, 'claude-code');
-  assert.ok(snapshot.head?.receipt.version === 3, 'the install recorded a v3 receipt');
-  const priorFiles = snapshot.head?.receipt.version === 3 && snapshot.head.receipt.managedFiles ? snapshot.head.receipt.managedFiles : [];
+  const recorded = snapshot.head?.receipt;
+  if (recorded?.version !== 3 || !recorded.claudeSettings) throw new Error('the install recorded a v3 receipt with per-entry settings ownership');
+  const priorFiles = recorded.managedFiles ?? [];
+  // The pre-#200 settings never held the fetch denies, so the successor must not claim them: its owned rules must
+  // be present in the settings it records as installed (and the settings entry's after-state must match the bytes written).
+  const claudeSettings = structuredClone(recorded.claudeSettings);
+  claudeSettings.owned.deny = claudeSettings.owned.deny.filter(rule => !claudeFetchDenies.includes(rule));
   const managedFiles = structuredClone(priorFiles).map(file => {
     const content = file.path.toLowerCase() === operatorPath.toLowerCase() ? pre200Operator
       : file.path.toLowerCase() === memoryPath.toLowerCase() ? pre200Memory
+      : file.path.toLowerCase() === settingsPath.toLowerCase() ? pre200Settings
       : undefined;
     return content === undefined ? file : { ...file, after: { content, digest: createHash('sha256').update(content).digest('hex') } };
   });
@@ -602,7 +608,7 @@ async function seedPre200ClaudeInstall(h: ReturnType<typeof harness>): Promise<{
   writeFileSync(operatorPath, pre200Operator);
   writeFileSync(settingsPath, pre200Settings);
   writeFileSync(memoryPath, pre200Memory);
-  const successor = createSuccessorReceipt(snapshot, currentSettings, pre200Settings, {}, undefined, { host: 'claude-code', managedFiles });
+  const successor = createSuccessorReceipt(snapshot, currentSettings, pre200Settings, {}, undefined, { host: 'claude-code', managedFiles, claudeSettings });
   finalizeSuccessor(writePendingSuccessor(snapshot, successor), pre200Settings);
   return { settingsPath, operatorPath, memoryPath };
 }
@@ -1156,6 +1162,69 @@ test('MCP selection: cancelling at the confirmation writes no project or global 
   assert.ok(globalCase.output.some(line => /apply to every Claude Code session on this machine/.test(line)), 'global disclosure before confirmation');
 });
 
+// ---- Per-entry settings.json ownership (#295, ADR-016) ----
+
+test('a settings.json rule the user already had is never recorded as owned, and the agent baseline is absent', async t => {
+  const h = harness(t, mcpAnswers('none', ''));
+  mkdirSync(join(h.project, '.claude'));
+  writeFileSync(join(h.project, '.claude', 'settings.json'), JSON.stringify({ permissions: { deny: ['Bash(gh pr merge)'] } }, null, 2) + '\n');
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const receipt = claudeSettingsReceipt(h);
+  assert.ok(receipt.claudeSettings, 'the install records per-entry ownership');
+  assert.ok(!receipt.claudeSettings!.owned.deny.includes('Bash(gh pr merge)'), 'a pre-existing rule is not claimed');
+  assert.ok(receipt.claudeSettings!.owned.deny.length > 0, 'the rules the merge added are owned');
+  assert.deepEqual(receipt.claudeSettings!.agentBefore, { absent: true });
+});
+
+test('deselecting an MCP server removes only the allow rules the harness owns and previews each retired rule', async t => {
+  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*'));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const edited = settingsOf(h);
+  edited.permissions.allow = [...edited.permissions.allow, 'mcp__github__hand_added'];
+  writeFileSync(join(h.project, '.claude', 'settings.json'), JSON.stringify(edited, null, 2) + '\n');
+  h.deps.ask = async (question: string, suggested?: string) => mcpAnswers('none', '')(question, suggested);
+  h.output.length = 0;
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  assert.deepEqual(settingsOf(h).permissions.allow, ['mcp__github__hand_added'], 'only the owned rule was removed');
+  assert.ok(h.output.includes('Retired harness settings entry (removed on confirm): permissions.allow: mcp__github__get_*'), h.output.join('\n'));
+});
+
+test('cancelling an update that changes the MCP selection writes no settings, receipt, or backup', async t => {
+  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*'));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const settingsPath = join(h.project, '.claude', 'settings.json');
+  const settingsBefore = readFileSync(settingsPath, 'utf8');
+  const receiptsBefore = readdirSync(h.recovery).sort();
+  h.deps.ask = async (question: string, suggested?: string) => mcpAnswers('none', '', '')(question, suggested);
+  assert.equal(await install(h), 1);
+  assert.equal(readFileSync(settingsPath, 'utf8'), settingsBefore);
+  assert.deepEqual(readdirSync(h.recovery).sort(), receiptsBefore, 'no receipt or backup was written');
+});
+
+test('a receipt written before claudeSettings migrates on the next update, and unattributed user entries are reported and kept', async t => {
+  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*'));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const settingsPath = join(h.project, '.claude', 'settings.json');
+  const edited = settingsOf(h);
+  edited.permissions.allow = [...edited.permissions.allow, 'Read(./notes/**)'];
+  writeFileSync(settingsPath, JSON.stringify(edited, null, 2) + '\n');
+  // Simulate the pre-#295 receipt: the same head without the per-entry field.
+  const head = discoverReceiptChain(h.recovery, settingsPath, 'claude-code').head!;
+  const headPath = join(h.recovery, head.file);
+  const raw = JSON.parse(readFileSync(headPath, 'utf8')) as Record<string, unknown>;
+  delete raw.claudeSettings;
+  writeFileSync(headPath, JSON.stringify(raw, null, 2) + '\n');
+  h.deps.ask = async (question: string, suggested?: string) => mcpAnswers('github,jira', 'mcp__github__get_*')(question, suggested);
+  h.output.length = 0;
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  assert.ok(h.output.includes('settings.json: not attributed; kept: permissions.allow: Read(./notes/**)'), h.output.join('\n'));
+  const migrated = claudeSettingsReceipt(h);
+  assert.ok(migrated.claudeSettings, 'the successor records per-entry ownership');
+  assert.ok(migrated.claudeSettings!.owned.allow.includes('mcp__github__get_*'), 'the installed MCP rule is attributed');
+  assert.ok(!migrated.claudeSettings!.owned.allow.includes('Read(./notes/**)'), 'the user rule is not claimed');
+  assert.ok(settingsOf(h).permissions.allow.includes('Read(./notes/**)'), 'the user rule is kept');
+});
+
 test('MCP selection: a selected server reaches External only, with typed read-only allow rules, and the receipt is version 3', async t => {
   const h = harness(t, mcpAnswers('mcp__github__', 'mcp__github__get_*'));
   assert.equal(await install(h), 0, h.errors.join('\n'));
@@ -1305,7 +1374,9 @@ async function craftedPre279McpInstall(t: { after(fn: () => void): void }): Prom
   const headFile = join(h.recovery, discoverReceiptChain(h.recovery, mcpSettingsPath(h), 'claude-code').head!.file);
   const raw = JSON.parse(readFileSync(headFile, 'utf8'));
   raw.version = 2;
+  // A pre-#279 receipt has neither claudeMcp nor claudeSettings (ownership is recorded only from #295 on).
   delete raw.claudeMcp;
+  delete raw.claudeSettings;
   writeFileSync(headFile, JSON.stringify(raw, null, 2) + '\n');
   editExternalTools(h, line => `${line}, mcp___x__*, mcp__x___*`);
   const settings = JSON.parse(readFileSync(mcpSettingsPath(h), 'utf8'));

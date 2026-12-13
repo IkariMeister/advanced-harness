@@ -4,7 +4,8 @@ import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
-import type { HarnessVersionStamp } from './receipt-lineage.ts';
+import type { HarnessVersionStamp, V2Receipt } from './receipt-lineage.ts';
+import { settingsStateText, type ClaudeSettingsOwnership } from './claude-settings-ownership.ts';
 import { formatVersionStamp } from './harness-version.ts';
 import { assertSafeFilesystemPath } from './installation-receipt.ts';
 import { finishGitExclude, previewGitExclude } from './git-exclude.ts';
@@ -63,8 +64,10 @@ import {
   extractClaudeLeadBlock,
   mappingsFor,
   mergeClaudeMemory,
-  mergeClaudeSettings,
+  mergeClaudeSettingsWithOwnership,
   type ClaudeRoleMapping,
+  type SettingsMerge,
+  type SettingsPrior,
 } from './claude-code-compiler.ts';
 
 export interface ClaudeCodeInstallOptions {
@@ -227,6 +230,45 @@ export function installedClaudeMcp(target: ClaudeTarget, head?: ReceiptSnapshot[
   return { servers, allow };
 }
 
+/** Text of a recorded settings state; a digest-only record cannot prove ownership, so the install stops before writing. */
+function recordedSettingsText(state: { absent?: true; content?: string; contentBase64?: string; digest?: string }): string | undefined {
+  if (state.absent === true) return undefined;
+  const text = settingsStateText(state);
+  if (text === undefined) throw new Error('Recorded .claude/settings.json content is digest-only; its harness entries cannot be attributed. No files were changed.');
+  return text;
+}
+
+/**
+ * The settings evidence the merge starts from (#295, ADR-016). A head that records claudeSettings is used as-is.
+ * A head without the field migrates from the first lineage receipt (its settings before and after). With no
+ * settings evidence the current file is the baseline and nothing is claimed.
+ */
+export function claudeSettingsPriorFor(snapshot: ReceiptSnapshot, settingsPath: string): SettingsPrior {
+  const head = snapshot.head;
+  if (!head || !isLineageReceipt(head.receipt)) return { kind: 'fresh' };
+  const settingsEntry = (receipt: V2Receipt) => receipt.managedFiles?.find(m => m.kind === 'config' && canonical(m.path) === canonical(settingsPath));
+  const headEntry = settingsEntry(head.receipt);
+  if (!headEntry) return { kind: 'fresh' };
+  // An uninstall restored settings.json and recorded it (#295, ADR-016): the next install starts from the current file.
+  if (head.receipt.claudeSettingsRestored) return { kind: 'fresh' };
+  if (head.receipt.claudeSettings) {
+    return { kind: 'receipt', baseline: recordedSettingsText(headEntry.before), ownership: head.receipt.claudeSettings };
+  }
+  // Migration uses the earliest receipt since the last restore that has a settings entry (F5). The walk stops at a
+  // restored receipt, so entries from before an uninstall never become the baseline of a later install.
+  let earliest: ManagedFileEvidence | undefined;
+  let cursor: ReceiptSnapshot['head'] = head;
+  while (cursor && isLineageReceipt(cursor.receipt) && !cursor.receipt.claudeSettingsRestored) {
+    const entry = settingsEntry(cursor.receipt);
+    if (entry) earliest = entry;
+    const predecessorFile: string | undefined = cursor.receipt.predecessor?.file;
+    cursor = predecessorFile === undefined ? undefined : snapshot.entries.find(candidate => candidate.file === predecessorFile);
+  }
+  if (!earliest) return { kind: 'fresh' };
+  // The head's recorded MCP allow rules were written by the harness, so they are attributed when not in the baseline (F4).
+  return { kind: 'migrate', baseline: recordedSettingsText(earliest.before), firstInstalled: recordedSettingsText(earliest.after), mcpAllow: [...(head.receipt.claudeMcp?.allow ?? [])] };
+}
+
 /**
  * Asks for the External MCP server prefixes and read-only allow rules (#279). Nothing is discovered or guessed.
  * Enter keeps the shown selection (none when there is none); "-" or "none" clears it. Three invalid attempts fail.
@@ -282,10 +324,11 @@ export function planClaudeDeployment(
   priorManagedFiles: readonly ManagedFileEvidence[] = [],
   models: Record<NativeRole, string> = installedClaudeModels(targetOrProject),
   mcp: ClaudeMcpSelection = installedClaudeMcp(asTarget(targetOrProject)),
-  previousMcp: ClaudeMcpSelection = installedClaudeMcp(asTarget(targetOrProject)),
+  /** Settings evidence for the merge (#295). Fresh claims nothing; installs pass the receipt's ownership or a migration. */
+  settingsPrior: SettingsPrior = { kind: 'fresh' },
   /** The Operator preflight command substituted into role text (ADR-014 D7). Required so callers never fall back silently. */
   preflightCommand: string
-): { files: ClaudeCodeDeploymentItem[]; mappings: Record<NativeRole, ClaudeRoleMapping>; settingsPath: string; models: Record<NativeRole, string>; skills: ProcedureFilePlan[]; mcp: ClaudeMcpSelection } {
+): { files: ClaudeCodeDeploymentItem[]; mappings: Record<NativeRole, ClaudeRoleMapping>; settingsPath: string; models: Record<NativeRole, string>; skills: ProcedureFilePlan[]; mcp: ClaudeMcpSelection; settings: SettingsMerge } {
   const target = asTarget(targetOrProject);
   const { claudeDirectory, label } = target;
   const roles = loadRoleDefinitions(agentsDirectory, preflightCommand);
@@ -323,10 +366,11 @@ export function planClaudeDeployment(
     });
   }
   const settingsPath = join(claudeDirectory, 'settings.json');
+  const settingsMerge = mergeClaudeSettingsWithOwnership(readIfExists(settingsPath), mcp, settingsPrior);
   raw.push({
     relativePath: `${label}settings.json`,
     absolutePath: settingsPath,
-    content: mergeClaudeSettings(readIfExists(settingsPath), mcp, previousMcp.servers),
+    content: settingsMerge.text,
     kind: 'config',
     merged: true,
   });
@@ -364,7 +408,7 @@ export function planClaudeDeployment(
     return { ...item, currentContent, status };
   });
   const skills = planProcedureDeployment(discoverProcedureSkills(fileURLToPath(new URL('../skills/', import.meta.url)), 'claude-code'), target.scope === 'global' ? claudeDirectory : target.memoryDirectory, priorManagedFiles, target.scope === 'global');
-  return { files, mappings, settingsPath, models, skills, mcp };
+  return { files, mappings, settingsPath, models, skills, mcp, settings: settingsMerge };
 }
 
 export async function installClaudeCode(options: ClaudeCodeInstallOptions): Promise<number> {
@@ -409,10 +453,15 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     : [];
   const installedMcp = installedClaudeMcp(target, snapshot.head);
 
+  const settingsPath = join(target.claudeDirectory, 'settings.json');
+  let settingsPrior: SettingsPrior;
+  try { settingsPrior = claudeSettingsPriorFor(snapshot, settingsPath); }
+  catch (err) { error(err instanceof Error ? err.message : String(err)); return 2; }
+
   let plan: ReturnType<typeof planClaudeDeployment>;
   try {
     // Plan once with the installed models and MCP selection so malformed targets stop before any prompt.
-    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, undefined, installedMcp, installedMcp, preflightRuntime.command);
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, undefined, installedMcp, settingsPrior, preflightRuntime.command);
   } catch (err) {
     error(err instanceof Error ? err.message : String(err));
     return 2;
@@ -445,7 +494,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const mcpChanged = JSON.stringify(mcpSelection) !== JSON.stringify(plan.mcp);
   if (mcpChanged || nativeRoles.some(role => models[role] !== plan.models[role])) {
     try {
-      plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, mcpSelection, installedMcp, preflightRuntime.command);
+      plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, mcpSelection, settingsPrior, preflightRuntime.command);
     } catch (err) {
       error(err instanceof Error ? err.message : String(err));
       return 2;
@@ -491,7 +540,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   if (externalKept) {
     // External's tools live in the kept file, so the new selection must not reach any other file or the receipt.
     mcpSelection = installedMcp;
-    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, installedMcp, preflightRuntime.command);
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, settingsPrior, preflightRuntime.command);
     const acceptedCustomized = new Set(selectedFilesToWrite.filter(f => f.status === 'customized').map(f => canonical(f.absolutePath)));
     selectedFilesToWrite.length = 0;
     for (const f of plan.files) {
@@ -540,10 +589,14 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const targetInitial = readIfExists(plan.settingsPath);
   const targetFinal = plan.files.find(f => f.absolutePath === plan.settingsPath)?.content ?? (targetInitial ?? '');
   const configChanged = targetFinal !== (targetInitial ?? '');
+  // A receipt that still needs its settings ownership recorded (migration, or a reinstall after a restore) is a change, so
+  // the record is written after confirmation even when the file already matches (#295 F7).
+  const ownershipRecordNeeded = settingsPrior.kind === 'migrate'
+    || (snapshot.head !== undefined && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.claudeSettingsRestored === true);
   // A user-level install has no project whose Git exclude could hold harness scratch state.
   const exclude = scope === 'project' ? previewGitExclude(project, 'claude-code', output) : undefined;
   const canonicalHook = scope === 'project' ? await promptCanonicalHook(project, 'claude-code', ask, output) : undefined;
-  const filesChanged = selectedFilesToWrite.length > 0 || configChanged || selectedSkills.size > 0 || runtimeChanged;
+  const filesChanged = selectedFilesToWrite.length > 0 || configChanged || selectedSkills.size > 0 || runtimeChanged || ownershipRecordNeeded;
   if (!filesChanged && exclude?.status !== 'change' && canonicalHook?.status !== 'change' && !options.hasPendingSharedLocations) {
     output('No selected file needs changes; no files, backups, or receipts were modified.');
     return 0;
@@ -564,8 +617,12 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     output("session unless a project's .claude/settings.json selects another, and the deny/ask rules apply everywhere.");
     output("~/.claude/CLAUDE.md cannot import a project AGENTS.md; Lead is told to read the current project's AGENTS.md instead.");
     output('Global MCP allow rules (permissions.allow) and deny/ask rules written to ~/.claude/settings.json apply to every Claude Code session on this machine, not only harness roles.');
-    output('Reversal: choose none for MCP to remove the harness MCP rules. Uninstall restores settings.json only if it is unchanged since install; a later hand edit blocks automatic restore.');
+    output('Reversal: choose none for MCP to remove the harness MCP rules. Uninstall removes only the settings.json entries the harness added and keeps your other edits.');
   }
+  // Owned settings entries this change retires are listed before the final confirmation (#295); nothing is written on No.
+  for (const entry of plan.settings.retired) output(`Retired harness settings entry (removed on confirm): ${entry}`);
+  for (const entry of plan.settings.tidied) output(`Tidied settings.json allow rule (repeated or padded copies replaced by one clean copy on confirm): ${entry}`);
+  for (const entry of plan.settings.notAttributed) output(`settings.json: not attributed; kept: ${entry}`);
 
   if (options.harnessVersion) output(`Harness version: ${formatVersionStamp(options.harnessVersion)}`);
   // Enter does not apply a default here: only an explicit yes writes files.
@@ -624,13 +681,24 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(structuredClone(ev));
   }
 
+  // The settings entry always records the installed text, even when the file is already current (#295): owned entries
+  // must be present in the recorded after state for the receipt to validate.
+  const settingsEvidence = combinedManagedFiles.find(m => m.kind === 'config' && canonical(m.path) === canonical(settingsPath));
+  // After a restore, a reinstall starts settings ownership from the current file, so its before state is that file (#295, ADR-016).
+  // Other managed files keep their earliest before state.
+  if (settingsEvidence && snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.claudeSettingsRestored) {
+    settingsEvidence.before = targetInitial === undefined ? { absent: true } : { content: targetInitial, digest: hash(targetInitial) };
+  }
+  if (settingsEvidence) settingsEvidence.after = { content: targetFinal, digest: hash(targetFinal) };
+  const claudeSettings: ClaudeSettingsOwnership | undefined = settingsEvidence ? plan.settings.ownership : undefined;
+
   const successor = createSuccessorReceipt(
     snapshot,
     targetInitial,
     targetFinal,
     {},
     options.harnessVersion,
-    { host: 'claude-code', managedFiles: combinedManagedFiles, claudeMcp: mcpSelection }
+    { host: 'claude-code', managedFiles: combinedManagedFiles, claudeMcp: mcpSelection, ...(claudeSettings ? { claudeSettings } : {}) }
   );
   const pending = writePendingSuccessor(snapshot, successor);
   const receiptPath = pending.path;
@@ -749,7 +817,7 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
       scope: target.scope,
       ...(target.scope === 'project' ? { project: project! } : {}),
     }).command;
-    plan = planClaudeDeployment(target, options.agentsDirectory ?? defaultAgentsDirectory(), options.commandsDirectory ?? defaultCommandsDirectory(), [], undefined, mcp, mcp, preflightCommand);
+    plan = planClaudeDeployment(target, options.agentsDirectory ?? defaultAgentsDirectory(), options.commandsDirectory ?? defaultCommandsDirectory(), [], undefined, mcp, { kind: 'fresh' }, preflightCommand);
   } catch (err) {
     issues.push(`Cannot compile the expected Claude Code files: ${err instanceof Error ? err.message : String(err)}`);
     return { ok: false, issues, warnings, notes };

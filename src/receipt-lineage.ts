@@ -8,6 +8,7 @@ import { reconcilePermissions, type AttributedRule, type PermissionRule, type Re
 import { isSupportedHost, type HostId } from './host-registry.ts';
 import { planInstructionBlockRestore } from './instruction-block-restore.ts';
 import { validateClaudeMcpSelection, type ClaudeMcpSelection } from './claude-mcp.ts';
+import { planClaudeSettingsRestore, validateClaudeSettingsOwnership, type ClaudeSettingsOwnership } from './claude-settings-ownership.ts';
 
 /**
  * Lineage receipt versions. Version 3 is version 2 plus the optional `claudeMcp` selection, written only for
@@ -39,6 +40,13 @@ export type V2Receipt = Omit<InstallationReceipt, 'version' | 'status'> & {
   harnessVersion?: HarnessVersionStamp | undefined;
   /** Version 3 only: the Claude Code MCP selection recorded by the installer (doctor and update read it first). */
   claudeMcp?: ClaudeMcpSelection | undefined;
+  /** Version 3 Claude Code only (#295, ADR-016): the settings.json entries the harness owns, recorded per entry. */
+  claudeSettings?: ClaudeSettingsOwnership | undefined;
+  /**
+   * Version 3 Claude Code only (#295, ADR-016): an uninstall restored settings.json and recorded that. Later uninstalls leave
+   * settings.json alone, and the next install starts settings ownership from the current file. Never inherited by a successor.
+   */
+  claudeSettingsRestored?: true | undefined;
 };
 type Entry = { file: string; text: string; identity: string; digest: string; receipt: AnyReceipt };
 export type ReceiptSnapshot = { directory: string; target: string; host?: HostId | undefined; fingerprint: string; entries: Entry[]; head?: Entry | undefined };
@@ -56,8 +64,8 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const validated = new WeakMap<object, { snapshot: ReceiptSnapshot; serialized: string }>();
 
 export function validateV2Receipt(value: unknown, target: string, allowPending = false): V2Receipt {
-  if (!record(value) || Object.keys(value).some(k => !['version', 'id', 'target', 'complete', 'status', 'provenance', 'changes', 'createdContainers', 'predecessor', 'permissions', 'harnessVersion', 'host', 'managedFiles', 'claudeMcp'].includes(k))) throw new Error('Unsupported lineage receipt fields.');
-  const { id, predecessor, permissions, harnessVersion, host, managedFiles, claudeMcp, ...base } = value;
+  if (!record(value) || Object.keys(value).some(k => !['version', 'id', 'target', 'complete', 'status', 'provenance', 'changes', 'createdContainers', 'predecessor', 'permissions', 'harnessVersion', 'host', 'managedFiles', 'claudeMcp', 'claudeSettings', 'claudeSettingsRestored'].includes(k))) throw new Error('Unsupported lineage receipt fields.');
+  const { id, predecessor, permissions, harnessVersion, host, managedFiles, claudeMcp, claudeSettings, claudeSettingsRestored, ...base } = value;
   validateLegacyReceipt({ ...base, version: 1, ...(managedFiles ? { managedFiles } : {}) }, target, allowPending);
   if (!isLineageReceiptVersion(value.version) || value.provenance !== 'installer' || !['pending', 'complete'].includes(String(value.status)) || typeof id !== 'string' || !uuid.test(id) || !Array.isArray(permissions)) throw new Error('Invalid v2/v3 receipt identity/status.');
   if (value.version === 3 && host !== 'claude-code') throw new Error('Receipt version 3 is valid only for Claude Code receipts (host claude-code).');
@@ -65,6 +73,10 @@ export function validateV2Receipt(value: unknown, target: string, allowPending =
     if (value.version !== 3) throw new Error('claudeMcp is valid only in receipt version 3.');
     if (host !== 'claude-code') throw new Error('claudeMcp is valid only for Claude Code receipts (host claude-code).');
     validateClaudeMcpSelection(claudeMcp);
+  }
+  if (claudeSettings !== undefined) {
+    if (value.version !== 3) throw new Error('claudeSettings is valid only in receipt version 3.');
+    if (host !== 'claude-code') throw new Error('claudeSettings is valid only for Claude Code receipts (host claude-code).');
   }
   if (host !== undefined && !isSupportedHost(host)) throw new Error(`Invalid receipt host: ${String(host)}`);
   if (managedFiles !== undefined) {
@@ -123,6 +135,16 @@ export function validateV2Receipt(value: unknown, target: string, allowPending =
     }
   }
   if (receipt.changes.some(c => c.path.at(-1) === 'permissions' && !paths.has(key(c.path)))) throw new Error('Missing v2 permission evidence.');
+  if (receipt.claudeSettings !== undefined) {
+    const settingsFiles = (receipt.managedFiles ?? []).filter(f => f.kind === 'config');
+    if (settingsFiles.length !== 1 || basename(settingsFiles[0]!.path) !== 'settings.json') throw new Error('claudeSettings requires exactly one settings.json managed file.');
+    validateClaudeSettingsOwnership(receipt.claudeSettings, settingsFiles[0]!.before, settingsFiles[0]!.after);
+  }
+  if (claudeSettingsRestored !== undefined) {
+    if (claudeSettingsRestored !== true || receipt.version !== 3 || host !== 'claude-code') throw new Error('claudeSettingsRestored is valid only as true on a version 3 Claude Code receipt.');
+    const settingsFiles = (receipt.managedFiles ?? []).filter(f => f.kind === 'config');
+    if (settingsFiles.length !== 1 || basename(settingsFiles[0]!.path) !== 'settings.json') throw new Error('claudeSettingsRestored requires exactly one settings.json managed file.');
+  }
   return receipt;
 }
 
@@ -163,6 +185,16 @@ export function discoverReceiptChain(directory: string, target: string, host?: H
     // Version regression (3 -> 2) would silently drop claudeMcp evidence and is refused rather than read as a v2 successor.
     if (isLineageReceipt(parent.receipt) && parent.receipt.version === 3 && entry.receipt.version === 2) throw new Error('Receipt version regressed from 3 to 2; no write permitted.');
     if (isLineageReceipt(parent.receipt) && parent.receipt.claudeMcp !== undefined && entry.receipt.claudeMcp === undefined) throw new Error('Successor lost claudeMcp evidence.');
+    // Settings ownership (#295): the field may not be dropped, its agent baseline is fixed, and created-key evidence only grows.
+    const priorSettings = isLineageReceipt(parent.receipt) ? parent.receipt.claudeSettings : undefined;
+    if (priorSettings) {
+      const nextSettings = entry.receipt.claudeSettings;
+      if (!nextSettings) throw new Error('Successor lost claudeSettings evidence.');
+      // A restored parent ended its ownership, so a reinstall starts a new agent baseline and new created-key evidence (#295, ADR-016).
+      const restoredParent = isLineageReceipt(parent.receipt) && parent.receipt.claudeSettingsRestored === true;
+      if (!restoredParent && !equal(nextSettings.agentBefore, priorSettings.agentBefore)) throw new Error('Successor changed the settings agent baseline.');
+      if (!restoredParent && priorSettings.createdKeys.some(k => !nextSettings.createdKeys.includes(k))) throw new Error('Successor dropped settings created-key evidence.');
+    }
     children.set(parent.file, entry.file);
     for (const old of parent.receipt.changes) {
       const next = entry.receipt.changes.find(c => key(c.path) === key(old.path));
@@ -229,7 +261,7 @@ export function receiptReconciliationOptions(snapshot: ReceiptSnapshot): NativeR
   return result;
 }
 
-export function createSuccessorReceipt(snapshot: ReceiptSnapshot, before: string | undefined, after: string, plans: Partial<Record<NativeRole, ReconciliationResult>>, harnessVersion?: HarnessVersionStamp, extra?: { host?: HostId; managedFiles?: ManagedFileEvidence[]; legacyMigrations?: Partial<Record<NativeRole, PermissionRule[]>>; claudeMcp?: ClaudeMcpSelection }): V2Receipt {
+export function createSuccessorReceipt(snapshot: ReceiptSnapshot, before: string | undefined, after: string, plans: Partial<Record<NativeRole, ReconciliationResult>>, harnessVersion?: HarnessVersionStamp, extra?: { host?: HostId; managedFiles?: ManagedFileEvidence[]; legacyMigrations?: Partial<Record<NativeRole, PermissionRule[]>>; claudeMcp?: ClaudeMcpSelection; claudeSettings?: ClaudeSettingsOwnership; claudeSettingsRestored?: true }): V2Receipt {
   revalidateReceiptSnapshot(snapshot);
   const delta = createReceipt(snapshot.target, before, after), parent = snapshot.head;
   const stamp = harnessVersion ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.harnessVersion : undefined);
@@ -238,6 +270,11 @@ export function createSuccessorReceipt(snapshot: ReceiptSnapshot, before: string
   const version: LineageReceiptVersion = host === 'claude-code' ? 3 : 2;
   if (extra?.claudeMcp !== undefined && version !== 3) throw new Error('claudeMcp is recorded only for Claude Code receipts.');
   const claudeMcp = version === 3 ? (extra?.claudeMcp ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.claudeMcp : undefined)) : undefined;
+  if (extra?.claudeSettings !== undefined && version !== 3) throw new Error('claudeSettings is recorded only for Claude Code receipts.');
+  const claudeSettings = version === 3 ? (extra?.claudeSettings ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.claudeSettings : undefined)) : undefined;
+  if (extra?.claudeSettingsRestored !== undefined && version !== 3) throw new Error('claudeSettingsRestored is recorded only for Claude Code receipts.');
+  // The restored marker is recorded only on the successor that records it and is never inherited (#295, ADR-016).
+  const claudeSettingsRestored: true | undefined = version === 3 && extra?.claudeSettingsRestored === true ? true : undefined;
   const changes = structuredClone(parent?.receipt.changes ?? []);
   for (const change of delta.changes) {
     const old = changes.find(c => equal(c.path, change.path));
@@ -273,7 +310,7 @@ export function createSuccessorReceipt(snapshot: ReceiptSnapshot, before: string
   const containers = [...(parent?.receipt.createdContainers ?? [])];
   for (const path of delta.createdContainers) if (!containers.some(p => equal(p, path))) containers.push(path);
   const managedFiles = extra?.managedFiles ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.managedFiles : undefined);
-  const receipt: V2Receipt = { version, id: randomUUID(), target: snapshot.target, complete: true, status: 'complete', provenance: 'installer', host, predecessor: parent ? { file: parent.file, identity: parent.identity, digest: parent.digest } : null, changes, createdContainers: containers, permissions, ...(managedFiles ? { managedFiles: structuredClone(managedFiles) } : {}), ...(stamp ? { harnessVersion: structuredClone(stamp) } : {}), ...(claudeMcp ? { claudeMcp: structuredClone(claudeMcp) } : {}) };
+  const receipt: V2Receipt = { version, id: randomUUID(), target: snapshot.target, complete: true, status: 'complete', provenance: 'installer', host, predecessor: parent ? { file: parent.file, identity: parent.identity, digest: parent.digest } : null, changes, createdContainers: containers, permissions, ...(managedFiles ? { managedFiles: structuredClone(managedFiles) } : {}), ...(stamp ? { harnessVersion: structuredClone(stamp) } : {}), ...(claudeMcp ? { claudeMcp: structuredClone(claudeMcp) } : {}), ...(claudeSettings ? { claudeSettings: structuredClone(claudeSettings) } : {}), ...(claudeSettingsRestored ? { claudeSettingsRestored } : {}) };
   return validateV2Receipt(receipt, snapshot.target);
 }
 
@@ -301,15 +338,18 @@ export function revalidatePendingSuccessor(pending: PendingSuccessor): void {
   revalidateReceiptSnapshot(pending.snapshot, basename(pending.path));
 }
 
-export function finalizeSuccessor(pending: PendingSuccessor, expectedConfig: string): void {
+/** The target's text, or undefined when it is absent (a restore may remove a file the install created). */
+const configurationText = (target: string): string | undefined => existsSync(target) ? readFileSync(target, 'utf8') : undefined;
+
+export function finalizeSuccessor(pending: PendingSuccessor, expectedConfig: string | undefined): void {
   revalidatePendingSuccessor(pending);
   assertSafeFilesystemPath(pending.receipt.target, 'file');
-  if (readFileSync(pending.receipt.target, 'utf8') !== expectedConfig) throw new Error('Configuration changed before receipt finalization; pending evidence retained.');
+  if (configurationText(pending.receipt.target) !== expectedConfig) throw new Error('Configuration changed before receipt finalization; pending evidence retained.');
   const temporary = `${pending.path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temporary, JSON.stringify(pending.receipt, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
     revalidatePendingSuccessor(pending);
-    if (readFileSync(pending.receipt.target, 'utf8') !== expectedConfig) throw new Error('Configuration changed before receipt finalization.');
+    if (configurationText(pending.receipt.target) !== expectedConfig) throw new Error('Configuration changed before receipt finalization.');
     renameSync(temporary, pending.path);
   } finally { if (existsSync(temporary)) unlinkSync(temporary); }
 }
@@ -323,6 +363,42 @@ export function recoverFailedSuccessor(pending: PendingSuccessor, expectedConfig
     unlinkSync(pending.path);
     return 'cleared';
   } catch { return 'retained'; }
+}
+
+/** Installed content of the restored-marker successor. The marker records no field change, so a fixed valid object is used. */
+const RESTORED_MARKER_TEXT = '{}\n';
+
+/** Whether uninstalling this receipt must record the restored marker after settings.json is restored (#295, ADR-016). */
+export function claudeSettingsNeedsRestoredMarker(receipt: AnyReceipt): boolean {
+  if (!isLineageReceipt(receipt) || receipt.host !== 'claude-code' || receipt.claudeSettingsRestored) return false;
+  const settingsFiles = (receipt.managedFiles ?? []).filter(file => file.kind === 'config');
+  return settingsFiles.length === 1 && basename(settingsFiles[0]!.path) === 'settings.json';
+}
+
+/**
+ * Writes the pending successor that will record the restored marker, before any uninstall write (#295, ADR-016). A pending
+ * receipt blocks discovery, so an interrupted uninstall is reported instead of being rerun blindly. Undefined when the
+ * active head already carries the marker.
+ */
+export function beginClaudeSettingsRestoredMarker(directory: string, receipt: V2Receipt): PendingSuccessor | undefined {
+  const snapshot = discoverReceiptChain(directory, receipt.target, 'claude-code');
+  const head = snapshot.head;
+  if (!head || !isLineageReceipt(head.receipt) || head.receipt.id !== receipt.id) throw new Error('The active Claude Code receipt changed; no settings.json restore was written.');
+  if (head.receipt.claudeSettingsRestored) return undefined;
+  return writePendingSuccessor(snapshot, createSuccessorReceipt(snapshot, RESTORED_MARKER_TEXT, RESTORED_MARKER_TEXT, {}, undefined, { host: 'claude-code', claudeSettingsRestored: true }));
+}
+
+/** Finalizes the restored marker once settings.json holds its restored text (undefined when the restore removed the file). */
+export function finishClaudeSettingsRestoredMarker(pending: PendingSuccessor, restoredText: string | undefined): void {
+  finalizeSuccessor(pending, restoredText);
+}
+
+/**
+ * Abandons a pending restored marker after a failed uninstall. It is cleared only when settings.json still holds its
+ * pre-restore text; once settings.json changed, the pending receipt is kept so a rerun cannot strip settings again.
+ */
+export function abandonClaudeSettingsRestoredMarker(pending: PendingSuccessor, preRestoreText: string | undefined): 'cleared' | 'retained' {
+  return recoverFailedSuccessor(pending, preRestoreText);
 }
 
 export function planV2Restore(receipt: V2Receipt, text: string): { updated: string; actions: string[]; conflicts: string[] } {
@@ -357,6 +433,18 @@ export function planV2Restore(receipt: V2Receipt, text: string): { updated: stri
       if (f.kind === 'preflight-runtime') continue;
       const exists = existsSync(f.path);
       const current = exists ? readFileSync(f.path) : undefined;
+      // An earlier uninstall restored settings.json and recorded it (#295, ADR-016): later uninstalls leave it alone.
+      if (receipt.claudeSettingsRestored && f.kind === 'config') {
+        actions.push(`${f.path}: already restored by an earlier uninstall; left unchanged`);
+        continue;
+      }
+      // Settings with recorded ownership restore per entry (#295): user edits are kept and only owned entries are removed.
+      if (receipt.claudeSettings && f.kind === 'config') {
+        const settingsRestore = planClaudeSettingsRestore(receipt.claudeSettings, f, current);
+        if (settingsRestore.kind === 'conflict') conflicts.push(`${f.path} (${settingsRestore.reason})`);
+        else actions.push(...settingsRestore.actions);
+        continue;
+      }
       const readState = (state: { absent?: true; content?: string; contentBase64?: string; digest?: string }, label: string): Buffer | undefined | null => {
         if (state.absent) return undefined;
         const content = bytesForEvidence(state);
@@ -397,7 +485,26 @@ export function planV2Restore(receipt: V2Receipt, text: string): { updated: stri
   return { updated: conflicts.length ? text : rest.updated, actions, conflicts };
 }
 
-export type ManagedRestorePlan = { backupDir: string; plans: { path: string; exists: boolean; current: Buffer | undefined; next: Buffer | undefined; keepsEdits?: boolean }[] };
+/** `claudeSettings` marks the per-entry settings.json plan (#295, ADR-016). Claude Code config plans are applied last with or without it (applyManagedFilePlan). */
+export type ManagedRestorePlan = { backupDir: string; plans: { path: string; exists: boolean; current: Buffer | undefined; next: Buffer | undefined; keepsEdits?: boolean; keptLabel?: string; claudeSettings?: true }[] };
+
+/** Pre-write backup of one managed file inside a restore's backup directory: `<hash16>-<basename>` (#295 R1 recovery). */
+export function managedBackupPath(backupDir: string, path: string): string {
+  return join(backupDir, `${hash(canonicalTarget(path)).slice(0, 16)}-${basename(path)}`);
+}
+
+/**
+ * Directory for the restored marker of a receipt read from receiptPath (#295 R3). It is the recovery directory when that
+ * directory's active head is the same receipt, so a copy passed with --receipt does not leave the real chain unmarked;
+ * otherwise it is the directory of the receipt itself. Discovery errors in the recovery directory are thrown to the caller.
+ */
+export function restoredMarkerDirectory(receiptPath: string, receipt: V2Receipt, recoveryDirectory: string): string {
+  const own = dirname(resolve(receiptPath));
+  const recovery = resolve(recoveryDirectory);
+  if (own === recovery) return own;
+  const head = discoverReceiptChain(recovery, receipt.target, 'claude-code').head;
+  return head !== undefined && isLineageReceipt(head.receipt) && head.receipt.id === receipt.id ? recovery : own;
+}
 
 export function prepareManagedFilePlan(receipt: V2Receipt, backupParent: string): ManagedRestorePlan {
   if (!receipt.managedFiles?.length) return { backupDir: '', plans: [] };
@@ -423,7 +530,16 @@ export function prepareManagedFilePlan(receipt: V2Receipt, backupParent: string)
     };
     const beforeKnown = 'absent' in f.before || bytesForEvidence(f.before) !== undefined;
     const afterKnown = 'absent' in f.after || bytesForEvidence(f.after) !== undefined;
+    // A restored marker means settings.json was already restored by an earlier uninstall: it is left alone (#295, ADR-016).
+    if (receipt.claudeSettingsRestored && f.kind === 'config') continue;
     if (stateMatches(f.before)) continue;
+    if (receipt.claudeSettings && f.kind === 'config') {
+      // Same per-entry plan as planV2Restore (#295); a conflict here means the file changed after review.
+      const settingsRestore = planClaudeSettingsRestore(receipt.claudeSettings, f, current);
+      if (settingsRestore.kind === 'conflict') throw new Error(`Managed file changed after restore preflight: ${f.path}`);
+      if (settingsRestore.kind === 'write') plans.push({ path: f.path, exists, current, next: settingsRestore.next, claudeSettings: true, ...(settingsRestore.keepsEdits ? { keepsEdits: true, keptLabel: 'harness entries removed; other content kept' } : {}) });
+      continue;
+    }
     const block = current !== undefined ? planInstructionBlockRestore(f, current) : undefined;
     if (block?.conflict) throw new Error(`Managed file changed after restore preflight: ${f.path}`);
     if (block) {
@@ -448,20 +564,26 @@ export function applyManagedFilePlan(receipt: V2Receipt, backupParent: string, p
   assertSafeFilesystemPath(backupParent, 'directory');
   assertSafeFilesystemPath(prepared.backupDir, 'directory');
   if (existsSync(prepared.backupDir)) throw new Error(`Backup destination changed after preflight: ${prepared.backupDir}`);
-  for (const plan of prepared.plans) {
+  // Claude Code settings.json plans run last, whether they carry per-entry ownership (claudeSettings) or are a legacy
+  // whole-file restore: a failure in any other file then leaves settings.json unstripped, so a rerun does not strip a
+  // further copy of a harness rule again (#295, ADR-016). Other hosts keep their order.
+  const claudeConfigPaths = new Set(receipt.host === 'claude-code' ? (receipt.managedFiles ?? []).filter(file => file.kind === 'config').map(file => canonicalTarget(file.path)) : []);
+  const runsLast = (plan: ManagedRestorePlan['plans'][number]) => plan.claudeSettings === true || claudeConfigPaths.has(canonicalTarget(plan.path));
+  const ordered = [...prepared.plans.filter(plan => !runsLast(plan)), ...prepared.plans.filter(plan => runsLast(plan))];
+  for (const plan of ordered) {
     try {
       assertSafeFilesystemPath(plan.path, 'file');
       const current = existsSync(plan.path) ? readFileSync(plan.path) : undefined;
       if (current === undefined ? plan.current !== undefined : plan.current === undefined || !current.equals(plan.current)) throw new Error(`Managed file changed after preflight: ${plan.path}`);
       if (plan.current !== undefined) {
         mkdirSync(prepared.backupDir, { recursive: true, mode: 0o700 });
-        const backupPath = join(prepared.backupDir, `${hash(canonicalTarget(plan.path)).slice(0, 16)}-${basename(plan.path)}`);
+        const backupPath = managedBackupPath(prepared.backupDir, plan.path);
         if (io.writeBackup) io.writeBackup(backupPath, plan.current);
         else writeFileSync(backupPath, plan.current, { flag: 'wx', mode: 0o600 });
         backups.push(backupPath);
       }
       if (plan.next === undefined) { if (plan.exists) unlinkSync(plan.path); modified.push(`${plan.path} (removed)`); }
-      else { writeFileSync(plan.path, plan.next); modified.push(`${plan.path} (${plan.keepsEdits ? 'harness block removed; other content kept' : 'restored'})`); }
+      else { writeFileSync(plan.path, plan.next); modified.push(`${plan.path} (${plan.keepsEdits ? (plan.keptLabel ?? 'harness block removed; other content kept') : 'restored'})`); }
     } catch (err) {
       throw new Error(`Managed restore partially completed; completed: ${modified.join(', ') || '(none)'}. Backups: ${backups.join(', ') || '(none)'}. Cause: ${String(err)}`);
     }

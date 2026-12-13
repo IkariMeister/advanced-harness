@@ -19,6 +19,7 @@ This directory contains proposed and accepted architecture decisions for Advance
 | [ADR-013](0013-claude-code-external-mcp-exposure.md) | Expose MCP Tools to External Only on Claude Code Through Installer-Selected Server Prefixes | Proposed | Claude Code MCP exposure for the External role, selected at install (#279) |
 | [ADR-014](0014-self-contained-installed-preflight-runtime.md) | Self-Contained Installed Preflight Runtime | Proposed | Where installed preflight runs from: a receipt-managed runtime copied at install |
 | [ADR-015](0015-codex-implementer-linked-worktree-boundary.md) | Bind Codex Implementer to a Linked Worktree | Proposed | Implementer launch directory and resume identity boundary |
+| [ADR-016](0016-claude-code-settings-per-entry-ownership.md) | Track Claude Code settings.json Ownership Per Entry in the Receipt | Proposed | Per-entry ownership of Claude Code `settings.json` rules and keys in the receipt, refining ADR-013 point 6 (#295) |
 | [ADR-017](0017-antigravity-native-plugin-packaging.md) | Package Google Antigravity Installation as a Native Plugin | Proposed | Native Antigravity plugin packaging vs. loose-file installation, coexistence, hooks, migration, and rollback |
 | [ADR-018](0018-external-ask-default-for-mcp.md) | External `* -> ask` Default for User-Installed MCP Servers | Proposed | External `* -> ask` catch-all, explicit `edit`/`subagent`/`skill` denies, and `mcp.tool` capability mapping |
 

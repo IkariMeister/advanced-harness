@@ -97,6 +97,8 @@ if (args.includes('--help')) {
       const status = await runUninstallFlow({
         receipt: receipt!, current, hostStep,
         backupParent,
+        // The restored marker goes to the recovery directory when its active head is this receipt, otherwise beside it (--receipt, #295 R3).
+        receiptPath: resolve(receiptPath),
         host: effectiveReceiptHost(receipt!),
         pruneRoot: uninstallPruneRoot(host, target, home),
         excludeRoot: options['--project'] ? resolve(process.cwd(), String(options['--project'])) : undefined,

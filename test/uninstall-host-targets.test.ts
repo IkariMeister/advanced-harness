@@ -8,6 +8,8 @@ import { saveInstallation } from '../src/native-installer.ts';
 import { effectiveReceiptHost } from '../src/installation-receipt.ts';
 import { discoverReceiptChain, isLineageReceipt, readReceiptForRestore } from '../src/receipt-lineage.ts';
 import { runUninstallFlow } from '../src/uninstall-cli-flow.ts';
+import { runUpdateFlow } from '../src/update-cli-flow.ts';
+import { claudeSettingsDeny } from '../src/claude-code-compiler.ts';
 import { selectUninstallTarget, uninstallPruneRoot } from '../src/uninstall-target.ts';
 import { preflightRuntimeFolder } from '../src/preflight-runtime-install.ts';
 import { projectId } from '../src/shared-locations.ts';
@@ -423,4 +425,110 @@ test('uninstall then reinstall restores a working footprint', async t => {
   assert.equal(await uninstall(f, 'claude-code', { scope: 'project', project: f.project }, 'uninstall'), 0, f.errors.join('\n'));
   await install(f, 'claude-code', 'project');
   assert.ok(existsSync(join(f.project, '.claude', 'agents', 'lead.md')));
+});
+
+// #295: settings.json entries are owned per entry, so a user edit after install is kept and only harness entries go.
+const addUserSettingsEdit = (path: string) => writeFileSync(path, readFileSync(path, 'utf8').replace('"agent": "lead"', '"agent": "lead",\n  "editorHint": true'));
+
+test('a settings.json edit after install uninstalls with the harness entries removed and the edit kept (#295)', async t => {
+  const f = fixture(t);
+  await install(f, 'claude-code', 'project');
+  const path = join(f.project, '.claude', 'settings.json');
+  addUserSettingsEdit(path);
+  assert.equal(await uninstall(f, 'claude-code', projectArgs(f), 'uninstall'), 0, f.errors.join('\n'));
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { editorHint: true });
+  assert.ok(f.output.some(line => /settings\.json: remove harness entries; keep your edits/.test(line)), 'previewed before the prompt');
+  assert.ok(f.prompts.some(question => question.startsWith('Type uninstall to continue')));
+});
+
+test('a settings.json edit after install: Enter and other answers cancel with no writes and no backups (#295)', async t => {
+  for (const answer of ['', 'no', 'Uninstall']) {
+    const f = fixture(t);
+    await install(f, 'claude-code', 'project');
+    addUserSettingsEdit(join(f.project, '.claude', 'settings.json'));
+    const before = snapshot(f.root);
+    assert.equal(await uninstall(f, 'claude-code', projectArgs(f), answer), 0, answer);
+    assert.ok(f.output.some(line => /Cancelled; no configuration writes made\./.test(line)), answer);
+    assert.deepEqual(snapshot(f.root), before, `answer "${answer}" changed the tree`);
+    assert.equal(backupCount(f), 0, `answer "${answer}" created a backup`);
+  }
+});
+
+test('a settings.json edit made while the uninstall prompt is open blocks with no writes (#295)', async t => {
+  const f = fixture(t);
+  await install(f, 'claude-code', 'project');
+  const path = join(f.project, '.claude', 'settings.json');
+  const target = selectUninstallTarget({ host: 'claude-code', ...projectArgs(f), home: f.home, cwd: f.root });
+  const chain = discoverReceiptChain(f.recovery, target, 'claude-code');
+  const receipt = readReceiptForRestore(join(chain.directory, chain.head!.file), target);
+  let duringPrompt: Map<string, string> | undefined;
+  const status = await runUninstallFlow({
+    receipt, current: readFileSync(target, 'utf8'), backupParent: f.recovery, host: 'claude-code', pruneRoot: uninstallPruneRoot('claude-code', target, f.home),
+    confirm: async () => {
+      addUserSettingsEdit(path);
+      duringPrompt = snapshot(f.root);
+      return 'uninstall';
+    },
+    output: message => { f.output.push(message); },
+    error: message => { f.errors.push(message); },
+    save: () => { throw new Error('must not save'); },
+  });
+  assert.equal(status, 1);
+  assert.ok(f.errors.some(line => /settings\.json changed during confirmation/.test(line)), f.errors.join('\n'));
+  assert.deepEqual(snapshot(f.root), duringPrompt, 'no writes or backups after the edit');
+});
+
+/** Runs the real Claude Code update flow for the project; "Type yes" is confirmed and other prompts take their suggested default. */
+const updateClaudeProject = (f: Fixture) => runUpdateFlow({ scope: 'project', project: f.project, host: 'claude-code' }, {
+  ask: async (question: string, suggested?: string) => (question.startsWith('Type yes') ? 'yes' : (suggested ?? '')),
+  output: (message: string) => { f.output.push(message); },
+  error: (message: string) => { f.errors.push(message); },
+  home: f.home,
+  recoveryDirectory: f.recovery,
+  sharedLocations: async () => 'skipped' as const,
+});
+
+test('install, a user edit to settings.json, an update, then uninstall keeps the user entries and removes the harness entries (#295)', async t => {
+  const f = fixture(t);
+  await install(f, 'claude-code', 'project');
+  const path = join(f.project, '.claude', 'settings.json');
+  const userRule = 'Bash(npm publish *)';
+  assert.ok(!claudeSettingsDeny.includes(userRule), 'the user rule is not a harness rule');
+  const edited = JSON.parse(readFileSync(path, 'utf8')) as { permissions: { deny: string[] }; editorHint?: boolean };
+  edited.permissions.deny.push(userRule);
+  edited.editorHint = true;
+  writeFileSync(path, JSON.stringify(edited, null, 2) + '\n');
+
+  assert.equal(await updateClaudeProject(f), 0, f.errors.join('\n'));
+  const afterUpdate = JSON.parse(readFileSync(path, 'utf8')) as { permissions: { deny: string[] }; editorHint?: boolean };
+  assert.ok(afterUpdate.permissions.deny.includes(userRule), 'the update keeps the user deny rule');
+  assert.equal(afterUpdate.editorHint, true, 'the update keeps the unrelated key');
+  for (const rule of claudeSettingsDeny) assert.ok(afterUpdate.permissions.deny.includes(rule), rule);
+
+  assert.equal(await uninstall(f, 'claude-code', projectArgs(f), 'uninstall'), 0, f.errors.join('\n'));
+  assert.ok(f.prompts.some(question => question.startsWith('Type uninstall to continue')));
+  assert.ok(f.output.some(line => /settings\.json: remove harness entries; keep your edits/.test(line)), 'previewed before the prompt');
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { permissions: { deny: [userRule] }, editorHint: true });
+  for (const rule of claudeSettingsDeny) assert.ok(!JSON.parse(readFileSync(path, 'utf8')).permissions.deny.includes(rule), rule);
+  assert.deepEqual(filesUnder(f.project), ['.claude/settings.json'], 'only the user settings file remains');
+});
+
+test('a global Claude Code settings.json edit after install is kept and only the harness entries are removed (#295)', async t => {
+  const f = fixture(t);
+  await install(f, 'claude-code', 'global');
+  const path = join(f.home, '.claude', 'settings.json');
+  addUserSettingsEdit(path);
+  assert.equal(await uninstall(f, 'claude-code', { scope: 'global' }, 'uninstall'), 0, f.errors.join('\n'));
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { editorHint: true });
+});
+
+test('an installed settings.json that an update left unedited still uninstalls to its exact prior bytes (#295)', async t => {
+  const f = fixture(t);
+  const settings = '{\n  "model": "sonnet"\n}\n';
+  mkdirSync(join(f.project, '.claude'));
+  writeFileSync(join(f.project, '.claude', 'settings.json'), settings);
+  await install(f, 'claude-code', 'project');
+  await install(f, 'claude-code', 'project');
+  assert.equal(await uninstall(f, 'claude-code', projectArgs(f), 'uninstall'), 0, f.errors.join('\n'));
+  assert.equal(readFileSync(join(f.project, '.claude', 'settings.json'), 'utf8'), settings);
 });
