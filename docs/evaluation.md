@@ -86,6 +86,35 @@ npm run eval:opencode -- --set development --repeat 2 --out <dir>
 - **EDD-DEV-010** passes only when both modified files keep their exact pre-resume checksums. A file that is missing after the run counts as changed, so it fails the check; it is not an infrastructure error.
 - **Unit tests.** `test/eval-judges.test.ts` covers `evaluateExecution()` and the four judges with synthetic journey runs and a table-driven sandbox. They check the judging logic only. They start no OpenCode process, so they are not evidence of real OpenCode behaviour, and real-binary evidence for these bindings is still pending.
 
+## CI deterministic gate and workflow evidence
+
+The `eval-deterministic` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs the deterministic evaluation suite in CI and publishes a sanitized [evidence bundle](glossary.md#evaluation-edd) without model credentials (`#229`).
+
+- **Triggers:** Runs on `pull_request` targeting `main` or `release/**` when relevant paths change (`agents/**`, `commands/**`, `skills/**`, `src/**`, `scripts/**`, `eval/**`, `e2e/**`, `test/temp-directory.ts`, `.github/workflows/ci.yml`, `package.json`, `package-lock.json`; `--no-renames` is enabled so files moved out of watched directories still trigger the gate), and unconditionally on `push` to `main`, `release/**`, `v*` tags, or `workflow_dispatch`. If `eval-path-filter` fails, `eval-deterministic` still runs rather than being silently skipped.
+- **Budget and isolation:** Runs the 4 bound development scenarios at `--repeat 2` (8 OpenCode 2.3.0 runs) inside a loopback-only network namespace (`sudo unshare --net`, `HARNESS_E2E_NETNS=1`) with `persist-credentials: false` and no model API keys. Job timeout is `25` minutes (covering the worst-case `8 x 150 s = 20 min` run budget plus setup). The gate enforces `set === "development"`, `enforcement === "netns"`, `repeat >= 2`, all repeat result files present, and every bound scenario passing across all repeats.
+- **Distinct failure reasons and exit codes (`npm run eval:ci-gate`):**
+  - `0` (`pass`): executed scenarios repeated cleanly, every bound scenario passed across all repeats, and baseline comparison verdict is `neutral` or `improvement`.
+  - `1` (`gate-error` / CLI error): CLI usage errors exit `1` without writing a bundle; runtime/configuration errors (such as an unreadable baseline or corpus) write a sanitized `gate-error` report (`gate-report.json`) and exit `1`.
+  - `2` (`critical-regression`): one or more `critical` scenarios regressed relative to [`eval/baselines/eight-role-opencode-deterministic.json`](../eval/baselines/eight-role-opencode-deterministic.json) or failed to pass across repeats.
+  - `3` (`regression`): one or more non-critical scenarios regressed or failed to pass across repeats.
+  - `4` (`infrastructure-failure`): OpenCode binary/availability error, any `infrastructure_error` outcome, zero executed scenarios, CI invariant violation (`netns`/`repeat`/`development`), non-zero runner exit, or missing/malformed runner summary.
+  - `5` (`inconclusive`): non-repeatable deterministic run or incompatible baseline comparison.
+- **Published evidence bundle (`eval-deterministic-evidence` artifact, uploaded with `if: always()`):**
+  - Every string in every bundled file is sanitized against credential and host-path patterns (`[REDACTED]` / `<path>`), and `differences[].first` / `differences[].second` are omitted from bundled `summary.json`.
+  - `gate-report.json`: machine-readable [gate status](glossary.md#evaluation-edd), exit code, distinct reason, and regressed/errored scenario IDs.
+  - `run-manifest.json` and `candidate-run-record.json`: validated run manifest and BH-051 candidate run record (`executionKind: "ci-automated"`), recording the PR head SHA on pull requests (note that GitHub Actions PR jobs check out the merge ref `refs/pull/<n>/merge`).
+  - `summary.json`: per-scenario outcomes and repeatability differences (with `first`/`second` values dropped).
+  - `results/<scenarioId>/repeat-<n>.json`: sanitized per-repeat evaluation results for every repeat `1..N`.
+  - `eval-diff.json` and `eval-diff.md`: structured and Markdown comparison against the committed eight-role baseline (also appended to `$GITHUB_STEP_SUMMARY`).
+- **Retrieving the artifact:** Open the GitHub Actions run Summary tab to read `eval-diff.md` inline, or download the `eval-deterministic-evidence` artifact from the Actions UI or via `gh run download <run-id> -n eval-deterministic-evidence`.
+- **Updating the committed baseline:** Adding a new development scenario, binding an unbound scenario, or bumping a scenario version causes the comparator to return `inconclusive` (exit `5`) until [`eval/baselines/eight-role-opencode-deterministic.json`](../eval/baselines/eight-role-opencode-deterministic.json) is refreshed. Baseline and scenario severity files are read from the checked-out PR commit, so changes to those files rely on human PR review. To update the baseline, run the deterministic suite on a clean `main` or PR commit inside `netns` (`HARNESS_E2E_NETNS=1`, `--repeat 2`), update `eval/baselines/eight-role-opencode-deterministic.json` with the new validated `EvalRunRecord` (`recordKind: "baseline"`), and obtain explicit human review and approval in the PR before merging.
+
+### Which evidence Lead, Reviewer, and QA consult
+
+- **Lead:** Consults `eval-diff.md` (or `$GITHUB_STEP_SUMMARY`) and `gate-report.json` alongside BH-071 preflight handoff output (`npm run harness:preflight`) to verify that deterministic checks passed before requesting final publication approval. Automated CI evidence never replaces conversational human approval for changes or publication.
+- **Reviewer:** Consults `eval-diff.md`, `eval-diff.json`, and `run-manifest.json` alongside BH-070 test-change and acceptance-criteria evidence to verify whether regressions, metric deltas, or incompatibilities occurred, distinguishing re-run checks from evidence-only review.
+- **QA:** Consults `summary.json`, `results/<scenarioId>/repeat-<n>.json`, and `candidate-run-record.json` to inspect per-scenario outcomes, repeatability differences, isolation (`networkEnforcement: "netns"`), and infrastructure failure reasons.
+
 ## Live-model evaluation
 
 This section is documentation only. No [LLM judge](glossary.md#evaluation-edd) and no live runner is implemented by this change, and nothing here authorizes one.
