@@ -557,6 +557,20 @@ export function prepareManagedFilePlan(receipt: V2Receipt, backupParent: string)
   return { backupDir, plans };
 }
 
+/**
+ * A managed restore that stopped part way. settingsWriteStarted is true once a write or removal of a Claude Code settings
+ * entry (the runs-last plans) began, including a write that then failed; it is false when the failure came before that
+ * point, so the uninstall flow knows whether settings.json may have changed (#295 R1, ADR-016).
+ */
+export class ManagedRestoreError extends Error {
+  readonly settingsWriteStarted: boolean;
+  constructor(message: string, settingsWriteStarted: boolean) {
+    super(message);
+    this.name = 'ManagedRestoreError';
+    this.settingsWriteStarted = settingsWriteStarted;
+  }
+}
+
 export function applyManagedFilePlan(receipt: V2Receipt, backupParent: string, prepared = prepareManagedFilePlan(receipt, backupParent), io: { writeBackup?: (path: string, content: Buffer) => void } = {}): { backups: string[]; modified: string[] } {
   const backups: string[] = [];
   const modified: string[] = [];
@@ -570,6 +584,7 @@ export function applyManagedFilePlan(receipt: V2Receipt, backupParent: string, p
   const claudeConfigPaths = new Set(receipt.host === 'claude-code' ? (receipt.managedFiles ?? []).filter(file => file.kind === 'config').map(file => canonicalTarget(file.path)) : []);
   const runsLast = (plan: ManagedRestorePlan['plans'][number]) => plan.claudeSettings === true || claudeConfigPaths.has(canonicalTarget(plan.path));
   const ordered = [...prepared.plans.filter(plan => !runsLast(plan)), ...prepared.plans.filter(plan => runsLast(plan))];
+  let settingsWriteStarted = false;
   for (const plan of ordered) {
     try {
       assertSafeFilesystemPath(plan.path, 'file');
@@ -582,10 +597,12 @@ export function applyManagedFilePlan(receipt: V2Receipt, backupParent: string, p
         else writeFileSync(backupPath, plan.current, { flag: 'wx', mode: 0o600 });
         backups.push(backupPath);
       }
+      // Marked before the write or removal starts, so a write that fails part way still counts as started.
+      if (runsLast(plan)) settingsWriteStarted = true;
       if (plan.next === undefined) { if (plan.exists) unlinkSync(plan.path); modified.push(`${plan.path} (removed)`); }
       else { writeFileSync(plan.path, plan.next); modified.push(`${plan.path} (${plan.keepsEdits ? (plan.keptLabel ?? 'harness block removed; other content kept') : 'restored'})`); }
     } catch (err) {
-      throw new Error(`Managed restore partially completed; completed: ${modified.join(', ') || '(none)'}. Backups: ${backups.join(', ') || '(none)'}. Cause: ${String(err)}`);
+      throw new ManagedRestoreError(`Managed restore partially completed; completed: ${modified.join(', ') || '(none)'}. Backups: ${backups.join(', ') || '(none)'}. Cause: ${String(err)}`, settingsWriteStarted);
     }
   }
   return { backups, modified };

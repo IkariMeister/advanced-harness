@@ -331,26 +331,34 @@ the next install starts its settings ownership from the file as it is then. If a
 cannot record that, it says so and keeps the pending receipt, `native-install-<id>.json` with
 `"status": "pending"` and `"complete": false`. The pending receipt goes in the recovery directory
 when that directory's active head is the receipt you uninstalled, and otherwise beside the receipt
-you passed with `--receipt`. Discovery refuses a pending receipt, so install, update, and uninstall
-stop until it is resolved.
+you passed with `--receipt`. A pending receipt in the recovery directory stops install, update, and
+uninstall, because discovery refuses it. A pending receipt beside a `--receipt` copy is outside the
+recovery directory: install and update read only that directory and do not see it.
 
-Resolve it by the harness entries in `settings.json`, not by whether the file changed: an edit made
-during uninstall, or after a crash, can leave the entries in place. The entries are the `deny`,
-`ask`, and `allow` rules listed under `claudeSettings.owned` in the pending receipt, and
-`"agent": "lead"` when `agentBefore` is absent. The pre-write backup of `settings.json` is
-`<recovery directory>/<timestamp>-<uuid>/<16 hex characters>-settings.json`; compare with it when
-you need to. Then choose the step that applies:
+Resolve it by what the uninstall did to `settings.json`, not by the file's current content. A
+further copy of a harness rule looks the same as a harness entry, so the content cannot decide the
+step. The uninstall message prints the case that applies, with the paths:
 
-- No backup exists: this uninstall did not write `settings.json`. Delete the pending receipt file, then rerun uninstall.
-- Harness entries are still in `settings.json`: delete the pending receipt file, then rerun uninstall.
-- Harness entries are gone: set `"status"` to `"complete"` and `"complete"` to `true` in the pending receipt file, then rerun uninstall. The file then becomes the active head and records the restored marker.
-- `settings.json` is truncated or otherwise damaged (for example, invalid JSON): restore it from the backup first, then choose the step above.
-- The receipt has no `claudeSettings` record: its `settings.json` was restored as a whole file, and a rerun does not remove individual rules. Delete the pending receipt file, then rerun uninstall.
+- This uninstall started writing `settings.json` (the message says so): set `"status"` to `"complete"` and `"complete"` to `true` in the pending receipt file, then rerun uninstall. The file becomes the active head and records the restored marker, and a rerun leaves `settings.json` alone, so a further copy you added is kept. A pending receipt beside a `--receipt` copy is rerun with `--receipt` set to the pending receipt file.
+- This uninstall did not write `settings.json` and had no harness entries to remove: set `"status"` to `"complete"` and `"complete"` to `true` in the pending receipt file, then rerun uninstall.
+- This uninstall did not write `settings.json` and had harness entries to remove: delete the pending receipt file, then rerun uninstall. Nothing was removed yet, so the rerun removes each entry once.
+- The receipt has no `claudeSettings` record: its `settings.json` was restored as a whole file, and a rerun never removes single rules. Delete the pending receipt file, then rerun uninstall. If you edited or truncated `settings.json` after the partial restore, restore it from the pre-write backup first; otherwise the rerun stops with "concurrently modified".
 
-Do not rerun before resolving: a rerun could remove a further copy of a harness rule again. The
-uninstall message prints the case that applies, with the paths. If the process stopped before it
-could print anything (for example a crash), look for a pending receipt in the same directories and
-apply the same rules.
+Do not rerun before resolving it. The pre-write backup of `settings.json` is
+`<recovery directory>/<timestamp>-<uuid>/<16 hex characters>-settings.json`.
+
+If the process stopped before it could print anything (for example a crash), no message says what
+happened. Compare `settings.json` with that backup (no backup means this uninstall did not write
+`settings.json`), then choose:
+
+- No backup exists, or `settings.json` is byte-identical to the backup: nothing was written. Delete the pending receipt file, then rerun uninstall.
+- Otherwise, including when you are unsure: set `"status"` to `"complete"` and `"complete"` to `true` in the pending receipt file, then rerun uninstall. A rerun then leaves `settings.json` alone. The worst case is a leftover harness rule, never a lost user rule.
+
+To remove leftover harness entries by hand, use the `claudeSettings` record in the pending receipt.
+For each rule under `owned.deny`, `owned.ask`, and `owned.allow`, delete one exact occurrence from the
+matching `permissions` list in `settings.json`, and keep any further copies. If `agentBefore` is
+absent and `agent` is `"lead"`, delete the `agent` key. Delete a key listed in `createdKeys` only
+when it is now empty. Keep every other entry.
 
 Downgrading: a harness version from before #295 cannot read a Claude Code receipt that has
 `claudeSettings` or the restored marker. It refuses install, update, and uninstall for that
@@ -361,9 +369,9 @@ with this version is not enough, because the restored marker receipt still carri
 fields. Before you downgrade, uninstall with this version, then move every receipt whose `host` is
 `claude-code` (`native-install-*.json`) out of the recovery directory into a folder you keep. Do
 not delete them. To use this version on that target again, move them back into the recovery
-directory only if the older version never installed Claude Code on that target. If it did, move
-the older version's receipts for that target aside first, because two unrelated receipt heads
-stop discovery ("Multiple unrelated receipt heads").
+directory only if the older version never installed Claude Code on that target. If it did, uninstall
+that target with the older version first, and only then move the older version's receipts for that
+target aside, because two unrelated receipt heads stop discovery ("Multiple unrelated receipt heads").
 
 Discovery refuses missing/altered predecessors, duplicate identities, forks/cycles,
 pending receipts, or multiple unrelated heads for the same target. Keep the complete

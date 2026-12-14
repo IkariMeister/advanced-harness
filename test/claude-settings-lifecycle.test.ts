@@ -14,6 +14,7 @@ import {
   applyManagedFilePlan,
   beginClaudeSettingsRestoredMarker,
   createSuccessorReceipt,
+  ManagedRestoreError,
   prepareManagedFilePlan,
   discoverReceiptChain,
   finalizeSuccessor,
@@ -109,6 +110,7 @@ function seedLegacySettingsReceipt(h: Harness, before: string | undefined, after
 }
 
 const userRuleText = (deny: string[]) => JSON.stringify({ agent: 'lead', permissions: { deny } }, null, 2) + '\n';
+const markerFinishCanFail = process.platform !== 'win32' && process.getuid?.() !== 0;
 
 test('F1: rules the user writes after an uninstall are the user\'s, so the next install does not claim them and uninstall keeps them', async t => {
   const h = harness(t, answers('none', ''));
@@ -441,12 +443,43 @@ test('N4: a legacy whole-file settings.json restore runs after the other managed
   const plan = prepareManagedFilePlan(receipt, backups);
   chmodSync(memory, 0o444);
   try {
-    assert.throws(() => applyManagedFilePlan(receipt, backups, plan), /Managed restore partially completed/);
+    assert.throws(() => applyManagedFilePlan(receipt, backups, plan), (err: unknown) => err instanceof ManagedRestoreError && err.settingsWriteStarted === false && /Managed restore partially completed/.test(err.message));
   } finally {
     chmodSync(memory, 0o644);
   }
   assert.equal(settingsText(settings), settingsAfter, 'settings.json is unchanged because it is restored last');
   assert.equal(settingsText(memory), memoryAfter, 'the failed CLAUDE.md is unchanged');
+});
+
+test('N6: a failed settings.json write reports that the settings write started, so the uninstall does not clear the marker', { skip: !markerFinishCanFail }, async t => {
+  const h = harness(t, answers('none', ''));
+  mkdirSync(join(h.project, '.claude'), { recursive: true });
+  const settings = projectSettings(h);
+  const memory = join(h.project, 'CLAUDE.md');
+  const settingsBefore = '{}\n';
+  const settingsAfter = '{\n  "agent": "lead"\n}\n';
+  const memoryBefore = '# Team notes\n';
+  const memoryAfter = '# Team notes\nmemo\n';
+  writeFileSync(settings, settingsAfter);
+  writeFileSync(memory, memoryAfter);
+  const receipt = createSuccessorReceipt(discoverReceiptChain(h.recovery, settings, 'claude-code'), settingsBefore, settingsAfter, {}, undefined, {
+    host: 'claude-code',
+    managedFiles: [
+      { path: settings, kind: 'config', before: { content: settingsBefore, digest: sha(settingsBefore) }, after: { content: settingsAfter, digest: sha(settingsAfter) } },
+      { path: memory, kind: 'instructions', before: { content: memoryBefore, digest: sha(memoryBefore) }, after: { content: memoryAfter, digest: sha(memoryAfter) } },
+    ],
+  });
+  const backups = join(h.root, 'backups');
+  mkdirSync(backups);
+  const plan = prepareManagedFilePlan(receipt, backups);
+  // settings.json is the last plan: CLAUDE.md is restored first, then the read-only settings.json write fails.
+  chmodSync(settings, 0o444);
+  try {
+    assert.throws(() => applyManagedFilePlan(receipt, backups, plan), (err: unknown) => err instanceof ManagedRestoreError && err.settingsWriteStarted === true);
+  } finally {
+    chmodSync(settings, 0o644);
+  }
+  assert.equal(settingsText(settings), settingsAfter, 'the failed settings.json write left the file unchanged');
 });
 
 test('N5: an uninstall of a receipt outside the recovery directory records the marker beside that receipt', async t => {
@@ -541,7 +574,6 @@ const pendingReceiptPath = (h: Harness) => join(h.recovery, readdirSync(h.recove
  * restore (settings write and backup) has already run, so only the restored marker finish fails (#295 R1). Restored in finally.
  * A read-only directory does not stop a root user, and Windows has no equivalent mode, so the R1 tests skip there.
  */
-const markerFinishCanFail = process.platform !== 'win32' && process.getuid?.() !== 0;
 async function uninstallWithFailingMarker(h: Harness, tamper: () => void): Promise<number> {
   try {
     return await uninstallWithHook(h, () => { tamper(); chmodSync(h.recovery, 0o500); });
@@ -551,7 +583,7 @@ async function uninstallWithFailingMarker(h: Harness, tamper: () => void): Promi
 }
 const markerRecorded = (h: Harness) => h.output.some(line => line.startsWith('Receipt marked'));
 
-test('R1: a pending marker with harness entries still in settings.json says to delete it and rerun, and names the backup', { skip: !markerFinishCanFail }, async t => {
+test('R1: a pending marker after a settings write says to mark it complete, names the backup, and the rerun keeps the file', { skip: !markerFinishCanFail }, async t => {
   const h = harness(t, answers('none', ''));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   const path = projectSettings(h);
@@ -561,52 +593,108 @@ test('R1: a pending marker with harness entries still in settings.json says to d
   assert.equal(markerRecorded(h), false, 'no "Receipt marked" line is printed');
   const message = h.errors[h.errors.length - 1]!;
   assert.match(message, /^Uninstall partially completed: the restored marker could not be recorded/);
-  assert.match(message, /Observed: harness entries are still in settings\.json\./);
-  assert.match(message, /Delete .+, then rerun uninstall\./);
-  assert.doesNotMatch(message, /no longer holds|still holds the content|Set "status"/);
+  assert.match(message, /This uninstall started writing settings\.json/);
+  assert.match(message, /Set "status" to "complete" and "complete" to true in .+, then rerun uninstall\./);
+  assert.doesNotMatch(message, /Delete .+, then rerun|Observed/);
   const backups = settingsBackups(h);
   assert.equal(backups.length, 1, 'one pre-write backup of settings.json exists');
   assert.equal(settingsText(backups[0]!), installed, 'the backup holds the content before the settings write');
   assert.ok(message.includes(backups[0]!), 'the message names the backup');
   assert.throws(() => discoverReceiptChain(h.recovery, path, 'claude-code'), /Pending recovery receipt/, 'the pending receipt is kept');
-});
-
-test('R1: a pending marker whose harness entries are gone says to mark it complete, and that rerun finishes without stripping', { skip: !markerFinishCanFail }, async t => {
-  const h = harness(t, answers('none', ''));
-  assert.equal(await install(h), 0, h.errors.join('\n'));
-  const path = projectSettings(h);
-  const teamText = '{\n  "agent": "team-agent"\n}\n';
-  assert.equal(await uninstallWithFailingMarker(h, () => writeFileSync(path, teamText)), 1);
-  assert.equal(markerRecorded(h), false, 'no "Receipt marked" line is printed');
-  const message = h.errors[h.errors.length - 1]!;
-  assert.match(message, /Observed: no harness entries remain in settings\.json\./);
-  assert.match(message, /Set "status" to "complete" and "complete" to true in .+, then rerun uninstall\./);
-  assert.doesNotMatch(message, /Delete .+, then rerun/);
   const pending = pendingReceiptPath(h);
   const raw = JSON.parse(readFileSync(pending, 'utf8')) as Record<string, unknown>;
   writeFileSync(pending, JSON.stringify({ ...raw, status: 'complete', complete: true }, null, 2) + '\n');
   assert.equal(await uninstall(h, 'project'), 0, h.errors.join('\n'));
   assert.equal(headReceipt(h, path).claudeSettingsRestored, true, 'the marker is recorded on the active head');
-  assert.equal(settingsText(path), teamText, 'the rerun leaves the user file alone');
+  assert.equal(settingsText(path), installed + '\n', 'the rerun leaves settings.json alone');
 });
 
-test('R1: a pending marker with settings.json that no longer parses names the backup and asks for a restore first', { skip: !markerFinishCanFail }, async t => {
+test('R1: a further copy of a harness deny rule survives a failed marker finish, and following the mark-complete step keeps it', { skip: !markerFinishCanFail }, async t => {
   const h = harness(t, answers('none', ''));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   const path = projectSettings(h);
-  const installed = settingsText(path);
-  assert.equal(await uninstallWithFailingMarker(h, () => writeFileSync(path, '{\n  "permissions": ')), 1);
+  const rule = claudeSettingsDeny[0]!;
+  const parsed = JSON.parse(settingsText(path)) as { permissions: { deny: string[] } };
+  parsed.permissions.deny.push(rule);
+  writeFileSync(path, JSON.stringify(parsed, null, 2) + '\n');
+  assert.equal(await uninstallWithFailingMarker(h, () => {}), 1);
   assert.equal(markerRecorded(h), false, 'no "Receipt marked" line is printed');
   const message = h.errors[h.errors.length - 1]!;
-  assert.match(message, /Observed: settings\.json could not be checked \(settings\.json is not valid JSON/);
-  assert.match(message, /restore it from the pre-write backup .+ first/);
-  const backups = settingsBackups(h);
-  assert.equal(backups.length, 1, 'one pre-write backup of settings.json exists');
-  assert.ok(message.includes(backups[0]!), 'the message names the backup');
-  assert.equal(settingsText(backups[0]!), installed);
+  assert.match(message, /Set "status" to "complete" and "complete" to true in .+, then rerun uninstall\./);
+  assert.doesNotMatch(message, /Delete .+, then rerun/);
+  assert.deepEqual(JSON.parse(settingsText(path)), { permissions: { deny: [rule] } }, 'the first run removed one copy and kept the further copy');
+  const pending = pendingReceiptPath(h);
+  const raw = JSON.parse(readFileSync(pending, 'utf8')) as Record<string, unknown>;
+  writeFileSync(pending, JSON.stringify({ ...raw, status: 'complete', complete: true }, null, 2) + '\n');
+  assert.equal(await uninstall(h, 'project'), 0, h.errors.join('\n'));
+  assert.deepEqual(JSON.parse(settingsText(path)), { permissions: { deny: [rule] } }, 'the rerun keeps the user copy');
+  assert.equal(headReceipt(h, path).claudeSettingsRestored, true);
 });
 
-test('R1: a pending marker on a receipt without per-entry settings evidence says to delete it and rerun', { skip: !markerFinishCanFail }, async t => {
+test('R1: a failure before the settings.json write clears the pending marker with no write, and the rerun removes settings.json once', async t => {
+  // CLAUDE.md is restored before settings.json, so this failure comes before any settings.json write: the marker is cleared.
+  const h = harness(t, answers('none', ''));
+  writeFileSync(join(h.project, 'CLAUDE.md'), '# Team notes\n');
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const path = projectSettings(h);
+  const installed = settingsText(path);
+  const memory = join(h.project, 'CLAUDE.md');
+  chmodSync(memory, 0o444);
+  try {
+    assert.equal(await uninstall(h, 'project'), 1);
+  } finally {
+    chmodSync(memory, 0o644);
+  }
+  assert.equal(settingsText(path), installed, 'settings.json was not written');
+  assert.ok(h.errors.some(line => line.includes('the pending restored marker was cleared')), h.errors.join('\n'));
+  assert.equal(await uninstall(h, 'project'), 0, h.errors.join('\n'));
+  assert.equal(existsSync(path), false, 'the rerun removes the installer-created settings.json once');
+});
+
+test('R1: a pending marker beside an external --receipt copy says install and update do not read it, and marking it complete reruns with that file', { skip: !markerFinishCanFail }, async t => {
+  const h = harness(t, answers('none', ''));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const path = projectSettings(h);
+  const head = discoverReceiptChain(h.recovery, path, 'claude-code').head!;
+  const external = join(h.root, 'external-receipts');
+  mkdirSync(external);
+  renameSync(join(h.recovery, head.file), join(external, head.file));
+  const status = await runUninstallFlow({
+    receipt: readReceiptForRestore(join(external, head.file), path), current: settingsText(path), backupParent: h.recovery, receiptPath: join(external, head.file), host: 'claude-code', pruneRoot: uninstallPruneRoot('claude-code', path, h.root),
+    confirm: async () => 'uninstall',
+    output: message => {
+      h.output.push(message);
+      // The pending receipt is written beside the copy, so making that directory read-only fails the marker finish only.
+      if (message.startsWith('Managed file restored:') && message.includes(path)) chmodSync(external, 0o500);
+    },
+    error: message => { h.errors.push(message); },
+    save: () => { throw new Error('the Claude Code settings restore does not save through the flow'); },
+  });
+  chmodSync(external, 0o700);
+  assert.equal(status, 1, h.errors.join('\n'));
+  const message = h.errors[h.errors.length - 1]!;
+  const pendingName = readdirSync(external).find(name => name !== head.file && /^native-install-.*\.json$/.test(name))!;
+  assert.ok(message.includes(join(external, pendingName)), 'the message names the pending receipt beside the copy');
+  assert.match(message, /beside the --receipt copy\. Install and update read only the recovery directory, so they do not see it\./);
+  assert.doesNotMatch(message, /stop until it is resolved/);
+  assert.match(message, /Set "status" to "complete" and "complete" to true in .+, then rerun uninstall with --receipt /);
+  assert.equal(readdirSync(h.recovery).some(name => /^native-install-/.test(name)), false, 'nothing is written to the recovery directory');
+  const afterFirst = existsSync(path) ? settingsText(path) : null;
+  const pendingCopy = join(external, pendingName);
+  const raw = JSON.parse(readFileSync(pendingCopy, 'utf8')) as Record<string, unknown>;
+  writeFileSync(pendingCopy, JSON.stringify({ ...raw, status: 'complete', complete: true }, null, 2) + '\n');
+  const rerunStatus = await runUninstallFlow({
+    receipt: readReceiptForRestore(join(external, pendingName), path), current: afterFirst ?? '', backupParent: h.recovery, receiptPath: join(external, pendingName), host: 'claude-code', pruneRoot: uninstallPruneRoot('claude-code', path, h.root),
+    confirm: async () => 'uninstall',
+    output: message => { h.output.push(message); },
+    error: message => { h.errors.push(message); },
+    save: () => { throw new Error('the Claude Code settings restore does not save through the flow'); },
+  });
+  assert.equal(rerunStatus, 0, h.errors.join('\n'));
+  assert.equal(existsSync(path) ? settingsText(path) : null, afterFirst, 'the rerun leaves settings.json alone');
+});
+
+test('R1: a pending marker on a receipt without per-entry settings evidence says to delete it and rerun, and names the backup if settings.json was edited', { skip: !markerFinishCanFail }, async t => {
   const h = harness(t, answers('none', ''));
   assert.equal(await install(h), 0, h.errors.join('\n'));
   stripClaudeSettingsFromHead(h);
@@ -615,6 +703,10 @@ test('R1: a pending marker on a receipt without per-entry settings evidence says
   const message = h.errors[h.errors.length - 1]!;
   assert.match(message, /has no per-entry settings record, so settings\.json is restored as a whole file/);
   assert.match(message, /Delete .+, then rerun uninstall\./);
+  const backups = settingsBackups(h);
+  assert.equal(backups.length, 1, 'one pre-write backup of settings.json exists');
+  assert.ok(message.includes(backups[0]!), 'the message names the backup to restore from');
+  assert.match(message, /concurrently modified/);
 });
 
 test('R3: a copy of the active receipt records the marker in the recovery directory, where the active chain is', async t => {

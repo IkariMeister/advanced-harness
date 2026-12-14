@@ -9,6 +9,7 @@ import {
   claudeSettingsNeedsRestoredMarker,
   finishClaudeSettingsRestoredMarker,
   isLineageReceipt,
+  ManagedRestoreError,
   managedBackupPath,
   planV2Restore,
   prepareManagedFilePlan,
@@ -16,7 +17,6 @@ import {
   type ManagedFileEvidence,
   type PendingSuccessor,
 } from './receipt-lineage.ts';
-import { planClaudeSettingsRestore, type ClaudeSettingsOwnership } from './claude-settings-ownership.ts';
 import type { HostId } from './host-registry.ts';
 import { finishGitExclude, previewGitExclude, type GitExcludeOwner } from './git-exclude.ts';
 import { applyPreflightRuntimeUninstall, planPreflightRuntimeUninstall } from './preflight-runtime-install.ts';
@@ -125,7 +125,8 @@ export async function runUninstallFlow(input: {
     catch (err) { input.error(`Uninstall preflight failed; no writes made: ${String(err)}`); return 1; }
   }
   // Restored marker (#295, ADR-016): the pending successor is written before the first managed write and finished only after
-  // settings.json is restored. A failure before the settings write clears it; a failure after it keeps it, so a rerun cannot strip again.
+  // settings.json is restored. The recovery text follows what this uninstall did to settings.json (settingsWriteStarted), never
+  // its current content: a failure before any settings write clears the marker; a failure once a settings write started keeps it.
   const preRestoreSettings = markerNeeded ? readOptional(input.receipt.target)?.toString('utf8') : undefined;
   let saved = false;
   if (plan.updated === input.current) {
@@ -137,9 +138,24 @@ export async function runUninstallFlow(input: {
   if (isLineageReceipt(input.receipt) && input.receipt.managedFiles?.length && input.backupParent) {
     let marker: PendingSuccessor | undefined;
     let markerFinished = false;
+    let markerInRecovery = false;
+    // The settings.json entry (the Claude Code target) and whether its restore is planned at all (a no-op plan has none).
+    const configEntry = input.receipt.managedFiles?.find(file => file.kind === 'config');
+    const settingsPlanned = managedExecution?.plans.some(planned => configEntry !== undefined && planned.path === configEntry.path) ?? false;
+    // Whether this uninstall started writing settings.json: a saved target, or the settings plan's write or removal.
+    let settingsWriteStarted = saved;
     try {
-      if (markerNeeded && markerDirectory !== undefined) marker = beginClaudeSettingsRestoredMarker(markerDirectory, input.receipt);
-      const fileResult = applyManagedFilePlan(input.receipt, input.backupParent, managedExecution);
+      if (markerNeeded && markerDirectory !== undefined) {
+        marker = beginClaudeSettingsRestoredMarker(markerDirectory, input.receipt);
+        markerInRecovery = resolve(markerDirectory) === resolve(input.backupParent);
+      }
+      let fileResult: ReturnType<typeof applyManagedFilePlan>;
+      try { fileResult = applyManagedFilePlan(input.receipt, input.backupParent, managedExecution); }
+      catch (err) {
+        if (err instanceof ManagedRestoreError && err.settingsWriteStarted) settingsWriteStarted = true;
+        throw err;
+      }
+      if (settingsPlanned) settingsWriteStarted = true;
       for (const mod of fileResult.modified) input.output(`Managed file restored: ${mod}`);
       for (const backup of fileResult.backups) input.output(`Private backup: ${backup}`);
       // The marker is finished as soon as settings.json is restored, so later cleanup cannot leave it pending (#295, ADR-016).
@@ -151,13 +167,13 @@ export async function runUninstallFlow(input: {
       if (input.pruneRoot) for (const dir of pruneInstalledDirectories(input.receipt, input.pruneRoot)) input.output(`Removed empty installer directory: ${dir}`);
     } catch (err) {
       if (marker && !markerFinished) {
-        if (abandonClaudeSettingsRestoredMarker(marker, preRestoreSettings) === 'retained') {
-          const settingsFile = isLineageReceipt(input.receipt) ? input.receipt.managedFiles?.find(file => file.kind === 'config') : undefined;
-          const backupPath = managedExecution && settingsFile ? managedBackupPath(managedExecution.backupDir, settingsFile.path) : undefined;
-          input.error(pendingMarkerMessage({ receipt: input.receipt, markerPath: marker.path, backupPath, settingsFile, cause: String(err) }));
+        const backupPath = managedExecution && configEntry ? managedBackupPath(managedExecution.backupDir, configEntry.path) : undefined;
+        // Only a failure before any settings.json write may clear the marker; the file's content is not consulted for that.
+        if (!settingsWriteStarted && abandonClaudeSettingsRestoredMarker(marker, preRestoreSettings) === 'cleared') {
+          input.error(`Uninstall partially completed; settings.json was not changed and the pending restored marker was cleared. ${String(err)}. Review completed work and backups before retrying.`);
           return 1;
         }
-        input.error(`Uninstall partially completed; settings.json was not changed and the pending restored marker was cleared. ${String(err)}. Review completed work and backups before retrying.`);
+        input.error(pendingMarkerMessage({ receipt: input.receipt, markerPath: marker.path, inRecovery: markerInRecovery, configEntry, settingsWriteStarted, settingsPlanned, backupPath, cause: String(err) }));
         return 1;
       }
       input.error(`Uninstall partially completed${saved ? '; configuration was restored' : ''}. ${String(err)}. Review completed work and backups before retrying.`);
@@ -187,40 +203,41 @@ export async function runUninstallFlow(input: {
   return 0;
 }
 
-type SettingsEntryState = { kind: 'present' } | { kind: 'absent' } | { kind: 'unknown'; reason: string };
-
 /**
- * Whether the harness entries recorded for settings.json are still in the file (#295 R1). This is decided by the entries,
- * never by whether the content changed: an edit made during uninstall or after a crash can leave the entries in place.
+ * Recovery text for a pending restored marker that could not be recorded (#295 R1, ADR-016). It reports only what this
+ * uninstall did to settings.json (settingsWriteStarted, settingsPlanned), never the file's current content: a user's
+ * further copy of a harness rule looks the same as a harness entry, so the content cannot decide the step.
  */
-function settingsEntryState(settingsFile: ManagedFileEvidence, ownership: ClaudeSettingsOwnership): SettingsEntryState {
-  const current = existsSync(settingsFile.path) ? readFileSync(settingsFile.path) : undefined;
-  const plan = planClaudeSettingsRestore(ownership, settingsFile, current);
-  if (plan.kind === 'write') return { kind: 'present' };
-  if (plan.kind === 'noop') return { kind: 'absent' };
-  return { kind: 'unknown', reason: plan.reason };
-}
-
-/** Recovery text for a pending restored marker that could not be recorded (#295 R1, ADR-016). The "Observed" line reports only what the entries show. */
-function pendingMarkerMessage(input: { receipt: AnyReceipt; markerPath: string; backupPath: string | undefined; settingsFile: ManagedFileEvidence | undefined; cause: string }): string {
-  const { receipt, markerPath, backupPath, settingsFile, cause } = input;
+function pendingMarkerMessage(input: {
+  receipt: AnyReceipt; markerPath: string; inRecovery: boolean; configEntry: ManagedFileEvidence | undefined;
+  settingsWriteStarted: boolean; settingsPlanned: boolean; backupPath: string | undefined; cause: string;
+}): string {
+  const { receipt, markerPath, inRecovery, configEntry, settingsWriteStarted, settingsPlanned, backupPath, cause } = input;
+  const location = inRecovery
+    ? `Uninstall partially completed: the restored marker could not be recorded, so the pending receipt ${markerPath} is kept. Install, update, and uninstall stop until it is resolved.`
+    : `Uninstall partially completed: the restored marker could not be recorded, so the pending receipt ${markerPath} is kept beside the --receipt copy. Install and update read only the recovery directory, so they do not see it.`;
   const deleteAndRerun = `Delete ${markerPath}, then rerun uninstall.`;
-  const prefix = `Uninstall partially completed: the restored marker could not be recorded, so the pending receipt ${markerPath} is kept. Install, update, and uninstall stop until it is resolved.`;
-  const resolveFirst = 'Resolve it before rerunning: a rerun could remove a further copy of a harness rule again.';
-  if (!isLineageReceipt(receipt) || !receipt.claudeSettings || !settingsFile) {
-    return `${prefix} Observed: this receipt has no per-entry settings record, so settings.json is restored as a whole file and a rerun does not remove individual rules. ${deleteAndRerun} ${cause}`;
+  const markComplete = `Set "status" to "complete" and "complete" to true in ${markerPath}, then rerun uninstall${inRecovery ? '' : ` with --receipt ${markerPath}`}.`;
+  const backup = backupPath !== undefined && existsSync(backupPath) ? backupPath : undefined;
+  if (!isLineageReceipt(receipt) || !receipt.claudeSettings || !configEntry) {
+    // A whole-file restore never removes single rules, so a rerun cannot strip a further copy; a damaged or edited file stops it instead.
+    const restoreNote = !settingsWriteStarted ? ''
+      : backup !== undefined
+        ? ` If settings.json was edited or truncated after the partial restore, restore it from the pre-write backup ${backup} first; otherwise the rerun stops with "concurrently modified".`
+        : ' If settings.json was created or edited after the partial restore, the rerun stops with "concurrently modified"; move your edits aside before rerunning.';
+    return `${location} This receipt has no per-entry settings record, so settings.json is restored as a whole file, and a rerun does not remove individual rules. ${deleteAndRerun}${restoreNote} ${cause}`;
   }
-  if (backupPath === undefined || !existsSync(backupPath)) {
-    return `${prefix} Observed: no pre-write backup of settings.json exists, so this uninstall did not write settings.json. ${deleteAndRerun} ${cause}`;
+  if (settingsWriteStarted) {
+    // The restore may have removed entries, so a rerun must not repeat it: the receipt is marked complete instead (leftovers stay, a further copy is kept).
+    const restoreNote = backup !== undefined ? ` If settings.json is damaged (for example, invalid JSON), restore it from the pre-write backup ${backup} first.` : '';
+    return `${location} This uninstall started writing settings.json, so the restore may have removed harness entries. ${markComplete} A rerun then leaves settings.json alone, so a further copy of a harness rule that you added is kept.${restoreNote} Leftover harness entries can be removed by hand as described in docs/installation.md. ${cause}`;
   }
-  const state = settingsEntryState(settingsFile, receipt.claudeSettings);
-  if (state.kind === 'present') {
-    return `${prefix} Observed: harness entries are still in settings.json. Compare with the pre-write backup ${backupPath} if needed. ${deleteAndRerun} ${resolveFirst} ${cause}`;
+  if (settingsPlanned) {
+    // Nothing was written, so the rerun removes each harness entry once, as this uninstall would have.
+    return `${location} This uninstall did not write settings.json, and nothing was removed from it. ${deleteAndRerun} The rerun removes each harness entry once. ${cause}`;
   }
-  if (state.kind === 'absent') {
-    return `${prefix} Observed: no harness entries remain in settings.json. Compare with the pre-write backup ${backupPath} if needed. Set "status" to "complete" and "complete" to true in ${markerPath}, then rerun uninstall. ${resolveFirst} ${cause}`;
-  }
-  return `${prefix} Observed: settings.json could not be checked (${state.reason}). If it was truncated or damaged, restore it from the pre-write backup ${backupPath} first, then choose the step above by whether harness entries remain. ${resolveFirst} ${cause}`;
+  // No harness entries were left to remove when this uninstall ran (a no-op plan), so marking complete cannot strip anything later.
+  return `${location} This uninstall did not write settings.json, and it had no harness entries to remove. ${markComplete} A rerun then leaves settings.json alone, so a further copy of a harness rule that you added is kept. ${cause}`;
 }
 
 // Prunes only directories the install created. Candidates are ancestors of managed files whose recorded
