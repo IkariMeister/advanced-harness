@@ -594,10 +594,11 @@ test('R1: a pending marker after a settings write says to mark it complete, name
   const message = h.errors[h.errors.length - 1]!;
   assert.match(message, /^Uninstall partially completed: the restored marker could not be recorded/);
   assert.match(message, /This uninstall started writing settings\.json/);
-  assert.match(message, /Set "status" to "complete" and "complete" to true in .+, then rerun uninstall\./);
-  assert.doesNotMatch(message, /Delete .+, then rerun|Observed/);
+  assert.match(message, /Set "status" to "complete" and "complete" to true in .+, then rerun uninstall without --receipt\./);
+  assert.doesNotMatch(message, /Delete .+, then rerun|Observed|with --receipt/);
   const backups = settingsBackups(h);
   assert.equal(backups.length, 1, 'one pre-write backup of settings.json exists');
+  assert.match(message, /If settings\.json is damaged \(for example, invalid JSON\), save a copy of the current settings\.json first, then restore it from the pre-write backup .+, rerun uninstall, and re-add your own later changes\./);
   assert.equal(settingsText(backups[0]!), installed, 'the backup holds the content before the settings write');
   assert.ok(message.includes(backups[0]!), 'the message names the backup');
   assert.throws(() => discoverReceiptChain(h.recovery, path, 'claude-code'), /Pending recovery receipt/, 'the pending receipt is kept');
@@ -620,7 +621,7 @@ test('R1: a further copy of a harness deny rule survives a failed marker finish,
   assert.equal(await uninstallWithFailingMarker(h, () => {}), 1);
   assert.equal(markerRecorded(h), false, 'no "Receipt marked" line is printed');
   const message = h.errors[h.errors.length - 1]!;
-  assert.match(message, /Set "status" to "complete" and "complete" to true in .+, then rerun uninstall\./);
+  assert.match(message, /Set "status" to "complete" and "complete" to true in .+, then rerun uninstall without --receipt\./);
   assert.doesNotMatch(message, /Delete .+, then rerun/);
   assert.deepEqual(JSON.parse(settingsText(path)), { permissions: { deny: [rule] } }, 'the first run removed one copy and kept the further copy');
   const pending = pendingReceiptPath(h);
@@ -706,6 +707,7 @@ test('R1: a pending marker on a receipt without per-entry settings evidence says
   const backups = settingsBackups(h);
   assert.equal(backups.length, 1, 'one pre-write backup of settings.json exists');
   assert.ok(message.includes(backups[0]!), 'the message names the backup to restore from');
+  assert.match(message, /save a copy of the current settings\.json first, then restore it from the pre-write backup .+, rerun uninstall, and re-add your own later changes; otherwise the rerun stops with "concurrently modified"\./);
   assert.match(message, /concurrently modified/);
 });
 
@@ -755,4 +757,98 @@ test('R3: an unreadable recovery directory stops uninstall before the confirmati
   assert.equal(settingsText(path), installed);
   assert.deepEqual(readdirSync(copyDirectory), [head.file], 'no marker is written beside the copy');
   assert.deepEqual(settingsBackups(h), [], 'no backup is written');
+});
+
+// Minor 2 (#295, ADR-016): a receipt copy that the recovery directory shows as superseded is refused before any write, backup, or prompt.
+
+const recoveryEntries = (h: Harness) => existsSync(h.recovery) ? readdirSync(h.recovery).sort() : [];
+const receiptFiles = (h: Harness) => recoveryEntries(h).filter(name => /^native-install-.*\.json$/.test(name)).map(name => [name, readFileSync(join(h.recovery, name), 'utf8')]);
+
+/** Writes a copy of the active head to its own directory, as a user keeps a receipt copy before uninstalling. */
+function copyOfActiveHead(h: Harness, copyDirectory: string): string {
+  const head = discoverReceiptChain(h.recovery, projectSettings(h), 'claude-code').head!;
+  mkdirSync(copyDirectory, { recursive: true });
+  const copy = join(copyDirectory, head.file);
+  writeFileSync(copy, head.text);
+  return copy;
+}
+
+/** Uninstalls with a --receipt copy the way scripts/uninstall-native-harness.ts does; the confirmation answer is yes. */
+async function uninstallFromCopy(h: Harness, copy: string, backupParent = h.recovery): Promise<number> {
+  const path = projectSettings(h);
+  const current = existsSync(path) ? settingsText(path) : '';
+  return runUninstallFlow({
+    receipt: readReceiptForRestore(copy, path), current, backupParent, receiptPath: copy, host: 'claude-code', pruneRoot: uninstallPruneRoot('claude-code', path, h.root),
+    confirm: async question => { h.prompts.push(question); return 'uninstall'; },
+    output: message => { h.output.push(message); },
+    error: message => { h.errors.push(message); },
+    save: () => { throw new Error('the Claude Code settings restore does not save through the flow'); },
+  });
+}
+
+test('Minor 2: a copy of the receipt that an earlier uninstall superseded is refused before any write, backup, or prompt', async t => {
+  const h = harness(t, answers('none', ''));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const path = projectSettings(h);
+  const copy = copyOfActiveHead(h, join(h.root, 'copies'));
+  assert.equal(await uninstall(h, 'project'), 0, h.errors.join('\n'));
+  assert.equal(headReceipt(h, path).claudeSettingsRestored, true, 'the marked receipt is the active head');
+  // The user re-adds a copy of a harness rule; the stale copy would strip it again.
+  const userText = userRuleText([claudeSettingsDeny[0]!]);
+  writeFileSync(path, userText);
+  const receiptsBefore = receiptFiles(h);
+  const entriesBefore = recoveryEntries(h);
+  const backupsBefore = settingsBackups(h);
+  const outputBefore = h.output.length, errorsBefore = h.errors.length, promptsBefore = h.prompts.length;
+
+  assert.equal(await uninstallFromCopy(h, copy), 1);
+  assert.match(h.errors[errorsBefore]!, /^Uninstall blocked: .+ is a superseded copy of a receipt; the active receipt in the recovery directory is native-install-.+\.json\. No configuration, backup, or receipt writes made\. Rerun uninstall without --receipt to use the active receipt\.$/);
+  assert.equal(h.errors.length, errorsBefore + 1, 'one refusal is printed');
+  assert.equal(h.output.length, outputBefore, 'nothing is printed as a planned or restored action');
+  assert.equal(h.prompts.length, promptsBefore, 'no confirmation is asked');
+  assert.equal(settingsText(path), userText, 'the user rule the stale copy would strip is kept');
+  assert.deepEqual(receiptFiles(h), receiptsBefore, 'no receipt is written or changed');
+  assert.deepEqual(recoveryEntries(h), entriesBefore, 'no receipt or backup directory is added');
+  assert.deepEqual(settingsBackups(h), backupsBefore, 'no backup is written');
+});
+
+test('Minor 2: a current copy of the active head is not refused, and a rerun after the restore leaves settings.json alone', async t => {
+  const h = harness(t, answers('none', ''));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const path = projectSettings(h);
+  // The install receipt is copied beside the marked receipt, so the copy directory holds the whole chain.
+  const chainCopies = join(h.root, 'current-copy');
+  copyOfActiveHead(h, chainCopies);
+  assert.equal(await uninstall(h, 'project'), 0, h.errors.join('\n'));
+  const userText = userRuleText([claudeSettingsDeny[0]!]);
+  writeFileSync(path, userText);
+  // A copy taken after the uninstall is the active head itself.
+  const current = copyOfActiveHead(h, chainCopies);
+  assert.equal(await uninstallFromCopy(h, current), 0, h.errors.join('\n'));
+  assert.equal(settingsText(path), userText, 'the restored marker keeps the user rule');
+  assert.equal(headReceipt(h, path).claudeSettingsRestored, true);
+});
+
+test('Minor 2: a copy of the active head before uninstall still uninstalls and marks the active receipt', async t => {
+  const h = harness(t, answers('none', ''));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const path = projectSettings(h);
+  const copy = copyOfActiveHead(h, join(h.root, 'copies'));
+  assert.equal(await uninstallFromCopy(h, copy), 0, h.errors.join('\n'));
+  assert.equal(existsSync(path), false, 'the installer-created settings.json is removed');
+  assert.equal(headReceipt(h, path).claudeSettingsRestored, true, 'the active receipt in the recovery directory is marked');
+  assert.deepEqual(readdirSync(join(h.root, 'copies')), [basename(copy)], 'no marker is written beside the copy');
+});
+
+test('Minor 2: a receipt copy with no record in the recovery directory is not refused', async t => {
+  const h = harness(t, answers('none', ''));
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+  const path = projectSettings(h);
+  const copy = copyOfActiveHead(h, join(h.root, 'moved-copy'));
+  // A custom recovery location holds no record of this receipt, as on a moved machine.
+  const customRecovery = join(h.root, 'custom-recovery');
+  assert.equal(await uninstallFromCopy(h, copy, customRecovery), 0, h.errors.join('\n'));
+  assert.equal(existsSync(path), false, 'the installer-created settings.json is removed');
+  const marked = discoverReceiptChain(join(h.root, 'moved-copy'), path, 'claude-code').head!.receipt as V2Receipt;
+  assert.equal(marked.claudeSettingsRestored, true, 'the marker is recorded beside the copy');
 });

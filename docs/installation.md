@@ -327,7 +327,7 @@ copies, including a padded copy of an owned allow rule. It prints one line per f
 for example `settings.json: remove harness entries; keep your edits`, and each kept entry with
 its reason. It does not print a per-entry retired list. After a successful uninstall the receipt
 records that `settings.json` was restored. A second uninstall leaves `settings.json` alone, and
-the next install starts its settings ownership from the file as it is then. If an uninstall
+the next install starts its settings ownership from the file as it is then. For Claude Code only, a `--receipt` copy that the recovery directory shows as superseded (not its active head) is refused before any write, backup, or prompt, so an old copy cannot strip rules again; a copy with no record in the recovery directory is not refused. Uninstall of OpenCode, Antigravity, and Codex receipts does not perform this check. If an uninstall
 cannot record that, it says so and keeps the pending receipt, `native-install-<id>.json` with
 `"status": "pending"` and `"complete": false`. The pending receipt goes in the recovery directory
 when that directory's active head is the receipt you uninstalled, and otherwise beside the receipt
@@ -339,20 +339,23 @@ Resolve it by what the uninstall did to `settings.json`, not by the file's curre
 further copy of a harness rule looks the same as a harness entry, so the content cannot decide the
 step. The uninstall message prints the case that applies, with the paths:
 
-- This uninstall started writing `settings.json` (the message says so): set `"status"` to `"complete"` and `"complete"` to `true` in the pending receipt file, then rerun uninstall. The file becomes the active head and records the restored marker, and a rerun leaves `settings.json` alone, so a further copy you added is kept. A pending receipt beside a `--receipt` copy is rerun with `--receipt` set to the pending receipt file.
-- This uninstall did not write `settings.json` and had no harness entries to remove: set `"status"` to `"complete"` and `"complete"` to `true` in the pending receipt file, then rerun uninstall.
+- This uninstall started writing `settings.json` (the message says so): set `"status"` to `"complete"` and `"complete"` to `true` in the pending receipt file, then rerun uninstall. The file becomes the active head and records the restored marker, and a rerun leaves `settings.json` alone, so a further copy you added is kept. When the pending receipt is in the recovery directory, rerun without `--receipt`: a copy of an earlier receipt is refused as superseded, and rerunning with it would strip the rules you meant to keep. A pending receipt beside a `--receipt` copy is rerun with `--receipt` set to the pending receipt file.
+- This uninstall did not write `settings.json` and had no harness entries to remove: set `"status"` to `"complete"` and `"complete"` to `true` in the pending receipt file, then rerun uninstall without `--receipt` (or with `--receipt` set to the pending receipt file when it is beside a copy).
 - This uninstall did not write `settings.json` and had harness entries to remove: delete the pending receipt file, then rerun uninstall. Nothing was removed yet, so the rerun removes each entry once.
-- The receipt has no `claudeSettings` record: its `settings.json` was restored as a whole file, and a rerun never removes single rules. Delete the pending receipt file, then rerun uninstall. If you edited or truncated `settings.json` after the partial restore, restore it from the pre-write backup first; otherwise the rerun stops with "concurrently modified".
+- The receipt has no `claudeSettings` record: its `settings.json` was restored as a whole file, and a rerun never removes single rules. Delete the pending receipt file, then rerun uninstall. If you edited or truncated `settings.json` after the partial restore, save a copy of the current `settings.json` first, then restore it from the backup the message names, rerun uninstall, and re-add your own later changes; otherwise the rerun stops with "concurrently modified".
 
 Do not rerun before resolving it. The pre-write backup of `settings.json` is
 `<recovery directory>/<timestamp>-<uuid>/<16 hex characters>-settings.json`.
+Use only a backup from the interrupted run: its `<16 hex characters>-settings.json` file was written
+after the pending receipt was created. Compare file times, not the directory name. The directory
+timestamp is taken before the pending receipt is written, so a backup from the same run can carry an
+earlier directory timestamp. A backup from an earlier run predates the pending receipt and is not used.
 
 If the process stopped before it could print anything (for example a crash), no message says what
-happened. Compare `settings.json` with that backup (no backup means this uninstall did not write
-`settings.json`), then choose:
+happened. Compare `settings.json` with the backup from the interrupted run, then choose:
 
-- No backup exists, or `settings.json` is byte-identical to the backup: nothing was written. Delete the pending receipt file, then rerun uninstall.
-- Otherwise, including when you are unsure: set `"status"` to `"complete"` and `"complete"` to `true` in the pending receipt file, then rerun uninstall. A rerun then leaves `settings.json` alone. The worst case is a leftover harness rule, never a lost user rule.
+- That backup exists and `settings.json` is byte-identical to it: nothing was written. Delete the pending receipt file, then rerun uninstall.
+- No backup from the interrupted run exists, `settings.json` differs from that backup, or you are unsure: set `"status"` to `"complete"` and `"complete"` to `true` in the pending receipt file, then rerun uninstall without `--receipt` (or with `--receipt` set to the pending receipt file when it is beside a copy). A rerun then leaves `settings.json` alone. The worst case is a leftover harness rule, never a lost user rule.
 
 To remove leftover harness entries by hand, use the `claudeSettings` record in the pending receipt.
 For each rule under `owned.deny`, `owned.ask`, and `owned.allow`, delete one exact occurrence from the

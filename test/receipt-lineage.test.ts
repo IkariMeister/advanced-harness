@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, rmSync, writeFileSync, unlinkSync, existsSync, readdirSync, mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempRoot } from './temp-directory.ts';
-import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, receiptReconciliationOptions, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, planV2Restore, prepareManagedFilePlan, applyManagedFilePlan, type V2Receipt } from '../src/receipt-lineage.ts';
+import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, readReceiptForRestore, receiptReconciliationOptions, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, planV2Restore, prepareManagedFilePlan, applyManagedFilePlan, type V2Receipt } from '../src/receipt-lineage.ts';
 import { adoptExisting, createReceipt, planUninstall, readInstallationReceipt, writeAdoptionReceipt, writeInstallationReceipt } from '../src/installation-receipt.ts';
 import { reconcilePermissions, type PermissionRule, type ReconciliationResult } from '../src/permission-reconciliation.ts';
 import { loadNativeDefinitions, nativeRoles, parseConfiguration, updateNativeConfiguration, type NativeRole } from '../src/native-installer.ts';
@@ -51,6 +51,27 @@ test('two finalized successors retain original baseline, shared sources and acti
   const status = await runUninstallFlow({ receipt: activeReceipt, current: config([a, b, user], 'updated'), confirm: async () => 'uninstall', output: () => {}, error: message => assert.fail(message), save: updated => { saved = updated; } });
   assert.equal(status, 0);
   assert.deepEqual(JSON.parse(saved!), { agents: { lead: { permissions: [user] } } });
+});
+
+test('a superseded copy of a non-Claude receipt is not refused by the Claude Code superseded-copy check (#295 Minor 2)', async t => {
+  const { directory, target } = fixture(t);
+  const initial = discoverReceiptChain(directory, target);
+  const first = createSuccessorReceipt(initial, undefined, '{"model":"p/m"}', {});
+  const firstPending = writePendingSuccessor(initial, first);
+  writeFileSync(target, '{"model":"p/m"}'); finalizeSuccessor(firstPending, '{"model":"p/m"}');
+  const snapshot = discoverReceiptChain(directory, target);
+  const second = createSuccessorReceipt(snapshot, '{"model":"p/m"}', '{"model":"p/x"}', {});
+  const secondPending = writePendingSuccessor(snapshot, second);
+  writeFileSync(target, '{"model":"p/x"}'); finalizeSuccessor(secondPending, '{"model":"p/x"}');
+  // The copy (`first`) is superseded by `second` in the recovery directory, but its host is OpenCode, so it is not refused.
+  const copyDirectory = join(directory, 'copy');
+  mkdirSync(copyDirectory, { recursive: true });
+  const copyPath = join(copyDirectory, basename(firstPending.path));
+  writeFileSync(copyPath, readFileSync(firstPending.path));
+  const copy = readReceiptForRestore(copyPath, target);
+  const errors: string[] = [];
+  await runUninstallFlow({ receipt: copy, receiptPath: copyPath, backupParent: directory, current: '{"model":"p/x"}', confirm: async () => 'cancel', output: () => {}, error: message => errors.push(message), save: () => assert.fail('cancel must not save') });
+  assert.ok(!errors.some(message => /superseded copy|could not be checked/.test(message)), errors.join('\n'));
 });
 
 test('pending finalization failure leaves predecessor unsuperseded and pending evidence intact', t => {

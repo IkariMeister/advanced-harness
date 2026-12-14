@@ -239,6 +239,18 @@ export function readReceiptForRestore(path: string, target: string, allowPending
   return receipt;
 }
 
+/**
+ * The active head's file name when a receipt copy is superseded according to the recovery directory, otherwise undefined
+ * (#295 Minor 2, ADR-016). A copy is superseded when its id is a chain entry there and is not the active head, for example
+ * the receipt an earlier uninstall already marked, or a receipt an update or reinstall replaced. A copy with no record in
+ * that directory (a moved machine or custom location) and the active head itself are not superseded. Discovery errors are thrown.
+ */
+export function supersededReceiptCopyHead(receipt: V2Receipt, recoveryDirectory: string, host: HostId): string | undefined {
+  const snapshot = discoverReceiptChain(recoveryDirectory, receipt.target, host);
+  if (snapshot.head?.identity === receipt.id || !snapshot.entries.some(entry => entry.identity === receipt.id)) return undefined;
+  return snapshot.head?.file;
+}
+
 export function revalidateRestoreReceipt(receipt: AnyReceipt): void {
   const saved = validated.get(receipt);
   if (isLineageReceipt(receipt) && !saved) throw new Error('Read the active v2/v3 receipt through validated discovery before restoring.');

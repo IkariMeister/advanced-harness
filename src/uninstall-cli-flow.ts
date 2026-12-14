@@ -14,6 +14,7 @@ import {
   planV2Restore,
   prepareManagedFilePlan,
   restoredMarkerDirectory,
+  supersededReceiptCopyHead,
   type ManagedFileEvidence,
   type PendingSuccessor,
 } from './receipt-lineage.ts';
@@ -43,6 +44,21 @@ export async function runUninstallFlow(input: {
   /** Host-owned work outside the receipt: listed with the planned actions, re-checked after confirmation, applied after the managed restore succeeds. */
   hostStep?: { actions: string[]; verify?(): void; apply(): string[] } | undefined;
 }): Promise<number> {
+  // Claude Code only: a receipt copy that the recovery directory shows as superseded is refused before any write, backup, or prompt (#295 Minor 2):
+  // an uninstall that restored settings.json again would strip rules the user re-added since. A copy with no record there is not refused.
+  // Other hosts' receipts skip this check entirely, so their uninstall reads no recovery-directory chain for it.
+  if (input.receiptPath !== undefined && input.backupParent !== undefined && isLineageReceipt(input.receipt) && input.receipt.host === 'claude-code') {
+    let activeHead: string | undefined;
+    try { activeHead = supersededReceiptCopyHead(input.receipt, input.backupParent, 'claude-code'); }
+    catch (err) {
+      input.error(`Uninstall blocked before confirmation: the recovery directory could not be checked for the receipt copy. No writes made. ${String(err)}`);
+      return 1;
+    }
+    if (activeHead !== undefined) {
+      input.error(`Uninstall blocked: ${input.receiptPath} is a superseded copy of a receipt; the active receipt in the recovery directory is ${activeHead}. No configuration, backup, or receipt writes made. Rerun uninstall without --receipt to use the active receipt.`);
+      return 1;
+    }
+  }
   const plan = planUninstall(input.receipt, input.current);
   // Per-entry settings restore (#295) re-reads the file at each step; its bytes are compared again after confirmation so an edit made during the prompt blocks.
   // A receipt whose settings.json was already restored (restored marker) leaves the file alone, so it is not re-read here.
@@ -217,19 +233,20 @@ function pendingMarkerMessage(input: {
     ? `Uninstall partially completed: the restored marker could not be recorded, so the pending receipt ${markerPath} is kept. Install, update, and uninstall stop until it is resolved.`
     : `Uninstall partially completed: the restored marker could not be recorded, so the pending receipt ${markerPath} is kept beside the --receipt copy. Install and update read only the recovery directory, so they do not see it.`;
   const deleteAndRerun = `Delete ${markerPath}, then rerun uninstall.`;
-  const markComplete = `Set "status" to "complete" and "complete" to true in ${markerPath}, then rerun uninstall${inRecovery ? '' : ` with --receipt ${markerPath}`}.`;
+  // In the recovery directory the pending receipt becomes the active head, so a rerun must not pass a --receipt copy (#295 B2).
+  const markComplete = `Set "status" to "complete" and "complete" to true in ${markerPath}, then rerun uninstall${inRecovery ? ' without --receipt' : ` with --receipt ${markerPath}`}.`;
   const backup = backupPath !== undefined && existsSync(backupPath) ? backupPath : undefined;
   if (!isLineageReceipt(receipt) || !receipt.claudeSettings || !configEntry) {
     // A whole-file restore never removes single rules, so a rerun cannot strip a further copy; a damaged or edited file stops it instead.
     const restoreNote = !settingsWriteStarted ? ''
       : backup !== undefined
-        ? ` If settings.json was edited or truncated after the partial restore, restore it from the pre-write backup ${backup} first; otherwise the rerun stops with "concurrently modified".`
+        ? ` If settings.json was edited or truncated after the partial restore, save a copy of the current settings.json first, then restore it from the pre-write backup ${backup}, rerun uninstall, and re-add your own later changes; otherwise the rerun stops with "concurrently modified".`
         : ' If settings.json was created or edited after the partial restore, the rerun stops with "concurrently modified"; move your edits aside before rerunning.';
     return `${location} This receipt has no per-entry settings record, so settings.json is restored as a whole file, and a rerun does not remove individual rules. ${deleteAndRerun}${restoreNote} ${cause}`;
   }
   if (settingsWriteStarted) {
     // The restore may have removed entries, so a rerun must not repeat it: the receipt is marked complete instead (leftovers stay, a further copy is kept).
-    const restoreNote = backup !== undefined ? ` If settings.json is damaged (for example, invalid JSON), restore it from the pre-write backup ${backup} first.` : '';
+    const restoreNote = backup !== undefined ? ` If settings.json is damaged (for example, invalid JSON), save a copy of the current settings.json first, then restore it from the pre-write backup ${backup}, rerun uninstall, and re-add your own later changes.` : '';
     return `${location} This uninstall started writing settings.json, so the restore may have removed harness entries. ${markComplete} A rerun then leaves settings.json alone, so a further copy of a harness rule that you added is kept.${restoreNote} Leftover harness entries can be removed by hand as described in docs/installation.md. ${cause}`;
   }
   if (settingsPlanned) {
