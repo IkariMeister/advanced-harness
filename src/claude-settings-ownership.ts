@@ -6,6 +6,7 @@
  * claude-code-compiler.ts; the managed-file restore applies the planner result with its usual preflight, backup,
  * and changed-after-review checks.
  */
+import { isDeepStrictEqual } from 'node:util';
 import { applyEdits, modify } from 'jsonc-parser';
 
 export const settingsCategories = ['deny', 'ask', 'allow'] as const;
@@ -234,7 +235,8 @@ export function planClaudeSettingsRestore(ownership: ClaudeSettingsOwnership, fi
   let parsedEdited: unknown;
   try { parsedEdited = JSON.parse(edited); }
   catch { return conflict('settings.json could not be edited safely'); }
-  if (beforeSettings !== undefined && equal(parsedEdited, beforeSettings)) {
+  // Key order and layout do not count as an edit (#295 F1); array order still does, so a reordered user rule is kept.
+  if (beforeSettings !== undefined && isDeepStrictEqual(parsedEdited, beforeSettings)) {
     return { kind: 'write', next: Buffer.from(beforeText!, 'utf8'), keepsEdits: false, actions: [`${path}: restore prior config`, ...actions] };
   }
   if (edited === text) return { kind: 'noop', actions: [...actions, `${path}: no harness entries left to remove`] };

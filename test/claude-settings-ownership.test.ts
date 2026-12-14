@@ -205,3 +205,36 @@ test('tidy: a retired owned allow rule loses its padded and repeated copies, eac
   assert.deepEqual(next.ownership.owned.allow, []);
   assert.deepEqual(next.tidied, []);
 });
+
+const priorWithUserRules = '{\n  "model": "sonnet",\n  "permissions": {\n    "deny": ["Bash(user one)", "Bash(user two)"]\n  }\n}\n';
+/** Reverses the key order of every object, at every depth; array order is kept. */
+const reverseKeys = (value: unknown): unknown => {
+  if (Array.isArray(value)) return value.map(reverseKeys);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).reverse().map(([key, item]) => [key, reverseKeys(item)]));
+  return value;
+};
+
+test('F1: settings that differ from the prior state only in key order or layout restore the exact prior bytes', () => {
+  const merged = install(priorWithUserRules);
+  assert.ok(merged.ownership.owned.deny.length > 0, 'the install added deny rules');
+  const reordered = JSON.stringify(reverseKeys(JSON.parse(merged.text)), null, 4) + '\n';
+  const restore = planClaudeSettingsRestore(merged.ownership, file(content(priorWithUserRules)), Buffer.from(reordered, 'utf8'));
+  assert.equal(restore.kind, 'write');
+  if (restore.kind !== 'write') return;
+  assert.equal(restore.keepsEdits, false, 'key order alone is not a user edit');
+  assert.equal(restore.next?.toString('utf8'), priorWithUserRules, 'the exact prior bytes are written');
+});
+
+test('F1: reordered user rules inside a permissions list are kept as the user\'s edit; the swapped order is preserved and harness rules are removed', () => {
+  const merged = install(priorWithUserRules);
+  assert.ok(merged.ownership.owned.deny.length > 0, 'the install added deny rules');
+  const parsed = JSON.parse(merged.text) as { permissions: { deny: string[] } };
+  parsed.permissions.deny = [...parsed.permissions.deny].reverse();
+  const restore = planClaudeSettingsRestore(merged.ownership, file(content(priorWithUserRules)), Buffer.from(JSON.stringify(parsed, null, 2) + '\n', 'utf8'));
+  assert.equal(restore.kind, 'write');
+  if (restore.kind !== 'write') return;
+  assert.equal(restore.keepsEdits, true, 'a reordered list is an edit');
+  const kept = JSON.parse(restore.next!.toString('utf8')) as { model: string; permissions: { deny: string[] } };
+  assert.deepEqual(kept, { model: 'sonnet', permissions: { deny: ['Bash(user two)', 'Bash(user one)'] } });
+  for (const rule of merged.ownership.owned.deny) assert.ok(!kept.permissions.deny.includes(rule), `${rule} is removed`);
+});
