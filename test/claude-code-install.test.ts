@@ -8,6 +8,7 @@ import { parse as parseYaml } from 'yaml';
 import { makeTempRoot } from './temp-directory.ts';
 import { runInstallerFlow } from '../src/installer-flow.ts';
 import { runUpdateFlow } from '../src/update-cli-flow.ts';
+import { runUninstallFlow } from '../src/uninstall-cli-flow.ts';
 import { diagnoseClaudeCode, diagnoseClaudePreflightRuntime, installClaudeCode } from '../src/claude-code-adapter.ts';
 import { diagnoseHost } from '../src/native-diagnostics.ts';
 import { claudeChildRoles, claudeManagedTools, claudeSettingsDeny, compileClaudeSubagentFile, mappingsFor } from '../src/claude-code-compiler.ts';
@@ -1174,6 +1175,47 @@ test('a settings.json rule the user already had is never recorded as owned, and 
   assert.ok(!receipt.claudeSettings!.owned.deny.includes('Bash(gh pr merge)'), 'a pre-existing rule is not claimed');
   assert.ok(receipt.claudeSettings!.owned.deny.length > 0, 'the rules the merge added are owned');
   assert.deepEqual(receipt.claudeSettings!.agentBefore, { absent: true });
+});
+
+test('first MCP selection tidies a pre-existing padded allow rule without claiming it, and uninstall keeps it', async t => {
+  const h = harness(t, mcpAnswers('github', 'mcp__github__get_*'));
+  const settingsPath = join(h.project, '.claude', 'settings.json');
+  mkdirSync(join(h.project, '.claude'));
+  writeFileSync(settingsPath, JSON.stringify({
+    permissions: { allow: ['  mcp__github__get_*  '] },
+  }, null, 2) + '\n');
+
+  let disclosedBeforeConfirmation = false;
+  h.deps.ask = async (question: string, suggested?: string) => {
+    if (question.startsWith('Type yes')) {
+      disclosedBeforeConfirmation = h.output.some(line => line.includes('Tidied settings.json allow rule (repeated or padded copies replaced by one clean copy on confirm): permissions.allow: mcp__github__get_*'));
+      return 'yes';
+    }
+    return mcpAnswers('github', 'mcp__github__get_*')(question, suggested);
+  };
+  assert.equal(await install(h), 0, h.errors.join('\n'));
+
+  assert.equal(disclosedBeforeConfirmation, true, 'tidying is disclosed before the user confirms');
+  assert.deepEqual(settingsOf(h).permissions.allow, ['mcp__github__get_*'], 'the settings list contains exactly one canonical rule');
+  const receiptPath = join(h.recovery, discoverReceiptChain(h.recovery, settingsPath, 'claude-code').head!.file);
+  const { readReceiptForRestore } = await import('../src/receipt-lineage.ts');
+  const receipt = readReceiptForRestore(receiptPath, settingsPath);
+  assert.ok(receipt.version === 3 && receipt.claudeSettings, 'the validated active receipt records per-entry settings ownership');
+  assert.ok(receipt.claudeSettings, 'the install records settings ownership');
+  assert.ok(!receipt.claudeSettings!.owned.allow.includes('mcp__github__get_*'), 'the selected rule existed before install and is not claimed');
+
+  assert.equal(await runUninstallFlow({
+    receipt,
+    current: readFileSync(settingsPath, 'utf8'),
+    backupParent: h.recovery,
+    host: 'claude-code',
+    pruneRoot: h.project,
+    confirm: async (_message: string) => 'uninstall',
+    output: (message: string) => { h.output.push(message); },
+    error: (message: string) => { h.errors.push(message); },
+    save: () => { throw new Error('the Claude Code settings restore does not save through the flow'); },
+  }), 0, h.errors.join('\n'));
+  assert.deepEqual(settingsOf(h).permissions.allow, ['mcp__github__get_*'], 'uninstall preserves the canonical pre-existing rule');
 });
 
 test('deselecting an MCP server removes only the allow rules the harness owns and previews each retired rule', async t => {
