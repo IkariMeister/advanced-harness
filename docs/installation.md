@@ -99,7 +99,7 @@ The fetch deny rules have pattern limits (ADR-005): `Bash(git fetch -u*)` and `B
 
 Per-role tools use `tools` allowlists plus `disallowedTools`. Lead can read, search, ask the human, and delegate only to the seven children. Operator and Implementer can edit (prompted). External can use Bash, WebFetch, and WebSearch (prompted, with the source's allow exceptions downgraded to prompts). Implementer, Reviewer, and QA have **no Bash tool** because the source's per-role `git`/`gh` deny patterns cannot be scoped exactly in Claude Code. Operator has Bash for local Git and worktree bootstrap ([ADR-005](adr/0005-claude-code-operator-bash.md)): its `git push`, `git pull`, `git clone`, and `gh` denies are advisory and not enforced, its Bash calls use Claude's default prompts, and its `git fetch --upload-pack`/`-u` denies are project settings rules. External's `tools` list gets `mcp__<server>__*` for each selected server; every other role (Lead included) has `mcp__*` in `disallowedTools`. OpenCode Code Mode and the MCP service aliases (Jira, GitHub, Figma, Stitch) still have no Claude identity, and no `.mcp.json` is written. Customized files prompt with default `no`; overwrites are backed up.
 
-**MCP limits (not runtime-verified):** Claude Code's matching of `mcp__<server>__*` wildcards, of the `mcp__*` deny, and of the typed allow rules has not been checked against a live Claude Code session. The harness also does not discover servers, so a mistyped name silently grants nothing. Use `/mcp` or your Claude Code settings to confirm the server names you typed. **Ownership:** the harness owns `.claude/settings.json` as a whole file, not individual rules. Editing it after install blocks the automatic uninstall restore until you resolve the difference by hand; the installer does not track per-rule ownership. **Changing the selection or choosing `none` removes every `permissions.allow` rule under a previously selected server's `mcp__<server>__` prefix, including rules you added by hand;** non-MCP rules and rules for other servers are kept.
+**MCP limits (not runtime-verified):** Claude Code's matching of `mcp__<server>__*` wildcards, of the `mcp__*` deny, and of the typed allow rules has not been checked against a live Claude Code session. The harness also does not discover servers, so a mistyped name silently grants nothing. Use `/mcp` or your Claude Code settings to confirm the server names you typed. **Ownership (#295, [ADR-016](adr/0016-claude-code-settings-per-entry-ownership.md)):** the receipt records each `deny`, `ask`, and `allow` rule the harness added to `.claude/settings.json` (its owned settings entries), plus the `agent` value it set and any `permissions` keys it created. Rules you already had before install are never owned. Uninstall removes only the owned entries and keeps your other entries and edits, so editing `settings.json` after install no longer blocks uninstall: the preview lists `settings.json: remove harness entries; keep your edits` before the prompt. Uninstall stops with no writes if the file changes while the prompt is open. An `agent` you changed away from `lead` and a copy of a harness rule you added by hand are kept and reported. Changing the MCP selection or choosing `none` removes only the allow rules the harness owns, and each retired rule is listed before you confirm; allow rules you added by hand are kept. A receipt written before this change has no ownership record: the next install or update derives it from the first install and lists entries it could not attribute as `not attributed; kept`, while uninstall keeps the earlier whole-file behavior for that receipt.
 
 **LiteLLM or other proxies:** if Claude Code reaches models through a LiteLLM gateway, the gateway's configuration may also limit which tools or models are available; this is not checked by the harness. Prefix discovery (which `mcp__<server>__` names exist) is done by you, not by the harness, and the harness does not configure LiteLLM. Claude Code is documented to disable MCP tool search when `ANTHROPIC_BASE_URL` points to a non-Anthropic host such as a LiteLLM proxy, and LiteLLM documents setting `ENABLE_TOOL_SEARCH=true` to re-enable it. The harness does not set or check this variable, and its effect on External's tool visibility is not runtime-verified. Live LiteLLM behavior is not verified here.
 
@@ -107,7 +107,7 @@ Per-role tools use `tools` allowlists plus `disallowedTools`. Lead can read, sea
 
 The same adapter handles `harness:update --host claude-code`, including the model prompts; pressing Enter for every role keeps the installed models, and the run is a no-op when everything matches. `harness:doctor --host claude-code --project <dir>` inspects the project install, or the global one in `~/.claude` when the project has none. It reports the MCP selection it reads from the active receipt (`claudeMcp`); an install from before #279 has no such field, so doctor and update fall back to External's installed `mcp__` tools and typed allow rules. Doctor prints non-blocking **warnings** separately from **issues**; only issues make it fail. Warnings cover a malformed `mcp__` prefix (judged by the installer's own validator), one warning for each recorded server whose `mcp__<server>__*` entry External no longer carries, and a malformed or server-wide `mcp__` allow rule under a recorded server. An issue is reported when a role other than External can see MCP tools or does not deny `mcp__*` in `disallowedTools`. Only harness-owned markers (`.claude/agents/lead.md` or the Lead block in `CLAUDE.md`) count as an install, so an unrelated project `CLAUDE.md` or `settings.json`, or a plain `~/.claude/settings.json`, does not hide or fake one, and checks the files, subagent frontmatter (any syntactically valid `model` is accepted as an explicit choice; a missing or invalid one is reported), the Lead block, and the settings rules. It does not invoke Claude Code.
 
-**Receipt version (#279):** Claude Code install and update receipts are written as **version 3** (the version 2 schema plus the optional `claudeMcp` selection). Harness versions before #279 do not read version 3 receipts, so an older `harness:uninstall --host claude-code` fails on them rather than restoring files. Uninstall a Claude Code install made by this version with this version. Other hosts keep writing version 2.
+**Receipt version (#279, #295):** Claude Code install and update receipts are written as **version 3** (the version 2 schema plus the optional `claudeMcp` selection and the optional `claudeSettings` ownership record). A successful uninstall also records the restored marker (`claudeSettingsRestored`) on a new receipt in the same chain. Harness versions before #279 do not read version 3 receipts, and versions before #295 refuse a receipt that carries `claudeSettings` or the restored marker, so an older `harness:uninstall --host claude-code` fails on them rather than restoring files. Read [Downgrading](#cumulative-v2-recovery-receipts) before you downgrade. Other hosts keep writing version 2.
 
 **Preflight runtime (ADR-014, #265).** Install and update also write the installed preflight runtime for each scope to `<home>/.advanced-harness/preflight/claude-code-global` or `<home>/.advanced-harness/preflight/claude-code-project-<project ID>`, with forward slashes on every OS. It stays outside the project and outside `~/.claude`. Operator's prompt then runs `node "<that folder>/scripts/preflight.ts"` in place of `npm run harness:preflight --` and points to `<that folder>/docs/preflight.md`, so Operator's preflight does not depend on the harness checkout at run time. Both install and update write the runtime files before finalizing the successor receipt; the runtime files and `runtime.json` are receipt entries recorded by digest. Install refuses a locally modified or unowned runtime file before any prompt, with nothing written. Update lists the runtime files in its preview and asks before it replaces a locally modified or unowned one, with default No; declining cancels the whole update with no configuration, receipt, backup, or runtime change. Install and update still need the harness checkout, which supplies the runtime sources. `harness:doctor --host claude-code` prints the status and drift of each inspected scope's runtime folder, read-only; like the OpenCode report, it does not change the exit status. See [the preflight guide](preflight.md#installed-preflight-runtime-and-update). Project-scope `.claude/agents/` files embed an absolute path under the installer's home directory, which is machine-specific if committed for teammates or CI.
 
@@ -306,9 +306,75 @@ managed values, permission sources and order evidence, and created containers. I
 does not own connections, credentials, preferences, or project context. A matching
 preexisting permission rule never becomes owned merely by matching a template.
 Claude Code receipts are version 3: the version 2 schema plus an optional `claudeMcp`
-selection (#279). A version 3 successor may extend a version 2 predecessor (for
+selection (#279), an optional `claudeSettings` record of the `settings.json` entries the
+harness owns (#295, ADR-016), and an optional `claudeSettingsRestored` marker that a successful
+uninstall records (#295, ADR-016). A successor may not drop `claudeSettings` or change its agent
+baseline, except that the first install after a restore starts a new baseline. A version 3 successor may extend a version 2 predecessor (for
 example the first install after #279), but a version 2 successor of a version 3
 receipt is refused as a regression, because it would drop the selection record.
+
+Claude Code `settings.json` entries are recorded per entry (#295, ADR-016). On install and
+update, allow rules are compared without surrounding whitespace. Repeated or padded copies of a
+desired or harness-owned `allow` rule collapse into one clean copy, and every copy of an owned
+`allow` rule that is no longer desired is removed. Your other allow rules are kept, including
+rules under the same MCP server prefix. A rule you already had is never claimed as harness-owned,
+although a padded or repeated copy of it may be tidied to the clean form. The preview lists each
+tidied and retired copy before you confirm; nothing is written if you answer no. Deny and ask
+rules are not tidied. Install and update print each retired and tidied entry in their preview.
+
+Uninstall removes one exact occurrence of each owned rule and keeps and reports any further
+copies, including a padded copy of an owned allow rule. It prints one line per file it changes,
+for example `settings.json: remove harness entries; keep your edits`, and each kept entry with
+its reason. It does not print a per-entry retired list. After a successful uninstall the receipt
+records that `settings.json` was restored. A second uninstall leaves `settings.json` alone, and
+the next install starts its settings ownership from the file as it is then. For Claude Code only, a `--receipt` copy that the recovery directory shows as superseded (not its active head) is refused before any write, backup, or prompt, so an old copy cannot strip rules again; a copy with no record in the recovery directory is not refused. Uninstall of OpenCode, Antigravity, and Codex receipts does not perform this check. If an uninstall
+cannot record that, it says so and keeps the pending receipt, `native-install-<id>.json` with
+`"status": "pending"` and `"complete": false`. The pending receipt goes in the recovery directory
+when that directory's active head is the receipt you uninstalled, and otherwise beside the receipt
+you passed with `--receipt`. A pending receipt in the recovery directory stops install, update, and
+uninstall, because discovery refuses it. A pending receipt beside a `--receipt` copy is outside the
+recovery directory: install and update read only that directory and do not see it.
+
+Resolve it by what the uninstall did to `settings.json`, not by the file's current content. A
+further copy of a harness rule looks the same as a harness entry, so the content cannot decide the
+step. The uninstall message prints the case that applies, with the paths:
+
+- This uninstall started writing `settings.json` (the message says so): set `"status"` to `"complete"` and `"complete"` to `true` in the pending receipt file, then rerun uninstall. The file becomes the active head and records the restored marker, and a rerun leaves `settings.json` alone, so a further copy you added is kept. When the pending receipt is in the recovery directory, rerun without `--receipt`: a copy of an earlier receipt is refused as superseded, and rerunning with it would strip the rules you meant to keep. A pending receipt beside a `--receipt` copy is rerun with `--receipt` set to the pending receipt file.
+- This uninstall did not write `settings.json` and had no harness entries to remove: set `"status"` to `"complete"` and `"complete"` to `true` in the pending receipt file, then rerun uninstall without `--receipt` (or with `--receipt` set to the pending receipt file when it is beside a copy).
+- This uninstall did not write `settings.json` and had harness entries to remove: delete the pending receipt file, then rerun uninstall. Nothing was removed yet, so the rerun removes each entry once.
+- The receipt has no `claudeSettings` record: its `settings.json` was restored as a whole file, and a rerun never removes single rules. Delete the pending receipt file, then rerun uninstall. If you edited or truncated `settings.json` after the partial restore, save a copy of the current `settings.json` first, then restore it from the backup the message names, rerun uninstall, and re-add your own later changes; otherwise the rerun stops with "concurrently modified".
+
+Do not rerun before resolving it. The pre-write backup of `settings.json` is
+`<recovery directory>/<timestamp>-<uuid>/<16 hex characters>-settings.json`.
+Use only a backup from the interrupted run: its `<16 hex characters>-settings.json` file was written
+after the pending receipt was created. Compare file times, not the directory name. The directory
+timestamp is taken before the pending receipt is written, so a backup from the same run can carry an
+earlier directory timestamp. A backup from an earlier run predates the pending receipt and is not used.
+
+If the process stopped before it could print anything (for example a crash), no message says what
+happened. Compare `settings.json` with the backup from the interrupted run, then choose:
+
+- That backup exists and `settings.json` is byte-identical to it: nothing was written. Delete the pending receipt file, then rerun uninstall.
+- No backup from the interrupted run exists, `settings.json` differs from that backup, or you are unsure: set `"status"` to `"complete"` and `"complete"` to `true` in the pending receipt file, then rerun uninstall without `--receipt` (or with `--receipt` set to the pending receipt file when it is beside a copy). A rerun then leaves `settings.json` alone. The worst case is a leftover harness rule, never a lost user rule.
+
+To remove leftover harness entries by hand, use the `claudeSettings` record in the pending receipt.
+For each rule under `owned.deny`, `owned.ask`, and `owned.allow`, delete one exact occurrence from the
+matching `permissions` list in `settings.json`, and keep any further copies. If `agentBefore` is
+absent and `agent` is `"lead"`, delete the `agent` key. Delete a key listed in `createdKeys` only
+when it is now empty. Keep every other entry.
+
+Downgrading: a harness version from before #295 cannot read a Claude Code receipt that has
+`claudeSettings` or the restored marker. It refuses install, update, and uninstall for that
+`settings.json` target. Its foreign-claim guard also reads every receipt in the recovery directory
+before OpenCode and Antigravity install and update, so while those Claude Code receipts stay there
+it refuses those commands too, including for other targets. Uninstalling the Claude Code target
+with this version is not enough, because the restored marker receipt still carries the refused
+fields. Before you downgrade, uninstall with this version, then move every receipt whose `host` is
+`claude-code` (`native-install-*.json`) out of the recovery directory into a folder you keep. Do
+not delete them. To use this version on that target again, move them back into the recovery
+directory only if the older version never installed Claude Code on that target. If it did, uninstall
+that target with the older version first, and only then move the older version's receipts for that
+target aside, because two unrelated receipt heads stop discovery ("Multiple unrelated receipt heads").
 
 Discovery refuses missing/altered predecessors, duplicate identities, forks/cycles,
 pending receipts, or multiple unrelated heads for the same target. Keep the complete
@@ -325,6 +391,16 @@ user additions, restores original managed fields only when their latest managed 
 still matches, and removes only empty installer-created containers. Missing, edited,
 duplicated or moved owned rules produce a no-write conflict. User field edits also
 conflict rather than being overwritten.
+
+A rerun can also stop on a shared instruction file. Uninstall restores `CLAUDE.md` before
+`settings.json`. If an uninstall stopped after it restored `CLAUDE.md` and kept your edits in it, the
+rerun reports a managed-file conflict for `CLAUDE.md` ending "(harness block edited or missing)" and
+writes nothing. A `CLAUDE.md` that was removed, or that holds only its prior content, does not
+conflict. Nothing in this version restores that file automatically. To continue, copy each
+harness block that the backup holds (the `advanced-harness:lead` and `advanced-harness:model-preferences` sections, from the
+start marker line to the end marker line inclusive) from the pre-write backup
+`<recovery directory>/<timestamp>-<uuid>/<16 hex characters>-CLAUDE.md` back into `CLAUDE.md`, keeping
+your current edits, then rerun uninstall. The rerun removes those blocks again and keeps your edits.
 
 Version 1 installer and adoption receipts remain readable and can become predecessors.
 Their permission arrays remain opaque whole-field evidence: no per-rule ownership is

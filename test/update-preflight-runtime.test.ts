@@ -102,7 +102,7 @@ async function update(fixture: Fixture, script: Script) {
     verify: async () => ({ ok: true, checks: [] } as never), printReport: () => {},
     ...(fixture.scope === 'global' ? { xdgConfigHome: join(fixture.root, 'xdg') } : {}),
     ...(script.applyPreflightRuntime ? { applyPreflightRuntime: script.applyPreflightRuntime } : {}),
-    ...(script.afterFinalize ? { finalize: (pending: Parameters<typeof finalizeSuccessor>[0], updated: string) => { finalizeSuccessor(pending, updated); script.afterFinalize!(); } } : {})
+    ...(script.afterFinalize ? { finalize: (pending: Parameters<typeof finalizeSuccessor>[0], updated: Parameters<typeof finalizeSuccessor>[1]) => { finalizeSuccessor(pending, updated); script.afterFinalize!(); } } : {})
   };
   const options = fixture.scope === 'global' ? { scope: 'global', checkRemote: false } : { scope: 'project', project: fixture.directory, checkRemote: false };
   let rejection: unknown;

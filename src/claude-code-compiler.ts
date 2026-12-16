@@ -6,6 +6,19 @@ import type { WorkflowCommand } from './workflow-commands.ts';
 import { HOST_MODEL_PRESETS } from './host-registry.ts';
 import { claudeGuardrailDenyRules } from './security-guardrails.ts';
 import { claudeMcpToolEntry, emptyClaudeMcpSelection, validateClaudeMcpSelection, type ClaudeMcpSelection } from './claude-mcp.ts';
+import {
+  agentBeforeOf,
+  hasSettingsKey,
+  migratedSettingsOwnership,
+  parseSettingsText,
+  ruleStringsOf,
+  settingsCategories,
+  settingsRuleKey,
+  type ClaudeSettingsAgentBefore,
+  type ClaudeSettingsOwnership,
+  type OwnedSettingsRules,
+  type SettingsCategory,
+} from './claude-settings-ownership.ts';
 
 /**
  * Pure Claude Code compilation. Every mapping here is fail-closed: a capability is granted
@@ -299,17 +312,38 @@ export function extractClaudeLeadBlock(text: string): string | undefined {
   return text.slice(from + start.length, to).trim();
 }
 
-function unionStrings(current: unknown, additions: readonly string[]): string[] {
-  const existing = Array.isArray(current) ? current.map(String) : [];
-  return [...existing, ...additions.filter(item => !existing.includes(item))];
-}
+/** The settings prior to a merge (#295): fresh (no evidence), a receipt's ownership, or a migration from a receipt without the field. */
+export type SettingsPrior =
+  | { kind: 'fresh' }
+  | { kind: 'receipt'; baseline: string | undefined; ownership: ClaudeSettingsOwnership }
+  /** `mcpAllow` is the head receipt's recorded MCP allow rules (claudeMcp.allow), attributed when not in the baseline (F4). */
+  | { kind: 'migrate'; baseline: string | undefined; firstInstalled: string | undefined; mcpAllow?: string[] };
+
+export type SettingsMerge = {
+  text: string;
+  ownership: ClaudeSettingsOwnership;
+  /** Owned entries removed because they are no longer desired, as "permissions.<category>: <rule>". */
+  retired: string[];
+  /**
+   * Allow rules tidied this merge: repeated or padded copies of a desired or owned rule replaced by one clean copy,
+   * as "permissions.allow: <rule> (tidied from ...)". Disclosed before confirmation (#295).
+   */
+  tidied: string[];
+  /** Migration only: current entries the harness did not attribute, kept as user content. */
+  notAttributed: string[];
+};
 
 /**
- * Merges harness-owned settings into .claude/settings.json. Allow rules for MCP servers are replaced, not accumulated:
- * entries under `previousServers` prefixes are retired, then the selected allow rules are unioned in (#279).
- * Deny and ask rules are unioned as before; no server-wide allow or ask is written.
+ * Merges harness-owned settings into .claude/settings.json and returns the ownership to record (#295, ADR-016).
+ * Only entries the prior ownership names are retired; a desired rule is added when missing and is owned only when
+ * the merge added it (not present in the current text and not in the baseline). Pre-existing entries are never
+ * claimed. Allow rules compare trimmed (settingsRuleKey): every copy of a retired allow rule is removed, and the copies
+ * of a desired allow rule are tidied into one clean copy (#295). Only a copy the harness owns or adds is claimed; a
+ * rule the user already had, padded or not, is never claimed, and a baseline copy that differs only by whitespace
+ * still counts as pre-existing.
+ * The file is serialized with JSON.stringify, as before.
  */
-export function mergeClaudeSettings(existing: string | undefined, selection: ClaudeMcpSelection = emptyClaudeMcpSelection(), previousServers: readonly string[] = []): string {
+export function mergeClaudeSettingsWithOwnership(existing: string | undefined, selection: ClaudeMcpSelection = emptyClaudeMcpSelection(), prior: SettingsPrior = { kind: 'fresh' }): SettingsMerge {
   const checked = validateClaudeMcpSelection(selection);
   let parsed: unknown = {};
   if (existing !== undefined && existing.trim() !== '') {
@@ -318,20 +352,133 @@ export function mergeClaudeSettings(existing: string | undefined, selection: Cla
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('.claude/settings.json root must be a JSON object. No files were changed.');
   const settings = parsed as Record<string, unknown>;
   if (settings.agent !== undefined && settings.agent !== 'lead') throw new Error('.claude/settings.json already selects a different default agent; resolve it intentionally. No files were changed.');
+  const baseline: Record<string, unknown> = prior.kind === 'fresh' ? structuredClone(settings) : parseSettingsText(prior.baseline);
+  const desired: OwnedSettingsRules = { deny: [...claudeSettingsDeny], ask: [...claudeSettingsAsk], allow: [...checked.allow] };
+
+  let agentBefore: ClaudeSettingsAgentBefore;
+  let previousOwned: OwnedSettingsRules;
+  let previousCreated: string[];
+  if (prior.kind === 'receipt') {
+    agentBefore = structuredClone(prior.ownership.agentBefore);
+    previousOwned = structuredClone(prior.ownership.owned);
+    previousCreated = [...prior.ownership.createdKeys];
+  } else if (prior.kind === 'migrate') {
+    const migrated = migratedSettingsOwnership(baseline, prior.firstInstalled === undefined ? undefined : parseSettingsText(prior.firstInstalled), desired, prior.mcpAllow ?? []);
+    agentBefore = agentBeforeOf(baseline);
+    previousOwned = migrated.owned;
+    previousCreated = migrated.createdKeys;
+  } else {
+    agentBefore = agentBeforeOf(baseline);
+    previousOwned = { deny: [], ask: [], allow: [] };
+    previousCreated = [];
+  }
+
   settings.agent = 'lead';
+  const permissionsAbsent = settings.permissions === undefined;
   const permissions = settings.permissions === undefined ? {} : settings.permissions;
   if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) throw new Error('.claude/settings.json permissions must be a JSON object. No files were changed.');
   const rules = permissions as Record<string, unknown>;
-  rules.deny = unionStrings(rules.deny, claudeSettingsDeny);
-  rules.ask = unionStrings(rules.ask, claudeSettingsAsk);
-  const retiring = previousServers.map(server => `mcp__${server}__`);
-  const current = Array.isArray(rules.allow) ? rules.allow.map(String) : [];
-  // Compare trimmed values: a whitespace-padded entry under a retired server is still that server's rule (N2, #279).
-  const retained = current.filter(rule => !retiring.some(prefix => rule.trim().startsWith(prefix)));
-  const nextAllow = [...retained, ...checked.allow.filter(rule => !retained.includes(rule))];
-  if (nextAllow.length || rules.allow !== undefined) rules.allow = nextAllow;
+  // A non-array category cannot be merged without overwriting the user's value, so the merge stops before any write (#295 F6).
+  for (const category of settingsCategories) {
+    if (rules[category] !== undefined && !Array.isArray(rules[category])) throw new Error(`.claude/settings.json permissions.${category} must be a JSON array. No files were changed.`);
+  }
+  const absentInLive: Record<SettingsCategory, boolean> = { deny: rules.deny === undefined, ask: rules.ask === undefined, allow: rules.allow === undefined };
+  const hadAllow = rules.allow !== undefined;
+  const working: Record<SettingsCategory, unknown[]> = {
+    deny: Array.isArray(rules.deny) ? [...rules.deny] : [],
+    ask: Array.isArray(rules.ask) ? [...rules.ask] : [],
+    allow: Array.isArray(rules.allow) ? [...rules.allow] : [],
+  };
+  const owned: OwnedSettingsRules = { deny: [], ask: [], allow: [] };
+  const retired: string[] = [];
+  const tidied: string[] = [];
+  for (const category of settingsCategories) {
+    const list = working[category];
+    // Allow rules are tidied (trimmed identity, every copy); deny and ask keep their exact one-occurrence behavior (#295).
+    const collapse = category === 'allow';
+    const key = (rule: string) => settingsRuleKey(category, rule);
+    const isCopy = (item: unknown, k: string) => typeof item === 'string' && key(item) === k;
+    const baselineKeys = new Set(ruleStringsOf(baseline, category).map(key));
+    const previousKeys = new Set(previousOwned[category].map(key));
+    const desiredKeys = new Set(desired[category].map(key));
+    // Retire owned rules that are no longer desired. Allow: every copy goes, padded or repeated. Deny and ask: one
+    // exact occurrence. Hand-added rules under the same prefix are never matched.
+    for (const rule of previousOwned[category]) {
+      const k = key(rule);
+      if (desiredKeys.has(k)) continue;
+      for (let i = 0; i < list.length; ) {
+        if (!isCopy(list[i], k)) { i++; continue; }
+        const copy = list[i] as string;
+        list.splice(i, 1);
+        retired.push(`permissions.${category}: ${copy === k ? k : `${k} (copy written as ${JSON.stringify(copy)})`}`);
+        if (!collapse) break;
+      }
+    }
+    // Desired rules: one clean copy in the live list. Copies of an allow rule collapse into one; only a copy the
+    // harness owns or adds is claimed, and a rule already in the baseline (trimmed) is never claimed.
+    for (const rule of desired[category]) {
+      const k = key(rule);
+      const copies = list.flatMap((item, i) => (isCopy(item, k) ? [i] : []));
+      if (!copies.length) {
+        list.push(rule);
+      } else if (collapse) {
+        const originals = copies.map(i => list[i] as string);
+        if (copies.length > 1 || originals[0] !== rule) {
+          list[copies[0]!] = rule;
+          for (const i of copies.slice(1).reverse()) list.splice(i, 1);
+          tidied.push(`permissions.${category}: ${rule} (tidied from ${originals.map(original => JSON.stringify(original)).join(', ')})`);
+        }
+      }
+      // Owned when the rule was already owned (kept or re-added after a user deletion), or when this merge adds it
+      // (no copy was in the live text). A copy the user already had is never claimed.
+      const claimed = !baselineKeys.has(k) && (previousKeys.has(k) || copies.length === 0);
+      if (claimed && !owned[category].includes(k)) owned[category].push(k);
+    }
+  }
+  rules.deny = working.deny;
+  rules.ask = working.ask;
+  if (working.allow.length || hadAllow) rules.allow = working.allow;
   settings.permissions = rules;
-  return JSON.stringify(settings, null, 2) + '\n';
+
+  // Created keys: earlier evidence is kept; a key is newly created only when it was absent in the live text and in the baseline.
+  const createdKeys = [...previousCreated];
+  const createdNow: [string, boolean][] = [
+    ['permissions', permissionsAbsent],
+    ['permissions.deny', absentInLive.deny],
+    ['permissions.ask', absentInLive.ask],
+    ['permissions.allow', absentInLive.allow && rules.allow !== undefined],
+  ];
+  for (const [key, wasAbsent] of createdNow) {
+    if (wasAbsent && !createdKeys.includes(key) && !hasSettingsKey(baseline, key)) createdKeys.push(key);
+  }
+
+  const result: SettingsMerge = {
+    text: JSON.stringify(settings, null, 2) + '\n',
+    ownership: { agentBefore, owned, createdKeys },
+    retired,
+    tidied,
+    notAttributed: [],
+  };
+  if (prior.kind === 'migrate') {
+    for (const category of settingsCategories) {
+      const baselineKeys = new Set(ruleStringsOf(baseline, category).map(rule => settingsRuleKey(category, rule)));
+      for (const rule of working[category]) {
+        if (typeof rule !== 'string') continue;
+        const k = settingsRuleKey(category, rule);
+        if (!owned[category].includes(k) && !baselineKeys.has(k)) result.notAttributed.push(`permissions.${category}: ${rule}`);
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Merges harness-owned settings into .claude/settings.json and returns only the text. The fresh form treats the
+ * current text as the baseline and claims nothing it cannot prove; callers that hold receipt evidence use
+ * mergeClaudeSettingsWithOwnership (#295).
+ */
+export function mergeClaudeSettings(existing: string | undefined, selection: ClaudeMcpSelection = emptyClaudeMcpSelection(), prior: SettingsPrior = { kind: 'fresh' }): string {
+  return mergeClaudeSettingsWithOwnership(existing, selection, prior).text;
 }
 
 export function mappingsFor(definitions: Record<NativeRole, RoleDefinition>, mcp: ClaudeMcpSelection = emptyClaudeMcpSelection()): Record<NativeRole, ClaudeRoleMapping> {

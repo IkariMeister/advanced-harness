@@ -109,6 +109,7 @@ otherwise remains compile-only and is covered by `npm test`.
 | CC-05 | Install, edit `CLAUDE.md` outside the harness block, Enter at `Type uninstall to continue`, then `uninstall` | Cancel leaves the project tree unchanged; uninstall exits 0, previews the block-only removal, and leaves only the edit in `CLAUDE.md` |
 | CC-06 | Install, edit the `CLAUDE.md` harness block, uninstall | Exit 1 before the prompt, "harness block edited or missing"; project tree unchanged |
 | CC-07 | Install with the External MCP prompt answered `none` (no server selected), then `yes` | Exit 0; External `tools` have no `mcp__` entry; every other role's `disallowedTools` include `mcp__*`; `settings.json` has no `mcp__` allow rule; install receipt `version` is 3 and `claudeMcp` is absent or empty |
+| CC-08 | Install with one MCP server and its `mcp__github__get_*` allow rule (`yes`), add `editorHint` to `settings.json`, then `uninstall` | Exit 0; the preview shows `settings.json: remove harness entries; keep your edits`; `settings.json` equals `{ "editorHint": true }` (the harness entries are removed and the edit kept) (#295, ADR-016) |
 
 ### SMK-AG: Antigravity project lifecycle (`smoke/claude-antigravity.smoke.ts`)
 

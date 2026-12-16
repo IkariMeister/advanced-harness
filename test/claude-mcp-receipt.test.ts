@@ -71,6 +71,7 @@ test('a version 2 receipt written before #279 still loads and is read as a linea
   assert.equal(await f.install({ servers: '', allow: '' }), 0);
   const raw = JSON.parse(readFileSync(f.headPath(), 'utf8')) as Record<string, unknown>;
   delete raw.claudeMcp;
+  delete raw.claudeSettings;
   raw.version = 2;
   writeFileSync(f.headPath(), JSON.stringify(raw, null, 2) + '\n');
   const loaded = readReceiptDocument(f.headPath(), f.settingsPath);
@@ -83,6 +84,7 @@ test('a version 3 successor may extend a version 2 predecessor, and its selectio
   assert.equal(await f.install({ servers: '', allow: '' }), 0);
   const raw = JSON.parse(readFileSync(f.headPath(), 'utf8')) as Record<string, unknown>;
   delete raw.claudeMcp;
+  delete raw.claudeSettings;
   raw.version = 2;
   writeFileSync(f.headPath(), JSON.stringify(raw, null, 2) + '\n');
   const predecessor = f.head();
@@ -104,6 +106,7 @@ test('a version 2 successor of a version 3 receipt is refused as a regression ra
   const raw = JSON.parse(readFileSync(f.headPath(), 'utf8')) as Record<string, unknown>;
   raw.version = 2;
   delete raw.claudeMcp;
+  delete raw.claudeSettings;
   writeFileSync(f.headPath(), JSON.stringify(raw, null, 2) + '\n');
   assert.throws(() => discoverReceiptChain(f.recovery, f.settingsPath, 'claude-code'), /regressed from 3 to 2/);
 });
@@ -156,12 +159,60 @@ test('managed restore distinguishes a prior absent file (removed) from a prior z
   }
 });
 
-test('a user edit to settings.json after install blocks the whole-file restore', async t => {
+test('a user edit to settings.json after install is kept and only the harness entries are removed (#295)', async t => {
   const f = fixture(t);
   assert.equal(await f.install({ servers: 'github', allow: 'mcp__github__get_*' }), 0);
   const receipt = readReceiptForRestore(f.headPath(), f.settingsPath);
   const edited = readFileSync(f.settingsPath, 'utf8').replace('"agent": "lead"', '"agent": "lead",\n  "editorHint": true');
   writeFileSync(f.settingsPath, edited);
-  const conflicts = planV2Restore(receipt as Parameters<typeof planV2Restore>[0], edited).conflicts;
-  assert.ok(conflicts.some(conflict => conflict.includes('settings.json')), conflicts.join('\n'));
+  const restore = planV2Restore(receipt as Parameters<typeof planV2Restore>[0], edited);
+  assert.deepEqual(restore.conflicts, [], restore.conflicts.join('\n'));
+  assert.ok(restore.actions.some(action => /settings\.json: remove harness entries; keep your edits/.test(action)), restore.actions.join('\n'));
+  const backupParent = join(f.root, 'backups');
+  mkdirSync(backupParent);
+  applyManagedFilePlan(receipt as Parameters<typeof applyManagedFilePlan>[0], backupParent, prepareManagedFilePlan(receipt as Parameters<typeof prepareManagedFilePlan>[0], backupParent));
+  const kept = JSON.parse(readFileSync(f.settingsPath, 'utf8')) as Record<string, unknown>;
+  assert.deepEqual(kept, { editorHint: true }, 'the user edit survives and every harness entry is gone');
+});
+
+const digestOf = (text: string) => createHash('sha256').update(text).digest('hex');
+
+test('claudeSettings is accepted only on version 3 Claude Code receipts, and its lists are validated (#295)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.install({ servers: 'github', allow: 'mcp__github__get_*' }), 0);
+  const raw = JSON.parse(readFileSync(f.headPath(), 'utf8')) as Record<string, any>;
+  assert.ok(raw.claudeSettings, 'the install records claudeSettings');
+  const v2: Record<string, any> = { ...raw, version: 2 };
+  delete v2.claudeMcp;
+  assert.throws(() => validateV2Receipt(v2, f.settingsPath), /claudeSettings is valid only in receipt version 3/);
+  assert.throws(() => validateV2Receipt({ ...raw, host: 'opencode' }, f.settingsPath), /valid only for Claude Code receipts/);
+  const owned = raw.claudeSettings.owned;
+  assert.throws(() => validateV2Receipt({ ...raw, claudeSettings: { ...raw.claudeSettings, owned: { ...owned, deny: [owned.deny[0], owned.deny[0]] } } }, f.settingsPath), /Invalid claudeSettings owned rule list/);
+  assert.throws(() => validateV2Receipt({ ...raw, claudeSettings: { ...raw.claudeSettings, owned: { ...owned, ask: [1] } } }, f.settingsPath), /Invalid claudeSettings owned rule list/);
+  assert.throws(() => validateV2Receipt({ ...raw, claudeSettings: { ...raw.claudeSettings, createdKeys: ['model'] } }, f.settingsPath), /Invalid claudeSettings created keys/);
+  const settingsEntry = (raw.managedFiles as Array<Record<string, any>>).find(entry => entry.kind === 'config')!;
+  const withBefore = (content: string) => ({ ...raw, managedFiles: (raw.managedFiles as Array<Record<string, any>>).map(entry => entry === settingsEntry ? { ...entry, before: { content, digest: digestOf(content) } } : entry) });
+  assert.throws(() => validateV2Receipt(withBefore('{"permissions":{"allow":["mcp__github__get_*"]}}\n'), f.settingsPath), /owns a pre-existing settings rule/, 'an owned rule may not appear in the prior settings');
+  const afterWithout = '{\n  "agent": "lead"\n}\n';
+  const missing = { ...raw, managedFiles: (raw.managedFiles as Array<Record<string, any>>).map(entry => entry === settingsEntry ? { ...entry, after: { content: afterWithout, digest: digestOf(afterWithout) } } : entry) };
+  assert.throws(() => validateV2Receipt(missing, f.settingsPath), /owns a rule missing from the installed settings/, 'an owned rule must be in the recorded installed settings');
+});
+
+test('lineage refuses a successor that drops claudeSettings or changes its agent baseline (#295)', async t => {
+  const f = fixture(t);
+  assert.equal(await f.install({ servers: '', allow: '' }), 0);
+  assert.equal(await f.install({ servers: 'github', allow: 'mcp__github__get_*' }), 0);
+  // Capture the head path before tampering: f.headPath() re-runs discovery, which throws while a tampered head is on disk.
+  const headFile = f.headPath();
+  const raw = JSON.parse(readFileSync(headFile, 'utf8')) as Record<string, unknown>;
+  const dropped = { ...raw };
+  delete dropped.claudeSettings;
+  writeFileSync(headFile, JSON.stringify(dropped, null, 2) + '\n');
+  assert.throws(() => discoverReceiptChain(f.recovery, f.settingsPath, 'claude-code'), /Successor lost claudeSettings evidence/);
+  writeFileSync(headFile, JSON.stringify(raw, null, 2) + '\n');
+  const changed = { ...raw, claudeSettings: { ...(raw.claudeSettings as Record<string, unknown>), agentBefore: { value: 'lead' } } };
+  writeFileSync(headFile, JSON.stringify(changed, null, 2) + '\n');
+  assert.throws(() => discoverReceiptChain(f.recovery, f.settingsPath, 'claude-code'), /agent baseline/);
+  writeFileSync(headFile, JSON.stringify(raw, null, 2) + '\n');
+  assert.equal(discoverReceiptChain(f.recovery, f.settingsPath, 'claude-code').entries.length, 2);
 });
