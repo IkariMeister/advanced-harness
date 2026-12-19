@@ -76,8 +76,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
       },
       localRemoteIsolation: {
         status: 'advisory',
-        scope: 'Operator has whole-tool Bash for local Git bootstrap (ADR-005, #200); its git push/pull/clone and gh denies are instruction-only and its Bash calls (including the installed preflight command, ADR-014) use Claude default prompts without adding preflight allow rules. Project settings deny destructive Git and git fetch --upload-pack/-u for every role. Not a sandbox.',
-        evidence: [doc('docs/adr/0005-claude-code-operator-bash.md'), regression('test/claude-code-compiler.test.ts'), doc('README.md#agents-and-fixed-per-host-model-presets'), doc('docs/adr/0014-self-contained-installed-preflight-runtime.md')],
+        scope: 'Operator has whole-tool Bash for local Git bootstrap (ADR-005, #200); its git push/pull/clone and gh denies are instruction-only and its Bash calls (including the installed preflight command, ADR-014) use Claude default prompts without adding preflight allow rules. Project settings deny destructive Git and git fetch --upload-pack/-u for every role. A settings hook filtering on agent type blocked a probe agent named probe-operator but not probe-external under claude -p, but it is string-matched, bypassable, fail-open by default and unverified for the harness Operator, so this cell stays advisory. Not a sandbox.',
+        evidence: [doc('docs/adr/0005-claude-code-operator-bash.md'), regression('test/claude-code-compiler.test.ts'), doc('README.md#agents-and-fixed-per-host-model-presets'), doc('docs/adr/0014-self-contained-installed-preflight-runtime.md'), doc('docs/claude-code-operator-remote-git-enforcement.md')],
       },
       roleCommands: {
         status: 'unsupported',
