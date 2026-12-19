@@ -60,7 +60,11 @@ Guard behavior differs by host:
   at Claude Code's default Bash prompt.
 - **Codex:** Operator runs with `danger-full-access` and no preflight-specific guard.
 - **Antigravity:** The `PreToolUse` hook guards destructive Git and `gh pr merge`
-  commands, with no per-command preflight allowlist.
+  commands in `run_command` and sensitive signing/credential paths in
+  `read_file`/`write_file`/`edit_file` (file-tool hook payloads are unverified until
+  captured; hooks are reported to fail open on errors/timeouts/invalid JSON, and the
+  guard script allows calls when stdin JSON cannot be parsed), with no per-command
+  preflight allowlist.
 
 The quoting and ASK-guard assumptions above hold only for bash, the project's shell
 (`shell: bash` in project settings). cmd or PowerShell would change the quoting and guard
