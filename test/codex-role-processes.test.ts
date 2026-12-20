@@ -7,8 +7,10 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { codexForbiddenPrefixes, compileCodexMergeRule, diagnoseCodex, disableMultiAgent, installCodex, validateCodexToml } from '../src/codex-adapter.ts';
-import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, writePendingSuccessor } from '../src/receipt-lineage.ts';
-import { codexChildRoles, codexRoleLauncherSource, codexRolePolicies, compileCodexLeadBlock, compileCodexRoleProfile, compileCodexRoleStatusSchema, mergeCodexLeadBlock } from '../src/codex-role-processes.ts';
+import type { CapabilityRule } from '../src/capability-policy.ts';
+import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, writePendingSuccessor } from '../src/receipt-lineage.ts';
+import { codexChildRoles, codexRoleLauncherSource, codexRolePolicies, compileCodexHostNotes, compileCodexLeadBlock, compileCodexRoleProfile, compileCodexRoleStatusSchema, mergeCodexLeadBlock } from '../src/codex-role-processes.ts';
+import { HOST_CAPABILITIES } from '../src/host-registry.ts';
 import { assertResumable, boundedStderrTail, buildRoleInvocation, defaultCodexRunner, isEntryPoint, listMcpServers, main as launcherMain, parseProfile, parseThreadBinding, readSelectedMcpServers, readThreadBindings, recordThread, reportRun, securityKeys, threadBindingsPath, threadTempName, threadTempPattern } from '../src/codex-role-launcher.mjs';
 import { loadRoleDefinitions } from '../src/role-definitions.ts';
 
@@ -31,6 +33,9 @@ const absoluteIdentity = (base: string) => ({
   commonDir: join(base, 'task-repo', '.git'),
 });
 
+/** The child-role line that every role's host notes carry (#328): a child never launches roles or codex exec. */
+const childRoleSentence = '- You are a child role. Never launch other roles, `codex-role.mjs` or `codex exec`, and never use spawn_agent. Report "Needs your decision" instead.';
+
 // One MCP prompt, then a model and effort for each of the seven child roles (Lead is the Desktop session).
 const answers = (model: string, final = 'install') => ['', ...codexChildRoles.flatMap(() => [model, 'medium']), final];
 const run = (home: string, list: string[], output: string[] = []) =>
@@ -38,13 +43,13 @@ const run = (home: string, list: string[], output: string[] = []) =>
 
 test('role sandbox, network and MCP are derived from the role sources (#45, #218)', () => {
   assert.deepEqual(policies, {
-    operator: { sandbox: 'danger-full-access', network: false, mcp: false },
-    external: { sandbox: 'danger-full-access', network: true, mcp: true },
-    researcher: { sandbox: 'read-only', network: false, mcp: false },
-    planner: { sandbox: 'read-only', network: false, mcp: false },
-    implementer: { sandbox: 'workspace-write', network: false, mcp: false },
-    reviewer: { sandbox: 'read-only', network: false, mcp: false },
-    qa: { sandbox: 'read-only', network: false, mcp: false },
+    operator: { sandbox: 'danger-full-access', network: false, mcp: false, shell: 'full' },
+    external: { sandbox: 'danger-full-access', network: true, mcp: true, shell: 'full' },
+    researcher: { sandbox: 'read-only', network: false, mcp: false, shell: 'none' },
+    planner: { sandbox: 'read-only', network: false, mcp: false, shell: 'none' },
+    implementer: { sandbox: 'workspace-write', network: false, mcp: false, shell: 'scoped' },
+    reviewer: { sandbox: 'read-only', network: false, mcp: false, shell: 'scoped' },
+    qa: { sandbox: 'read-only', network: false, mcp: false, shell: 'scoped' },
   });
 });
 
@@ -88,6 +93,12 @@ test('role profiles are valid TOML that the launcher can re-apply key by key', (
     assert.equal(parsed.get('approval_policy'), '"never"');
     assert.equal(parsed.get('sandbox_mode'), JSON.stringify(policies[role].sandbox));
     assert.equal(parsed.get('sandbox_workspace_write.writable_roots'), '[]');
+    // The host notes open developer_instructions and the source instructions follow them unchanged (#328).
+    const developer = JSON.parse(String(parsed.get('developer_instructions')));
+    assert.ok(developer.startsWith(compileCodexHostNotes(role, policies[role])), `${role}: host notes come first`);
+    assert.ok(developer.endsWith(definitions[role].instructions.trim()), `${role}: source instructions follow verbatim`);
+    assert.ok(developer.startsWith('Codex host notes (role-process mode). '), `${role}: notes open with the header`);
+    assert.ok(developer.includes(`\n${childRoleSentence}\n`), `${role}: every child role carries the child-role sentence (#328)`);
   }
 });
 
@@ -1238,4 +1249,159 @@ test('a spawn error from the runner is written to stderr and kept in the report 
   assert.equal(report.details, message);
   assert.equal(report.threadId, undefined);
   assert.equal(existsSync(threadBindingsPath(codex)), false, 'no thread was recorded');
+});
+
+test('shell scope follows the source rules, and the host notes follow the derived policy, not the role name (#328)', () => {
+  // A Researcher whose source allows a shell ask and denies `git *` is scoped, with no role-name branch.
+  const synthetic = structuredClone(definitions);
+  // The shipped policy exposes its rules as a readonly array, so the synthetic rules are a new typed array.
+  const syntheticRules: CapabilityRule[] = [
+    ...synthetic.researcher.deployment.opencode.policy.rules,
+    { capability: 'shell.run', resource: { kind: 'all' }, effect: 'ask', binding: { host: 'opencode', action: 'shell' } },
+    { capability: 'shell.run', resource: { kind: 'native-pattern', host: 'opencode', value: 'git *' }, effect: 'deny', binding: { host: 'opencode', action: 'shell' } },
+  ];
+  synthetic.researcher.deployment.opencode.policy = { ...synthetic.researcher.deployment.opencode.policy, rules: syntheticRules };
+  const derived = codexRolePolicies(synthetic).researcher;
+  assert.deepEqual(derived, { sandbox: 'read-only', network: false, mcp: false, shell: 'scoped' });
+  const notes = compileCodexHostNotes('researcher', derived);
+  assert.match(notes, /A check that writes output may fail under the read-only sandbox/);
+  assert.match(notes, /^- No git or gh\.$/m);
+  assert.doesNotMatch(notes, /Codex may offer reading only through its shell tool/, 'the shell-none text is not used for a scoped role');
+  assert.equal(policies.researcher.shell, 'none', 'the shipped Researcher is unchanged');
+});
+
+test('Researcher and Planner host notes allow read-only inspection and forbid shell Git and gh (#328)', () => {
+  for (const role of ['researcher', 'planner'] as const) {
+    const notes = compileCodexHostNotes(role, policies[role]);
+    assert.match(notes, /Codex may offer reading only through its shell tool, under the read-only sandbox/, role);
+    assert.match(notes, /Read-only inspection commands \(`ls`, `cat`, `head`, `sed -n`, `rg`, `grep`, `find`, `wc`\) are your read, glob and grep tools, and they are allowed\./, role);
+    assert.match(notes, /every other command: no git, no gh, no network access/, role);
+    assert.match(notes, /Do not read \.env or \.env\.\* files, secrets, keystores, signing or local properties, private keys, or credential files unless the task authorizes it\./, role);
+    assert.match(notes, /Your sandbox is read-only: you cannot write files\./, role);
+    assert.match(notes, /Scope reads to the project path that Lead launched this process in \(the launched --cd directory\); do not read other paths\./, role);
+    assert.match(notes, /Do not use `find -exec`, `rg --pre`, or any option that runs a command or writes\./, role);
+  }
+});
+
+test('Reviewer and QA notes name the read-only sandbox and forbid git and gh; Implementer notes confine edits to its linked worktree (#328)', () => {
+  for (const role of ['reviewer', 'qa'] as const) {
+    const notes = compileCodexHostNotes(role, policies[role]);
+    assert.match(notes, /A check that writes output may fail under the read-only sandbox: report the failure; do not work around it\./, role);
+    assert.match(notes, /^- No git or gh\.$/m, role);
+    assert.doesNotMatch(notes, /Codex may offer reading only/, role);
+  }
+  const implementer = compileCodexHostNotes('implementer', policies.implementer);
+  assert.match(implementer, /Your sandbox is workspace-write, configured with the linked worktree as the intended writable scope\. Edit only inside it\./);
+  assert.doesNotMatch(implementer, /writes are limited to the linked worktree|writes are enforced|confined/);
+  assert.match(implementer, /Edit only inside the linked worktree that Lead launched for this task, the intended writable scope\./);
+  assert.match(implementer, /^- No git or gh\.$/m);
+});
+
+test('Operator host notes make remote Git and gh instruction-only and route them to External (#328)', () => {
+  const notes = compileCodexHostNotes('operator', policies.operator);
+  assert.match(notes, /Local Git runs through shell\./);
+  assert.match(notes, /`git push`, `git pull`, `git clone` and `gh` stay forbidden\. On Codex these denies are instruction-only: no rule or sandbox enforces them\./);
+  assert.match(notes, /Route remote Git and GitHub work to External through Lead\./);
+  assert.match(notes, /No MCP is available to you\./);
+  assert.doesNotMatch(notes, /selected at install/);
+});
+
+test('a full-shell policy with web access and no MCP gets the restrictive Operator text, never the External allowance (#328)', () => {
+  // Synthetic shape: no shipped role has it. The full-shell branch assumes only External and Operator, so this must not get gh or remote Git.
+  const synthetic = { sandbox: 'danger-full-access', network: true, mcp: false, shell: 'full' } as const;
+  const notes = compileCodexHostNotes('operator', synthetic);
+  assert.match(notes, /Local Git runs through shell\./);
+  assert.match(notes, /`git push`, `git pull`, `git clone` and `gh` stay forbidden\. On Codex these denies are instruction-only/);
+  assert.match(notes, /No MCP is available to you\./);
+  assert.doesNotMatch(notes, /This process is the authorized External launch/);
+  assert.doesNotMatch(notes, /Run gh and Git through shell\./);
+  assert.doesNotMatch(notes, /use only the servers selected at install/);
+});
+
+test('External host notes state the authorized launch, gh through shell, selected MCP only, the ASK mapping and the forbidden commands (#328)', () => {
+  const notes = compileCodexHostNotes('external', policies.external);
+  assert.match(notes, /This process is the authorized External launch for this task\. Do not ask for another launch, a token or a Code Mode route; none is needed\./);
+  assert.match(notes, /Run gh and Git through shell\./);
+  assert.match(notes, /use only the servers selected at install; the launcher enables them for this process\./);
+  assert.match(notes, /An action the instructions leave to an ASK prompt runs only if the task from Lead explicitly authorizes it\. Otherwise stop and report "Needs your decision"\./);
+  assert.match(notes, /`gh pr merge`, force pushes, `git reset --hard` and `git clean` stay forbidden\./);
+  assert.match(notes, /If gh is unauthenticated or a command fails, report the exact error\./);
+  assert.doesNotMatch(notes, /No MCP is available to you\./);
+});
+
+test('only External\'s host notes describe MCP access; every role keeps the Lead-block disclaimer and the never-widen line (#328)', () => {
+  for (const role of codexChildRoles) {
+    const notes = compileCodexHostNotes(role, policies[role]);
+    assert.match(notes, /Any "Advanced Harness Lead" block in your context is addressed to Lead, not to you\./, role);
+    assert.match(notes, /They never widen your role's ownership or its denies, except the read-only inspection mapping stated below, where one is given\./, role);
+    assert.match(notes, /There are no ASK or permission prompts inside it/, role);
+    assert.ok(notes.split('\n').includes(childRoleSentence), `${role}: child-role sentence (#328)`);
+    if (role === 'external') continue;
+    assert.match(notes, /^- No MCP is available to you\.$/m, role);
+    assert.doesNotMatch(notes, /selected at install/, role);
+  }
+});
+
+test('an owned pre-fix Codex role profile updates without an overwrite question; a customized one asks and is kept byte for byte on no (#328)', async t => {
+  const { home, codex } = sandbox(t);
+  assert.equal(await run(home, answers('gpt-example')), 0);
+  const researcher = join(codex, 'harness-researcher.config.toml');
+  const installed = readFileSync(researcher, 'utf8');
+  assert.match(installed, /^developer_instructions = "Codex host notes \(role-process mode\)\. /m, 'a fresh install carries the host notes');
+
+  // The pre-fix text is the instructions alone, as an earlier harness version wrote it, and the receipt records it as owned.
+  const legacy = installed.replace(/^developer_instructions = .*$/m, `developer_instructions = ${JSON.stringify(definitions.researcher.instructions.trim())}`);
+  const statePath = join(codex, '.advanced-harness-state.json');
+  const stateBefore = readFileSync(statePath, 'utf8');
+  const state = JSON.parse(stateBefore) as { managed: Array<{ path: string; after: unknown }> };
+  const managed = state.managed.find(entry => entry.path === researcher);
+  assert.ok(managed, 'state tracks the Researcher profile');
+  managed.after = { content: legacy };
+  const receiptChain = discoverReceiptChain(join(home, 'Projects', 'advanced-harness-backups'), statePath, 'codex');
+  const headReceipt = receiptChain.head?.receipt;
+  assert.ok(isLineageReceipt(headReceipt) && headReceipt.managedFiles, 'the head is a lineage receipt with managed files');
+  const managedFiles = structuredClone(headReceipt.managedFiles);
+  for (const item of managedFiles) if (item.path === researcher) item.after = { content: legacy };
+  const stateAfter = JSON.stringify(state, null, 2) + '\n';
+  const legacyReceipt = createSuccessorReceipt(receiptChain, stateBefore, stateAfter, {}, undefined, { host: 'codex', managedFiles });
+  const pendingLegacy = writePendingSuccessor(receiptChain, legacyReceipt);
+  writeFileSync(researcher, legacy);
+  writeFileSync(statePath, stateAfter);
+  finalizeSuccessor(pendingLegacy, stateAfter);
+
+  const questions: string[] = [];
+  const output: string[] = [];
+  const harnessVersion = { version: '9.8.7', commit: 'test-commit' };
+  const ask = async (question: string) => {
+    questions.push(question);
+    if (/model ID/.test(question)) return 'gpt-example';
+    if (/reasoning effort/.test(question)) return 'medium';
+    if (question.startsWith('Type install')) return 'install';
+    return '';
+  };
+  assert.equal(await installCodex({ scope: 'global', home, mode: 'role-processes', harnessVersion, ask, output: line => output.push(line), error() {} }), 0);
+  assert.ok(output.some(line => line.endsWith(`${researcher}: update`)), output.join('\n'));
+  assert.equal(questions.some(question => question.startsWith('Overwrite customized')), false, 'an owned profile is refreshed without a question');
+  assert.match(readFileSync(researcher, 'utf8'), /^developer_instructions = "Codex host notes \(role-process mode\)\. /m);
+
+  // A user edit after the update makes the profile customized: the install asks, and a no keeps the file byte for byte.
+  const customized = `${readFileSync(researcher, 'utf8')}# a customization of my own\n`;
+  writeFileSync(researcher, customized);
+  questions.length = 0;
+  await installCodex({ scope: 'global', home, mode: 'role-processes', harnessVersion, ask: async question => {
+    questions.push(question);
+    return question.startsWith(`Overwrite customized/unowned Codex agent ${researcher}`) ? 'no' : ask(question);
+  }, output() {}, error() {} });
+  assert.ok(questions.some(question => question.startsWith(`Overwrite customized/unowned Codex agent ${researcher}`)), 'a customized profile asks');
+  assert.equal(readFileSync(researcher, 'utf8'), customized, 'answering no keeps the file byte for byte');
+});
+
+test('the Codex host notes and the ASK mapping are disclosed, and the capability matrix states read-only shell inspection (#328)', () => {
+  assert.ok(HOST_CAPABILITIES.codex.disclosures.some(line => line.includes('host notes') && line.includes('ASK prompt')));
+  const notesDisclosure = HOST_CAPABILITIES.codex.disclosures.find(line => line.includes('host notes') && line.includes('ASK prompt'));
+  assert.ok(notesDisclosure?.includes('must not launch other roles, codex-role.mjs, codex exec or spawn_agent (advisory; effect unverified)'), 'child-role clause is disclosed');
+  assert.ok(notesDisclosure?.includes('Profiles installed before an update keep their old text'), 'disclosure uses non-time-relative wording');
+  assert.doesNotMatch(notesDisclosure ?? '', /before this change/);
+  const matrix = readFileSync(new URL('../docs/host-permission-capabilities.md', import.meta.url), 'utf8');
+  assert.ok(matrix.includes('Read-only roles inspect through Codex\'s shell under the read-only sandbox, with instruction-level command limits.'));
 });
