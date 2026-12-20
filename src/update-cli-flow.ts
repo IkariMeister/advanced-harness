@@ -466,7 +466,10 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       }
       for (const rule of p.preview.additions) {
         const old = p.preview.removals.find(r => r.action === rule.action && r.resource === rule.resource);
-        if (old) output(`    ! effect change: ${rule.action} ${rule.resource} goes from ${old.effect} to ${rule.effect}`);
+        if (old) {
+          if (old.effect !== rule.effect) output(`    ! effect change: ${rule.action} ${rule.resource} goes from ${old.effect} to ${rule.effect}`);
+          else output(`    ! reordered: ${rule.action} ${rule.resource} (${rule.effect}) moved to restore precedence`);
+        }
       }
     }
   }
