@@ -931,6 +931,10 @@ test('Codex role prompts name the installed Operator command, and the role-proce
   const operator = readFileSync(join(home, '.codex', 'harness-operator.config.toml'), 'utf8');
   assert.ok(operator.includes(JSON.stringify(command).slice(1, -1)), 'the Operator profile names the installed command');
   assert.ok(!operator.includes('npm run harness:preflight'), 'no checkout command remains in the Operator profile');
+  for (const role of ['researcher', 'planner', 'implementer', 'reviewer', 'qa', 'operator', 'external']) {
+    const profile = readFileSync(join(home, '.codex', `harness-${role}.config.toml`), 'utf8');
+    assert.match(profile, /^developer_instructions = "Codex host notes \(role-process mode\)\. /m, `${role} profile opens with the host notes (#328)`);
+  }
   const doctor = await diagnoseCodex({ home });
   assert.equal(doctor.ok, true, doctor.issues.join('\n'));
 });
