@@ -136,6 +136,11 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
     const firstGuardrail = isNativeNonGuardrail ? rules.findIndex(isOpenCodeGuardrailRule) : -1;
     const bounds = [firstOverlappingGuardrail, firstGuardrail].filter(index => index >= 0);
     const bound = bounds.length ? Math.min(...bounds) : rules.length;
+    const universalDenyConflictReason = (index: number, r: PermissionRule): 'deny-shadowed' | 'unowned' | 'obsolete' => {
+      if (rules.slice(0, index).some(earlier => earlier.effect === 'deny' && overlap(earlier, r) !== false)) return 'deny-shadowed';
+      if (!owned.has(identity(r))) return 'unowned';
+      return 'obsolete';
+    };
     const isUniversalDenyFallback = (index: number, r: PermissionRule) =>
       isUniversalDeny(req.rule) &&
       (r.action !== '*' || r.resource !== '*') &&
@@ -178,13 +183,13 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
         if (isExemptBefore(index, insertAt, r)) continue;
         if (!isFallbackFor(index, r) && (isUniversalDeny(req.rule) || (req.rule.effect !== 'deny' && r.effect === 'deny') || (req.rule.effect === 'allow' && r.effect === 'ask' && !covers(r, req.rule)))) {
           conflict('last-match', isUniversalDeny(req.rule)
-            ? `Cannot place/relocate * * deny because it would re-enable unowned, obsolete, or deny-shadowed rule ${r.action} ${r.resource}.`
+            ? `Cannot place/relocate * * deny because it would re-enable ${universalDenyConflictReason(index, r)} rule ${r.action} ${r.resource}.`
             : `Cannot override existing restriction ${r.action} ${r.resource}.`);
         }
       } else if (!isFallbackFor(index, r)) {
         // Applies to both native: and integration: insertions whenever a non-fallback rule lands before an overlapping custom rule (at/after insertAt, including post-guardrail rules).
         conflict('last-match', isUniversalDeny(req.rule)
-          ? `Cannot place/relocate * * deny because it would re-enable unowned, obsolete, or deny-shadowed rule ${r.action} ${r.resource}.`
+          ? `Cannot place/relocate * * deny because it would re-enable ${universalDenyConflictReason(index, r)} rule ${r.action} ${r.resource}.`
           : `Cannot insert ${req.rule.action} ${req.rule.resource} before overlapping rule ${r.action} ${r.resource}.`);
       }
     }
