@@ -511,15 +511,19 @@ deny is replaced by the current allow. The preview marks this `! effect change`,
 can widen access, and nothing is written until the final `update` confirmation. Likewise,
 if a role's attributable `* *` default transitions from `ask` to `deny`, or if an
 attributable `* * deny` rule was previously misplaced after earlier `allow`/`ask` rules,
-reconciliation places `* * deny` before all attributable non-`deny` rules and marks a
+reconciliation places `* * deny` before all non-`deny` rules and marks a
 self-healing relocation `! reordered` in the preview (noting that moving the deny can
 re-enable earlier `allow`/`ask` rules it was shadowing). Placement or relocation fails closed with a
-`last-match` conflict if it would un-shadow an unowned, coincidental, obsolete, or
-earlier-`deny`-shadowed rule. This blocking is intentional: for an unowned shadowed rule,
+`last-match` conflict naming whether the blocked rule is `unowned`, `obsolete`, or
+`deny-shadowed`. This blocking is intentional: for an `unowned` shadowed rule,
 open the reported `opencode.json` / `opencode.jsonc` file, remove the shadowed rule,
 re-run `npm run harness:update`, and re-add it after `* * deny` afterward if you intend it
 to take effect (moving a saved rule in place fails with `invalid-order`, and manually
-deleting a receipt-owned obsolete rule fails with `invalid-prior`). Misordered `* * deny` rules that are unowned or shared with
+deleting a receipt-owned obsolete rule fails with `invalid-prior`). For an `obsolete`
+receipt-owned rule, run `npm run harness:uninstall` followed by `npm run harness:install`
+to rebuild from a clean receipt; for a `deny-shadowed` rule, remove the conflicting
+unowned overlap before re-running `npm run harness:update` (or rebuild via uninstall and
+install if the overlapping rules are receipt-owned). Misordered `* * deny` rules that are unowned or shared with
 another active source are left untouched and are not reported during `harness:update`. These
 still block: a rule with no receipt ownership, an edited or moved owned rule, a rule
 another active source still needs, a required denial (`gh pr merge` or a security
