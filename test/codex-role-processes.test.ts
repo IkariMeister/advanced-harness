@@ -1280,7 +1280,7 @@ test('Researcher and Planner host notes allow read-only inspection and forbid sh
     assert.ok(notes.includes("- Read `.env` or `.env.*` files only when the task explicitly relays the human's authorization for it."), role);
     assert.doesNotMatch(notes, /unless the task authorizes it/, `${role}: the blanket authorization clause is gone`);
     assert.match(notes, /Your sandbox is read-only: you cannot write files\./, role);
-    assert.ok(notes.includes('- Scope reads to the working directory Lead launched this process in (the --cd directory when passed); read other paths only when the task explicitly relays authorization to do so.'), role);
+    assert.ok(notes.includes('- Scope reads to the working directory Lead launched this process in (the --cd directory when passed); read other paths only when the task explicitly relays the human\'s authorization to do so.'), role);
     assert.ok(notes.includes('- Do not run a command or write through any flag, option or script command, including `sed` `e` or `w` commands, `find -exec`, and `rg --pre`.'), role);
   }
 });
@@ -1411,6 +1411,8 @@ test('the Codex host notes and the ASK mapping are disclosed, and the capability
   assert.doesNotMatch(notesDisclosure ?? '', /before this change/);
   assert.ok(notesDisclosure?.includes('npm run harness:update -- --host codex'), 'the update command is written the same way as in the installation guide');
   assert.ok(notesDisclosure?.includes('read-only shell inspection exception in ADR-019'), 'the Researcher and Planner exception is disclosed');
+  assert.ok(notesDisclosure?.includes('scoped to the working directory Lead launched this process in (the --cd directory when passed)'), 'the Researcher and Planner scope is disclosed with the --cd wording');
+  assert.ok(notesDisclosure?.includes('never authorizes it; otherwise the role reports Needs your decision'), 'the ASK mapping clause uses a semicolon before otherwise');
   assert.ok(notesDisclosure?.includes("the task from Lead explicitly relays the human's authorization for that action"), 'the ASK mapping uses the approved wording');
   const matrix = readFileSync(new URL('../docs/host-permission-capabilities.md', import.meta.url), 'utf8');
   assert.ok(matrix.includes('Read-only roles inspect through Codex\'s shell under the read-only sandbox, with instruction-level command limits.'));
