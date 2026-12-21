@@ -66,7 +66,7 @@ export function compileCodexHostNotes(role: CodexChildRole, policy: CodexRolePol
     ? [
       '- Codex may offer reading only through its shell tool, under the read-only sandbox. Read-only inspection commands (`ls`, `cat`, `head`, `sed -n`, `rg`, `grep`, `find`, `wc`) are your read, glob and grep tools, and they are allowed.',
       '- Where the instructions say do not run shell or Git, that means every other command: no git, no gh, no network access, no package managers, builds, tests or project scripts, and nothing that writes.',
-      '- Scope reads to the working directory Lead launched this process in (the --cd directory when passed); read other paths only when the task explicitly relays authorization to do so.',
+      '- Scope reads to the working directory Lead launched this process in (the --cd directory when passed); read other paths only when the task explicitly relays the human\'s authorization to do so.',
       '- Do not run a command or write through any flag, option or script command, including `sed` `e` or `w` commands, `find -exec`, and `rg --pre`.',
       '- Unconditionally, do not read keystores (`*.jks`, `*.keystore`), `local.properties`, `signing.properties`, `google-services.json`, private keys (`*.pem`, `*.key`, `~/.ssh`), or CLI/cloud credentials (`~/.aws/credentials`, `~/.config/gh/hosts.yml`).',
       '- Read `.env` or `.env.*` files only when the task explicitly relays the human\'s authorization for it.',
