@@ -79,6 +79,9 @@ jobs:
       - name: Check documentation links and commands
         run: npm run docs:check
 
+      - name: Check knowledge bundle
+        run: npm run knowledge:check
+
   gitleaks-preflight:
     name: Preflight scanner (Gitleaks 8.30.1 / Node 24)
     runs-on: ubuntu-latest
