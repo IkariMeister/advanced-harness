@@ -468,7 +468,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
         const old = p.preview.removals.find(r => r.action === rule.action && r.resource === rule.resource);
         if (old) {
           if (old.effect !== rule.effect) output(`    ! effect change: ${rule.action} ${rule.resource} goes from ${old.effect} to ${rule.effect}`);
-          else output(`    ! reordered: ${rule.action} ${rule.resource} (${rule.effect}) moved to restore precedence`);
+          else output(`    ! reordered: ${rule.action} ${rule.resource} (${rule.effect}) moved to restore precedence (may re-enable earlier allow/ask rules shadowed by this deny)`);
         }
       }
     }
