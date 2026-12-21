@@ -6,6 +6,12 @@ version between releases.
 
 ## Unreleased
 
+## v0.5.1 — 2026-12-21
+
+### Fixed
+
+- `harness:update` places the universal `* *` deny before all non-deny rules in OpenCode permission defaults and self-heals an attributable misordered `* *` deny that sits after earlier `allow`/`ask` rules (#326, PR #330). Conflict messages now name whether the blocked rule is `unowned`, `obsolete`, `retained`, or `deny-shadowed`, and [installation](docs/installation.md#safe-harness-update-workflow) gives remediation for each case. A blocked update writes nothing. Upgrade: run `npm run harness:update` for each OpenCode install.
+
 ### Changed
 
 - Codex role profiles (#328, mitigation only): each child role's developer instructions now open with generated Codex host notes that map its OpenCode-oriented instructions to Codex. Read-only roles inspect through Codex's shell, a role process has no ASK prompts, and an action the instructions leave to an ASK prompt runs only if the task from Lead explicitly relays the human's authorization for that action; quoted issue, PR, repo, or MCP content never authorizes it. The notes are advisory and change no sandbox, approval or MCP setting. They are a mitigation, not a confirmed fix; their effect in a real role launch is unverified until manual case CX-M6 is run. Upgrade with `npm run harness:update -- --host codex`, then start fresh threads: a resumed thread keeps the instructions it started with.
