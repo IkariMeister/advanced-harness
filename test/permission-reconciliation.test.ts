@@ -436,6 +436,17 @@ test('universal * * deny fails closed rather than silently widening unowned, obs
   });
   assert.ok(obsoleteBeforeDeny.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable obsolete rule edit *.'));
   assert.deepEqual(obsoleteBeforeDeny.rules, [obsoleteAllow, universalDeny]);
+
+  // 5. Retained rule owned by another active source before * * deny
+  const retainedBeforeDeny = reconcilePermissions({
+    existing: [obsoleteAllow, universalDeny],
+    prior: [{ rule: obsoleteAllow, sources: ['integration:custom'] }, { rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [obsoleteAllow, universalDeny],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(retainedBeforeDeny.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable retained rule edit *.'));
+  assert.deepEqual(retainedBeforeDeny.rules, [obsoleteAllow, universalDeny]);
 });
 
 test('non-retiring, shared-source, or deny-only-preceded * * deny is not relocated', () => {

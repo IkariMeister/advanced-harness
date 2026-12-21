@@ -136,9 +136,10 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
     const firstGuardrail = isNativeNonGuardrail ? rules.findIndex(isOpenCodeGuardrailRule) : -1;
     const bounds = [firstOverlappingGuardrail, firstGuardrail].filter(index => index >= 0);
     const bound = bounds.length ? Math.min(...bounds) : rules.length;
-    const universalDenyConflictReason = (index: number, r: PermissionRule): 'deny-shadowed' | 'unowned' | 'obsolete' => {
+    const universalDenyConflictReason = (index: number, r: PermissionRule): 'deny-shadowed' | 'unowned' | 'retained' | 'obsolete' => {
       if (rules.slice(0, index).some(earlier => earlier.effect === 'deny' && overlap(earlier, r) !== false)) return 'deny-shadowed';
       if (!owned.has(identity(r))) return 'unowned';
+      if (owned.get(identity(r))?.size) return 'retained';
       return 'obsolete';
     };
     const isUniversalDenyFallback = (index: number, r: PermissionRule) =>

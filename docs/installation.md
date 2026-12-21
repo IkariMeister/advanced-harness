@@ -514,16 +514,20 @@ attributable `* * deny` rule was previously misplaced after earlier `allow`/`ask
 reconciliation places `* * deny` before all non-`deny` rules and marks a
 self-healing relocation `! reordered` in the preview (noting that moving the deny can
 re-enable earlier `allow`/`ask` rules it was shadowing). Placement or relocation fails closed with a
-`last-match` conflict naming whether the blocked rule is `unowned`, `obsolete`, or
-`deny-shadowed`. This blocking is intentional: for an `unowned` shadowed rule,
-open the reported `opencode.json` / `opencode.jsonc` file, remove the shadowed rule,
-re-run `npm run harness:update`, and re-add it after `* * deny` afterward if you intend it
-to take effect (moving a saved rule in place fails with `invalid-order`, and manually
-deleting a receipt-owned obsolete rule fails with `invalid-prior`). For an `obsolete`
-receipt-owned rule, run `npm run harness:uninstall` followed by `npm run harness:install`
-to rebuild from a clean receipt; for a `deny-shadowed` rule, remove the conflicting
-unowned overlap before re-running `npm run harness:update` (or rebuild via uninstall and
-install if the overlapping rules are receipt-owned). Misordered `* * deny` rules that are unowned or shared with
+`last-match` conflict naming whether the blocked rule is `unowned`, `obsolete`,
+`retained`, or `deny-shadowed`. This blocking is intentional: for an `unowned` shadowed
+rule, open the reported `opencode.json` / `opencode.jsonc` file, remove the shadowed
+rule, re-run `npm run harness:update`, and re-add it after `* * deny` afterward if you
+intend it to take effect (moving a saved rule in place fails with `invalid-order`, and
+manually deleting a receipt-owned rule fails with `invalid-prior`). For an `obsolete`
+receipt-owned rule (no active source remains), run `npm run harness:uninstall` followed
+by `npm run harness:install` to rebuild from a clean receipt; for a `retained` rule
+still owned by another active source (such as an integration), keep it managed by that
+source or update/remove that source before re-running `npm run harness:update`. For a
+`deny-shadowed` rule, remove the earlier overlapping `deny` rule only if you intend it
+to stop applying; otherwise leave the `deny` rule in place and adjust or remove the
+shadowed rule before re-running `npm run harness:update` (only re-adding it after
+`* * deny` if it will not override that `deny`). Misordered `* * deny` rules that are unowned or shared with
 another active source are left untouched and are not reported during `harness:update`. These
 still block: a rule with no receipt ownership, an edited or moved owned rule, a rule
 another active source still needs, a required denial (`gh pr merge` or a security
