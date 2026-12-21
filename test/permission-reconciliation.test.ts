@@ -398,7 +398,7 @@ test('universal * * deny fails closed rather than silently widening unowned, obs
     desired: [{ rule: universalDeny, sources: ['native:lead'] }],
     retiringSources: ['native:lead'],
   });
-  assert.ok(unownedBeforeDeny.preview.conflicts.some(c => c.code === 'last-match'));
+  assert.ok(unownedBeforeDeny.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable unowned, obsolete, or deny-shadowed rule shell foo.'));
   assert.deepEqual(unownedBeforeDeny.rules, [unownedAllow, universalDeny]);
 
   // 2. Unowned rule before * * ask transitioning to * * deny
@@ -568,7 +568,7 @@ test('retained * * ask ahead of * * deny, coincidental unowned match, trailing d
   const universalAsk = r('*', '*', 'ask');
   const readAllow = r('read', '*', 'allow');
 
-  // 1. Retained * * ask ahead of * * deny fails closed (contradictory identity) and never produces a no-op reorder
+  // 1. Identity-conflict guard: contradictory * * ask ahead of * * deny fails closed via line 81 with no additions/removals
   const withEarlierAsk = reconcilePermissions({
     existing: [universalAsk, universalDeny],
     prior: [{ rule: universalDeny, sources: ['native:lead'] }],
@@ -589,7 +589,7 @@ test('retained * * ask ahead of * * deny, coincidental unowned match, trailing d
     desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: readAllow, sources: ['native:lead'] }],
     retiringSources: ['native:lead'],
   });
-  assert.ok(coincidental.preview.conflicts.some(c => c.code === 'last-match'));
+  assert.ok(coincidental.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable unowned, obsolete, or deny-shadowed rule read *.'));
   assert.deepEqual(coincidental.rules, [readAllow, universalDeny]);
 
   // 3. Trailing rule overlapped by an earlier deny fails closed with last-match

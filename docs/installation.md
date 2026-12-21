@@ -515,7 +515,11 @@ reconciliation places `* * deny` before all attributable non-`deny` rules and ma
 self-healing relocation `! reordered` in the preview (noting that moving the deny can
 re-enable earlier `allow`/`ask` rules it was shadowing). Placement or relocation fails closed with a
 `last-match` conflict if it would un-shadow an unowned, coincidental, obsolete, or
-earlier-`deny`-shadowed rule. Misordered `* * deny` rules that are unowned or shared with
+earlier-`deny`-shadowed rule. This blocking is intentional: for an unowned shadowed rule,
+open the reported `opencode.json` / `opencode.jsonc` file, remove the shadowed rule,
+re-run `npm run harness:update`, and re-add it after `* * deny` afterward if you intend it
+to take effect (moving a saved rule in place fails with `invalid-order`, and manually
+deleting a receipt-owned obsolete rule fails with `invalid-prior`). Misordered `* * deny` rules that are unowned or shared with
 another active source are left untouched and are not reported during `harness:update`. These
 still block: a rule with no receipt ownership, an edited or moved owned rule, a rule
 another active source still needs, a required denial (`gh pr merge` or a security

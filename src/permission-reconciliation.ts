@@ -107,7 +107,7 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
     const matches = rules.filter(r => identity(r) === identity(req.rule));
     const old = matches[0];
     if (matches.length !== 1 || !old || requiredDenial(old)) continue;
-    const misorderedUniversalDeny = isUniversalDeny(old) && old.effect === req.rule.effect && rules.slice(0, rules.indexOf(old)).some(earlier => earlier.effect !== 'deny' && (earlier.action !== '*' || earlier.resource !== '*'));
+    const misorderedUniversalDeny = isUniversalDeny(old) && old.effect === req.rule.effect && rules.slice(0, rules.indexOf(old)).some(earlier => earlier.effect !== 'deny');
     if (old.effect === req.rule.effect && !misorderedUniversalDeny) continue;
     if (!prior.some(p => same(p.rule, old)) || owned.get(identity(old))?.size !== 0) continue;
     const oldIndex = rules.indexOf(old);
@@ -177,11 +177,15 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
       if (index < insertAt) {
         if (isExemptBefore(index, insertAt, r)) continue;
         if (!isFallbackFor(index, r) && (isUniversalDeny(req.rule) || (req.rule.effect !== 'deny' && r.effect === 'deny') || (req.rule.effect === 'allow' && r.effect === 'ask' && !covers(r, req.rule)))) {
-          conflict('last-match', `Cannot override existing restriction ${r.action} ${r.resource}.`);
+          conflict('last-match', isUniversalDeny(req.rule)
+            ? `Cannot place/relocate * * deny because it would re-enable unowned, obsolete, or deny-shadowed rule ${r.action} ${r.resource}.`
+            : `Cannot override existing restriction ${r.action} ${r.resource}.`);
         }
       } else if (!isFallbackFor(index, r)) {
         // Applies to both native: and integration: insertions whenever a non-fallback rule lands before an overlapping custom rule (at/after insertAt, including post-guardrail rules).
-        conflict('last-match', `Cannot insert ${req.rule.action} ${req.rule.resource} before overlapping rule ${r.action} ${r.resource}.`);
+        conflict('last-match', isUniversalDeny(req.rule)
+          ? `Cannot place/relocate * * deny because it would re-enable unowned, obsolete, or deny-shadowed rule ${r.action} ${r.resource}.`
+          : `Cannot insert ${req.rule.action} ${req.rule.resource} before overlapping rule ${r.action} ${r.resource}.`);
       }
     }
     rules.splice(insertAt, 0, { ...req.rule });
