@@ -107,7 +107,7 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
     const matches = rules.filter(r => identity(r) === identity(req.rule));
     const old = matches[0];
     if (matches.length !== 1 || !old || requiredDenial(old)) continue;
-    const misorderedUniversalDeny = isUniversalDeny(old) && old.effect === req.rule.effect && rules.slice(0, rules.indexOf(old)).some(earlier => earlier.effect !== 'deny');
+    const misorderedUniversalDeny = isUniversalDeny(old) && old.effect === req.rule.effect && rules.slice(0, rules.indexOf(old)).some(earlier => earlier.effect !== 'deny' && (earlier.action !== '*' || earlier.resource !== '*'));
     if (old.effect === req.rule.effect && !misorderedUniversalDeny) continue;
     if (!prior.some(p => same(p.rule, old)) || owned.get(identity(old))?.size !== 0) continue;
     const oldIndex = rules.indexOf(old);
@@ -139,7 +139,7 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
     const isUniversalDenyFallback = (index: number, r: PermissionRule) =>
       isUniversalDeny(req.rule) &&
       (r.action !== '*' || r.resource !== '*') &&
-      (options.desired.some(d => same(d.rule, r)) || rulesAfterRemovedUniversal.has(r)) &&
+      ((options.desired.some(d => same(d.rule, r)) && owned.has(identity(r))) || rulesAfterRemovedUniversal.has(r)) &&
       !rules.slice(0, index).some(earlier => earlier.effect === 'deny' && overlap(earlier, r) !== false);
     const isFallbackFor = (index: number, r: PermissionRule) =>
       isUniversalDenyFallback(index, r) ||

@@ -508,7 +508,15 @@ path does not write configuration, commands, backups, receipts, or run verificat
 A policy change to the effect of a rule the receipt shows the harness alone owns is
 not a conflict. For example, on a per-rule receipt the older Operator `git fetch *`
 deny is replaced by the current allow. The preview marks this `! effect change`, which
-can widen access, and nothing is written until the final `update` confirmation. These
+can widen access, and nothing is written until the final `update` confirmation. Likewise,
+if a role's attributable `* *` default transitions from `ask` to `deny`, or if an
+attributable `* * deny` rule was previously misplaced after earlier `allow`/`ask` rules,
+reconciliation places `* * deny` before all attributable non-`deny` rules and marks a
+self-healing relocation `! reordered` in the preview (noting that moving the deny can
+re-enable earlier `allow`/`ask` rules it was shadowing). Placement or relocation fails closed with a
+`last-match` conflict if it would un-shadow an unowned, coincidental, obsolete, or
+earlier-`deny`-shadowed rule. Misordered `* * deny` rules that are unowned or shared with
+another active source are left untouched and are not reported during `harness:update`. These
 still block: a rule with no receipt ownership, an edited or moved owned rule, a rule
 another active source still needs, a required denial (`gh pr merge` or a security
 guardrail), and any existing restriction the new rule would override. When reconciling
