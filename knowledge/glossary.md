@@ -4,7 +4,7 @@ title: "Advanced Harness Glossary"
 status: draft
 description: "Canonical terminology used across Advanced Harness documentation."
 sources:
-  - resource: "https://github.com/IkariMeister/advanced-harness/blob/6809b3a2a4a082096d16bf23195fc4b689af3df3/docs/glossary.md"
+  - resource: "https://github.com/IkariMeister/advanced-harness/blob/ba0d2fb18594059f90be2128c1aa9286aae183ff/docs/glossary.md"
 ---
 # Glossary
 
@@ -120,7 +120,7 @@ To add or change a term, edit this file in the same change that first uses the n
 | **Lead status states** | Working, Checking, Ready, Needs your decision (see [`agents/lead.md`](https://github.com/IkariMeister/advanced-harness/blob/5e9874cae024842648f2f4ea9b7e4fa52c1ccb30/agents/lead.md)). | GitHub issue state. |
 | **approval** | An explicit human decision in the conversation. A conversational workflow rule, not an enforced security gate. | Host permission. |
 | **Plan approval gate (mandatory)** | The mandatory pause in which Lead presents the plan and smoke plan and waits for explicit conversational human approval before any implementation. User-provided scoping, design, or configuration clarifications and arguments never supply it, and no implementation edits or dependency installs may start until the human explicitly approves the presented plan. | Approval; host permission. |
-| **ADR status** | Proposed, Accepted, Rejected, or Superseded by ADR-NNN (see the [ADR lifecycle](https://github.com/IkariMeister/advanced-harness/blob/a424459b62372b5d7d4087bc626d705a1367fc83/docs/adr/README.md#status-lifecycle)). A Proposed ADR does not authorize implementation. | Issue status. |
+| **ADR status** | Proposed, Accepted, Rejected, or Superseded by ADR-NNN (see the [ADR lifecycle](https://github.com/IkariMeister/advanced-harness/blob/a30de2abe7b616ba818bd748732d09e5aa8ebb9a/docs/adr/README.md#status-lifecycle)). A Proposed ADR does not authorize implementation. | Issue status. |
 | **ADR acceptance** | The human's approval that makes an ADR's decision the project's direction, recorded in the ADR header and index. It changes no tooling, roles, or defaults and authorizes no implementation. | Plan approval. |
 | **Backlog ID** | Stable `BH-NNN` identifier of a backlog item, kept across issue edits. | GitHub issue number. |
 | **milestone** | A GitHub milestone grouping planned work. Milestones are re-planned after each one closes, so issues reference work by Backlog ID or issue number, not milestone name. | Release. |
