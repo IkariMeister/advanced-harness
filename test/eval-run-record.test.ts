@@ -134,6 +134,49 @@ describe('EDD v1 / BH-051 run records and eight-role deterministic baseline', ()
     assert.deepEqual(record.metricObservation.observed, []);
   });
 
+  it('validates the BH-055 OpenCode economical-lead run-record scaffold against JSON Schema and validateRunRecord', () => {
+    const scaffoldPath = join(
+      REPO_ROOT,
+      'eval/templates/bh-055-opencode-economical-lead.template.json',
+    );
+    const raw = JSON.parse(readFileSync(scaffoldPath, 'utf8'));
+
+    assertSchemaValid(raw, 'bh-055-opencode-economical-lead.template.json');
+    const record = validateRunRecord(raw, 'bh-055-opencode-economical-lead.template.json');
+    assert.deepEqual(loadRunRecord(scaffoldPath), record);
+
+    assert.equal(record.recordKind, 'template');
+    assert.equal(record.hostEnvironment.host, 'opencode');
+    assert.equal(record.runManifest.host, 'opencode');
+    assert.equal(record.runManifest.mode, 'live');
+    assert.equal(record.runManifest.roleSetup, 'eight-role');
+    assert.equal(record.runManifest.modelConfig.fixtureLoopbackOnly, false);
+    assert.equal(record.runManifest.modelConfig.roleModels?.lead, 'openai/gpt-6-luna#medium');
+    assert.equal(record.modelVerification.status, 'unverified');
+    assert.equal(record.modelVerification.observedRoleModels, undefined);
+    assert.ok(record.taskClassification.taskClasses.length > 0);
+    assert.equal(record.repeatability.executedScenarios, 0);
+    assert.deepEqual(record.metricObservation.observed, []);
+    assert.deepEqual([...record.metricObservation.notObserved].sort(), [...CORE_METRIC_NAMES].sort());
+    for (const result of record.results) {
+      assert.equal(result.outcome, 'skipped');
+      assert.equal(result.durationMs, 0);
+      assert.equal(result.metrics.handoffCount, 0);
+      assert.equal(result.metrics.humanInterventions, 0);
+      assert.equal(result.metrics.permissionAmbiguities, 0);
+      assert.equal(result.metrics.reviewDetectedDefects, 0);
+      assert.equal(result.metrics.escapedDefects, 0);
+      assert.equal(result.metrics.tokenCostUsd, undefined);
+    }
+    assert.equal(record.supplementaryMetrics.requirementCoverage.status, 'not-observed');
+    assert.equal(record.supplementaryMetrics.reworkCycles.status, 'not-observed');
+    assert.equal(record.supplementaryMetrics.planDriftCount.status, 'not-observed');
+    assert.equal(record.supplementaryMetrics.contextReconstructionCount.status, 'not-observed');
+    assert.equal(record.supplementaryMetrics.evidenceQuality.status, 'not-observed');
+    assert.equal(record.supplementaryMetrics.tokenUsage.status, 'unknown');
+    assert.equal(record.supplementaryMetrics.plannedApprovalGates.status, 'not-observed');
+  });
+
   it('validates the Markdown run-record template and its required protocol sections', () => {
     const markdown = readText('eval/templates/run-record.template.md');
     for (const heading of [
@@ -220,6 +263,7 @@ describe('EDD v1 / BH-051 run records and eight-role deterministic baseline', ()
   it('keeps committed template and baseline JSON free of machine-local paths and credentials', () => {
     for (const relPath of [
       'eval/templates/run-record.template.json',
+      'eval/templates/bh-055-opencode-economical-lead.template.json',
       'eval/baselines/eight-role-opencode-deterministic.json',
     ]) {
       const parsed = readJson(relPath);
