@@ -7,7 +7,7 @@ import { DiagnosticError, printReport, verifyRuntime } from './native-diagnostic
 import { chooseModelCatalog, type ModelDiscovery } from './opencode-model-catalog.ts';
 import { assertSafeFilesystemPath, canonicalManagedPath } from './installation-receipt.ts';
 import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, receiptReconciliationOptions, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor } from './receipt-lineage.ts';
-import type { PermissionRule, ReconciliationResult } from './permission-reconciliation.ts';
+import { nowLiveLines, type PermissionRule, type ReconciliationResult } from './permission-reconciliation.ts';
 import { finishGitExclude, previewGitExclude } from './git-exclude.ts';
 import { finishCanonicalHook, promptCanonicalHook } from './canonical-git-hook.ts';
 import { formatVersionStamp, readSourceVersion, toVersionStamp, type Runner } from './harness-version.ts';
@@ -271,6 +271,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
     const saved = parseConfiguration(updated, target).agents as Record<string, Record<string, unknown>>;
     output(`  ${role}: ${modelReference(saved[role]?.model) ?? '(invalid saved model)'}`);
     output(`  Permission preview: ${JSON.stringify(plans[role]?.preview)}`);
+    for (const line of nowLiveLines(plans[role])) output(line);
   }
   const value = original === undefined ? {} : parseConfiguration(original, target);
   const existing = value.agents as Record<string, unknown> | undefined;
