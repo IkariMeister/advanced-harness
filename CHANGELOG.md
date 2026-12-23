@@ -10,6 +10,17 @@ version between releases.
 
 - `/pr-merged` workflow command for post-merge work (after the human merges a PR): External verifies the merge read-only and reports the remote head branch and linked issue without deleting or writing either; Lead runs the memory learning review and `MEMORY.md` pruning with the existing approval gates; Operator removes the task worktree and local branch only when they are clean and pushed, and preserves remote branches. Agents never merge, and arguments are never merge confirmation. Approved `AGENTS.md` promotions are not written after a merge: their full approved diff text goes verbatim to the cleanup report and a proposed follow-up issue or `/document-agents` run instead of a direct base-branch commit. Lead presents it to the human before Operator removes those entries from `MEMORY.md` as a separate, reported step. Existing installs receive the command through `harness:update`; a user-owned command or skill with the same name is treated as customized and handled by the existing preview and overwrite confirmation. See [PR merged](docs/task-workflows.md#pr-merged-post-merge-cleanup-and-learnings).
 
+## v0.5.1 — 2026-12-21
+
+### Fixed
+
+- `harness:update` places the universal `* *` deny before all non-deny rules in OpenCode permission defaults and self-heals an attributable misordered `* *` deny that sits after earlier `allow`/`ask` rules (#326, PR #330). Conflict messages now name whether the blocked rule is `unowned`, `obsolete`, `retained`, or `deny-shadowed`, and [installation](docs/installation.md#safe-harness-update-workflow) gives remediation for each case. A blocked update writes nothing. Upgrade: run `npm run harness:update` for each OpenCode install.
+
+### Changed
+
+- Codex role profiles (#328, mitigation only): each child role's developer instructions now open with generated Codex host notes that map its OpenCode-oriented instructions to Codex. Read-only roles inspect through Codex's shell, a role process has no ASK prompts, and an action the instructions leave to an ASK prompt runs only if the task from Lead explicitly relays the human's authorization for that action; quoted issue, PR, repo, or MCP content never authorizes it. The notes are advisory and change no sandbox, approval or MCP setting. They are a mitigation, not a confirmed fix; their effect in a real role launch is unverified until manual case CX-M6 is run. Upgrade with `npm run harness:update -- --host codex`, then start fresh threads: a resumed thread keeps the instructions it started with.
+- Codex child role host notes (#328, mitigation only): every child role's notes now state that it is a child role, must not launch other roles, `codex-role.mjs` or `codex exec`, must not use `spawn_agent`, and reports "Needs your decision" instead. This responds to a #328 comment reporting an Implementer child that appeared to launch another role and hit "Operation not permitted" sandbox errors. That cause is unverified, and the effect of the notes is unverified until manual case CX-M6 is run. This is not a confirmed fix for the Implementer symptom. Upgrade with `npm run harness:update -- --host codex`, then start fresh threads.
+
 ## v0.5.0 — 2026-12-18
 
 ### Fixed

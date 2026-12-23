@@ -319,3 +319,315 @@ test('lowered insertAt inserts before narrow pre-guardrail allow and rejects non
     assert.deepEqual(result.rules, existing, effect);
   }
 });
+
+test('transitioning universal default from ask to deny places * * deny before all non-deny rules and guardrails', () => {
+  const oldDefault = r('*', '*', 'ask');
+  const newDefault = r('*', '*', 'deny');
+  const allowsAndAsks = [r('read', '*', 'allow'), r('glob', '*', 'allow'), r('shell', '*', 'ask'), r('subagent', 'external', 'allow'), r('skill', 'harness-procedure-unit-tests', 'allow')];
+  const guardrails = openCodeGuardrailRules([oldDefault, ...allowsAndAsks]);
+  const existing = [oldDefault, ...allowsAndAsks, ...guardrails];
+  const desired = [newDefault, ...allowsAndAsks, ...guardrails].map(rule => ({ rule, sources: ['native:lead'] }));
+  const result = reconcilePermissions({
+    existing,
+    prior: existing.map(rule => ({ rule, sources: ['native:lead'] })),
+    previousOrder: existing,
+    desired,
+    retiringSources: ['native:lead'],
+  });
+  assert.deepEqual(result.preview.conflicts, []);
+  assert.deepEqual(result.rules[0], newDefault);
+  assert.deepEqual(result.rules, [newDefault, ...allowsAndAsks, ...guardrails]);
+});
+
+test('adding universal * * deny to a role with existing allow/ask rules places it before all non-deny rules', () => {
+  const newDefault = r('*', '*', 'deny');
+  const allowsAndAsks = [r('read', '*', 'allow'), r('shell', '*', 'ask')];
+  const guardrails = openCodeGuardrailRules(allowsAndAsks);
+  const existing = [...allowsAndAsks, ...guardrails];
+  const result = reconcilePermissions({
+    existing,
+    prior: existing.map(rule => ({ rule, sources: ['native:reviewer'] })),
+    previousOrder: existing,
+    desired: [newDefault, ...allowsAndAsks, ...guardrails].map(rule => ({ rule, sources: ['native:reviewer'] })),
+    retiringSources: ['native:reviewer'],
+  });
+  assert.deepEqual(result.preview.conflicts, []);
+  assert.deepEqual(result.rules, [newDefault, ...allowsAndAsks, ...guardrails]);
+});
+
+test('self-heals an attributable misordered * * deny sitting after earlier allow/ask rules and stays idempotent', () => {
+  const universalDeny = r('*', '*', 'deny');
+  const allowsAndAsks = [r('read', '*', 'allow'), r('shell', '*', 'ask'), r('subagent', 'reviewer', 'allow')];
+  const guardrails = openCodeGuardrailRules([universalDeny, ...allowsAndAsks]);
+  const corrupted = [...allowsAndAsks, universalDeny, ...guardrails];
+  const desired = [universalDeny, ...allowsAndAsks, ...guardrails].map(rule => ({ rule, sources: ['native:lead'] }));
+  const healed = reconcilePermissions({
+    existing: corrupted,
+    prior: corrupted.map(rule => ({ rule, sources: ['native:lead'] })),
+    previousOrder: corrupted,
+    desired,
+    retiringSources: ['native:lead'],
+  });
+  assert.deepEqual(healed.preview.conflicts, []);
+  assert.deepEqual(healed.rules, [universalDeny, ...allowsAndAsks, ...guardrails]);
+
+  // Idempotent on second run
+  const second = reconcilePermissions({
+    existing: healed.rules,
+    prior: healed.provenance,
+    previousOrder: healed.rules,
+    desired,
+    retiringSources: ['native:lead'],
+  });
+  assert.deepEqual(second.preview.conflicts, []);
+  assert.deepEqual(second.preview.additions, []);
+  assert.deepEqual(second.preview.removals, []);
+  assert.deepEqual(second.rules, healed.rules);
+});
+
+test('universal * * deny fails closed rather than silently widening unowned, obsolete, or deny-shadowed earlier rules', () => {
+  const universalDeny = r('*', '*', 'deny');
+  const universalAsk = r('*', '*', 'ask');
+  const unownedAllow = r('shell', 'foo', 'allow');
+
+  // 1. Unowned rule before misordered * * deny
+  const unownedBeforeDeny = reconcilePermissions({
+    existing: [unownedAllow, universalDeny],
+    prior: [{ rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [unownedAllow, universalDeny],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(unownedBeforeDeny.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable unowned rule shell foo.'));
+  assert.deepEqual(unownedBeforeDeny.rules, [unownedAllow, universalDeny]);
+
+  // 2. Unowned rule before * * ask transitioning to * * deny
+  const unownedBeforeAsk = reconcilePermissions({
+    existing: [unownedAllow, universalAsk],
+    prior: [{ rule: universalAsk, sources: ['native:lead'] }],
+    previousOrder: [unownedAllow, universalAsk],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(unownedBeforeAsk.preview.conflicts.some(c => c.code === 'last-match'));
+  assert.deepEqual(unownedBeforeAsk.rules, [unownedAllow, universalAsk]);
+
+  // 3. Earlier deny overridden by intermediate allow behind * * deny
+  const earlierDeny = r('shell', 'gh pr merge *', 'deny');
+  const middleAllow = r('shell', 'gh *', 'allow');
+  const hiddenDeny = reconcilePermissions({
+    existing: [earlierDeny, middleAllow, universalDeny],
+    prior: [{ rule: middleAllow, sources: ['native:lead'] }, { rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [earlierDeny, middleAllow, universalDeny],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: middleAllow, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(hiddenDeny.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable deny-shadowed rule shell gh *.'));
+  assert.deepEqual(hiddenDeny.rules, [earlierDeny, middleAllow, universalDeny]);
+
+  // 4. Retained obsolete rule before * * deny
+  const obsoleteAllow = r('edit', '*', 'allow');
+  const obsoleteBeforeDeny = reconcilePermissions({
+    existing: [obsoleteAllow, universalDeny],
+    prior: [{ rule: obsoleteAllow, sources: ['native:lead'] }, { rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [obsoleteAllow, universalDeny],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(obsoleteBeforeDeny.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable obsolete rule edit *.'));
+  assert.deepEqual(obsoleteBeforeDeny.rules, [obsoleteAllow, universalDeny]);
+
+  // 5. Retained rule owned by another active source before * * deny
+  const retainedBeforeDeny = reconcilePermissions({
+    existing: [obsoleteAllow, universalDeny],
+    prior: [{ rule: obsoleteAllow, sources: ['integration:custom'] }, { rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [obsoleteAllow, universalDeny],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(retainedBeforeDeny.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable retained rule edit *.'));
+  assert.deepEqual(retainedBeforeDeny.rules, [obsoleteAllow, universalDeny]);
+});
+
+test('non-retiring, shared-source, or deny-only-preceded * * deny is not relocated', () => {
+  const universalDeny = r('*', '*', 'deny');
+  const allow = r('read', '*', 'allow');
+  const earlierDeny = r('shell', 'foo', 'deny');
+
+  // Shared source prevents relocation
+  const shared = reconcilePermissions({
+    existing: [allow, universalDeny],
+    prior: [{ rule: allow, sources: ['native:lead'] }, { rule: universalDeny, sources: ['native:lead', 'custom:user'] }],
+    previousOrder: [allow, universalDeny],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: allow, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.deepEqual(shared.preview.conflicts, []);
+  assert.deepEqual(shared.rules, [allow, universalDeny]);
+
+  // Missing retiringSources prevents relocation
+  const noRetiring = reconcilePermissions({
+    existing: [allow, universalDeny],
+    prior: [{ rule: allow, sources: ['native:lead'] }, { rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [allow, universalDeny],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: allow, sources: ['native:lead'] }],
+  });
+  assert.deepEqual(noRetiring.preview.conflicts, []);
+  assert.deepEqual(noRetiring.rules, [allow, universalDeny]);
+
+  // Earlier deny-only rule does not trigger relocation
+  const denyOnly = reconcilePermissions({
+    existing: [earlierDeny, universalDeny],
+    prior: [{ rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [earlierDeny, universalDeny],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.deepEqual(denyOnly.preview.conflicts, []);
+  assert.deepEqual(denyOnly.preview.removals, []);
+  assert.deepEqual(denyOnly.rules, [earlierDeny, universalDeny]);
+});
+
+test('post-guardrail integration rules survive both ask-to-deny transition and misordered * * deny self-heal', () => {
+  const oldDefault = r('*', '*', 'ask');
+  const universalDeny = r('*', '*', 'deny');
+  const allows = [r('read', '*', 'allow'), r('subagent', 'external', 'allow')];
+  const guardrails = openCodeGuardrailRules([universalDeny, ...allows]);
+  const integrationAllow = r('shell', 'gh pr view', 'allow');
+  const desired = [universalDeny, ...allows, ...guardrails].map(rule => ({ rule, sources: ['native:lead'] }));
+
+  // 1. ask -> deny transition with post-guardrail integration:gh rule
+  const existingAsk = [oldDefault, ...allows, ...guardrails, integrationAllow];
+  const transitioned = reconcilePermissions({
+    existing: existingAsk,
+    prior: [
+      ...[oldDefault, ...allows, ...guardrails].map(rule => ({ rule, sources: ['native:lead'] })),
+      { rule: integrationAllow, sources: ['integration:gh'] },
+    ],
+    previousOrder: existingAsk,
+    desired,
+    retiringSources: ['native:lead'],
+  });
+  assert.deepEqual(transitioned.preview.conflicts, []);
+  assert.deepEqual(transitioned.rules, [universalDeny, ...allows, ...guardrails, integrationAllow]);
+
+  // 2. self-heal misordered * * deny with post-guardrail integration:gh rule
+  const corrupted = [...allows, universalDeny, ...guardrails, integrationAllow];
+  const healed = reconcilePermissions({
+    existing: corrupted,
+    prior: [
+      ...[...allows, universalDeny, ...guardrails].map(rule => ({ rule, sources: ['native:lead'] })),
+      { rule: integrationAllow, sources: ['integration:gh'] },
+    ],
+    previousOrder: corrupted,
+    desired,
+    retiringSources: ['native:lead'],
+  });
+  assert.deepEqual(healed.preview.conflicts, []);
+  assert.deepEqual(healed.rules, [universalDeny, ...allows, ...guardrails, integrationAllow]);
+});
+
+test('splice index shifts during reconciliation do not widen unowned rules or block trailing integration rules', () => {
+  const universalDeny = r('*', '*', 'deny');
+  const universalAsk = r('*', '*', 'ask');
+  const unownedAllow = r('shell', 'gh pr view', 'allow');
+  const ghAsk = r('shell', 'gh *', 'ask');
+
+  // 1. Right-shift during self-heal: inserting ghAsk before unownedAllow must not make unownedAllow look post-universal
+  const rightShiftSelfHeal = reconcilePermissions({
+    existing: [unownedAllow, universalDeny],
+    prior: [{ rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [unownedAllow, universalDeny],
+    desired: [{ rule: ghAsk, sources: ['native:lead'] }, { rule: universalDeny, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(rightShiftSelfHeal.preview.conflicts.some(c => c.code === 'last-match'));
+  assert.deepEqual(rightShiftSelfHeal.rules, [unownedAllow, universalDeny]);
+
+  // 2. Right-shift during ask -> deny transition
+  const rightShiftTransition = reconcilePermissions({
+    existing: [unownedAllow, universalAsk],
+    prior: [{ rule: universalAsk, sources: ['native:lead'] }],
+    previousOrder: [unownedAllow, universalAsk],
+    desired: [{ rule: ghAsk, sources: ['native:lead'] }, { rule: universalDeny, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(rightShiftTransition.preview.conflicts.some(c => c.code === 'last-match'));
+  assert.deepEqual(rightShiftTransition.rules, [unownedAllow, universalAsk]);
+
+  // 3. Left-shift: removing an earlier rule before * * ask must not falsely conflict with a trailing integration rule
+  const oldReadAsk = r('read', '*', 'ask');
+  const newReadAllow = r('read', '*', 'allow');
+  const existingLeftShift = [oldReadAsk, universalAsk, unownedAllow];
+  const leftShift = reconcilePermissions({
+    existing: existingLeftShift,
+    prior: [
+      { rule: oldReadAsk, sources: ['native:lead'] },
+      { rule: universalAsk, sources: ['native:lead'] },
+      { rule: unownedAllow, sources: ['integration:gh'] },
+    ],
+    previousOrder: existingLeftShift,
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: newReadAllow, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.deepEqual(leftShift.preview.conflicts, []);
+  assert.deepEqual(leftShift.rules, [universalDeny, unownedAllow, newReadAllow]);
+});
+
+test('retained * * ask ahead of * * deny, coincidental unowned match, trailing deny-overlapped rule, and duplicate * * deny fail closed', () => {
+  const universalDeny = r('*', '*', 'deny');
+  const universalAsk = r('*', '*', 'ask');
+  const readAllow = r('read', '*', 'allow');
+
+  // 1. Identity-conflict guard: contradictory * * ask ahead of * * deny fails closed via the contradictory-identity check with no additions/removals
+  const withEarlierAsk = reconcilePermissions({
+    existing: [universalAsk, universalDeny],
+    prior: [{ rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [universalAsk, universalDeny],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(withEarlierAsk.preview.conflicts.some(c => c.code === 'identity'));
+  assert.deepEqual(withEarlierAsk.preview.additions, []);
+  assert.deepEqual(withEarlierAsk.preview.removals, []);
+  assert.deepEqual(withEarlierAsk.rules, [universalAsk, universalDeny]);
+
+  // 2. Coincidental unowned match ahead of misordered * * deny fails closed with last-match
+  const coincidental = reconcilePermissions({
+    existing: [readAllow, universalDeny],
+    prior: [{ rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [readAllow, universalDeny],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: readAllow, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(coincidental.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable unowned rule read *.'));
+  assert.deepEqual(coincidental.rules, [readAllow, universalDeny]);
+
+  // 3. Trailing rule overlapped by an earlier deny fails closed with last-match
+  const earlierDeny = r('shell', 'gh pr merge *', 'deny');
+  const trailingAllow = r('shell', 'gh *', 'allow');
+  const trailingOverlapped = reconcilePermissions({
+    existing: [earlierDeny, universalAsk, trailingAllow],
+    prior: [
+      { rule: earlierDeny, sources: ['native:lead'] },
+      { rule: universalAsk, sources: ['native:lead'] },
+      { rule: trailingAllow, sources: ['integration:gh'] },
+    ],
+    previousOrder: [earlierDeny, universalAsk, trailingAllow],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: earlierDeny, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(trailingOverlapped.preview.conflicts.some(c => c.code === 'last-match'));
+  assert.deepEqual(trailingOverlapped.rules, [earlierDeny, universalAsk, trailingAllow]);
+
+  // 4. Duplicate misordered * * deny rules fail closed
+  const duplicateDeny = reconcilePermissions({
+    existing: [readAllow, universalDeny, universalDeny],
+    prior: [{ rule: readAllow, sources: ['native:lead'] }, { rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [readAllow, universalDeny, universalDeny],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: readAllow, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(duplicateDeny.preview.conflicts.length > 0);
+  assert.deepEqual(duplicateDeny.rules, [readAllow, universalDeny, universalDeny]);
+});

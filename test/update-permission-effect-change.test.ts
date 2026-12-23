@@ -466,3 +466,63 @@ test('retiring a previously owned skill rule when intendedRoles changes handles 
   assert.deepEqual(removalPlan.preview.removals, [retiredRule]);
   assert.equal(removalPlan.rules.some(rule => JSON.stringify(rule) === JSON.stringify(retiredRule)), false);
 });
+
+test('runUpdateFlow self-heals a misordered * * deny and reports a reorder preview instead of an effect change', async t => {
+  const root = makeTempRoot('harness-reorder-preview-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const directory = join(root, 'project');
+  mkdirSync(directory, { recursive: true });
+  const config = join(directory, 'opencode.json');
+  const recovery = join(root, 'recovery');
+  mkdirSync(recovery);
+
+  const installedPreflight = resolveOpenCodePreflightCommand({ home: root, scope: 'project', project: directory }).command;
+  const currentDefs = loadNativeDefinitions(agentsDirectory, installedPreflight);
+  const leadRules = currentDefs.lead.permissions as PermissionRule[];
+  const universalDeny = leadRules[0]!;
+  assert.deepEqual(universalDeny, { action: '*', resource: '*', effect: 'deny' });
+  const firstGuard = leadRules.findIndex(isOpenCodeGuardrailRule);
+  assert.ok(firstGuard > 1);
+  // Corrupt lead's permissions by placing * * deny right before the security guardrails.
+  const corruptedLead = [...leadRules.slice(1, firstGuard), universalDeny, ...leadRules.slice(firstGuard)];
+
+  const plans = Object.fromEntries(nativeRoles.map(role => {
+    const roleRules = role === 'lead' ? corruptedLead : currentDefs[role].permissions as PermissionRule[];
+    return [role, {
+      rules: roleRules,
+      provenance: roleRules.map(rule => ({ rule, sources: [`native:${role}`] })),
+      preview: { additions: roleRules, removals: [], retainedObsolete: [], order: roleRules, conflicts: [] },
+    }];
+  })) as unknown as Record<NativeRole, ReconciliationResult>;
+
+  const installed = JSON.stringify({
+    agents: Object.fromEntries(nativeRoles.map(role => [role, {
+      description: currentDefs[role].description,
+      mode: currentDefs[role].mode,
+      model: 'custom/model#low',
+      system: currentDefs[role].system,
+      permissions: plans[role].rules,
+    }])),
+  }, null, 2);
+
+  const chain = discoverReceiptChain(recovery, config, 'opencode');
+  const pending = writePendingSuccessor(chain, createSuccessorReceipt(chain, undefined, installed, plans, undefined, { host: 'opencode' }));
+  writeFileSync(config, installed);
+  finalizeSuccessor(pending, installed);
+
+  const result = await update({ root, directory, config, recovery, installed }, 'update', { template: 'yes' });
+  assert.equal(result.status, 0, result.errors.join('\n'));
+  assert.ok(result.output.includes('    ! reordered: * * (deny) moved to restore precedence (may re-enable earlier allow/ask rules shadowed by this deny)'), result.output.join('\n'));
+  assert.ok(!result.output.some(line => line.includes('goes from deny to deny')), result.output.join('\n'));
+
+  const saved = readFileSync(config, 'utf8');
+  const healedLead = (parseConfiguration(saved, config).agents as Record<string, { permissions: PermissionRule[] }>).lead!.permissions;
+  assert.deepEqual(healedLead[0], universalDeny);
+  assert.deepEqual(healedLead, leadRules);
+
+  const head = readInstallationReceipt(headPath(recovery, config), config);
+  assert.equal(head.version, 2);
+  const leadEvidence = head.version === 2 ? head.permissions.find(p => p.path[1] === 'lead') : undefined;
+  assert.deepEqual(leadEvidence?.owned[0], { rule: universalDeny, sources: ['native:lead'] });
+  assert.deepEqual(leadEvidence?.owned.map(item => item.rule), leadRules);
+});

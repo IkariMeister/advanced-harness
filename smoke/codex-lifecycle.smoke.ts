@@ -63,6 +63,7 @@ describe('SMK-CX Codex global role-process lifecycle (non-TTY piped answers)', (
     assert.equal(result.code, 0, result.transcript);
     assert.deepEqual(result.unansweredSteps, []);
     for (const role of childRoles) assert.match(readFileSync(join(codexHome(), `harness-${role}.config.toml`), 'utf8'), /model = "gpt-smoke"/, role);
+    assert.match(readFileSync(join(codexHome(), 'harness-researcher.config.toml'), 'utf8'), /^developer_instructions = "Codex host notes \(role-process mode\)\./m, 'installed Researcher profile opens with the host notes');
     assert.ok(existsSync(join(codexHome(), 'advanced-harness', 'codex-role.mjs')));
     assert.ok(existsSync(join(box.home, '.advanced-harness', 'preflight', 'codex-global')), 'codex-global preflight runtime folder');
     assert.equal(existsSync(join(box.home, '.agents', 'skills', 'harness-procedure-documentation-impact', 'SKILL.md')), false, 'Codex procedure artifacts are not deployed by the global lifecycle');

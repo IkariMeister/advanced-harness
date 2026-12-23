@@ -98,14 +98,23 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
       position = at;
     }
   }
-  // A policy may change the effect of a rule only the retiring sources own. The old rule goes
+  // A policy may change the effect of a rule only the retiring sources own, or relocate a
+  // misordered universal deny default that shadows earlier non-deny rules. The old rule goes
   // first so nothing is checked against it, and the new one takes the ordinary addition path.
+  const isUniversalDeny = (rule: PermissionRule) => rule.action === '*' && rule.resource === '*' && rule.effect === 'deny';
+  const rulesAfterRemovedUniversal = new Set<PermissionRule>();
   for (const req of options.desired) {
     const matches = rules.filter(r => identity(r) === identity(req.rule));
     const old = matches[0];
-    if (matches.length !== 1 || !old || old.effect === req.rule.effect || requiredDenial(old)) continue;
+    if (matches.length !== 1 || !old || requiredDenial(old)) continue;
+    const misorderedUniversalDeny = isUniversalDeny(old) && old.effect === req.rule.effect && rules.slice(0, rules.indexOf(old)).some(earlier => earlier.effect !== 'deny');
+    if (old.effect === req.rule.effect && !misorderedUniversalDeny) continue;
     if (!prior.some(p => same(p.rule, old)) || owned.get(identity(old))?.size !== 0) continue;
-    rules.splice(rules.indexOf(old), 1);
+    const oldIndex = rules.indexOf(old);
+    if (old.action === '*' && old.resource === '*') {
+      for (const trailing of rules.slice(oldIndex + 1)) rulesAfterRemovedUniversal.add(trailing);
+    }
+    rules.splice(oldIndex, 1);
     removals.push({ ...old });
   }
   for (const req of options.desired) {
@@ -127,10 +136,22 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
     const firstGuardrail = isNativeNonGuardrail ? rules.findIndex(isOpenCodeGuardrailRule) : -1;
     const bounds = [firstOverlappingGuardrail, firstGuardrail].filter(index => index >= 0);
     const bound = bounds.length ? Math.min(...bounds) : rules.length;
-    const isFallbackFor = (r: PermissionRule) =>
-      req.rule.effect === 'ask' &&
-      ((req.rule.resource === '*' && r.resource !== '*') ||
-        (req.rule.resource.endsWith(' *') && r.resource.startsWith(req.rule.resource.slice(0, -1))));
+    const universalDenyConflictReason = (index: number, r: PermissionRule): 'deny-shadowed' | 'unowned' | 'retained' | 'obsolete' => {
+      if (rules.slice(0, index).some(earlier => earlier.effect === 'deny' && overlap(earlier, r) !== false)) return 'deny-shadowed';
+      if (!owned.has(identity(r))) return 'unowned';
+      if (owned.get(identity(r))?.size) return 'retained';
+      return 'obsolete';
+    };
+    const isUniversalDenyFallback = (index: number, r: PermissionRule) =>
+      isUniversalDeny(req.rule) &&
+      (r.action !== '*' || r.resource !== '*') &&
+      ((options.desired.some(d => same(d.rule, r)) && owned.has(identity(r))) || rulesAfterRemovedUniversal.has(r)) &&
+      !rules.slice(0, index).some(earlier => earlier.effect === 'deny' && overlap(earlier, r) !== false);
+    const isFallbackFor = (index: number, r: PermissionRule) =>
+      isUniversalDenyFallback(index, r) ||
+      (req.rule.effect === 'ask' &&
+        ((req.rule.resource === '*' && r.resource !== '*') ||
+          (req.rule.resource.endsWith(' *') && r.resource.startsWith(req.rule.resource.slice(0, -1)))));
     // Pass 1 passes end = bound and Pass 2 passes end = insertAt: exemption stops at the insertion point
     // so a covering rule placed at or after insertAt cannot exempt an earlier restriction that req.rule would override.
     const isExemptBefore = (index: number, end: number, r: PermissionRule) =>
@@ -148,7 +169,7 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
     for (let index = 0; index < bound; index++) {
       const r = rules[index]!;
       if (conflictingRelation(r) !== true || isExemptBefore(index, bound, r)) continue;
-      if (isFallbackFor(r)) insertAt = Math.min(insertAt, index);
+      if (isFallbackFor(index, r)) insertAt = Math.min(insertAt, index);
     }
     // Pass 2: verify no overlap or last-match conflict on either side of insertAt.
     // Invariant: guardrails at index >= insertAt are always lawful — non-deny rules land at or before
@@ -161,12 +182,16 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
       if (relation !== true) continue;
       if (index < insertAt) {
         if (isExemptBefore(index, insertAt, r)) continue;
-        if (!isFallbackFor(r) && ((req.rule.effect !== 'deny' && r.effect === 'deny') || (req.rule.effect === 'allow' && r.effect === 'ask' && !covers(r, req.rule)))) {
-          conflict('last-match', `Cannot override existing restriction ${r.action} ${r.resource}.`);
+        if (!isFallbackFor(index, r) && (isUniversalDeny(req.rule) || (req.rule.effect !== 'deny' && r.effect === 'deny') || (req.rule.effect === 'allow' && r.effect === 'ask' && !covers(r, req.rule)))) {
+          conflict('last-match', isUniversalDeny(req.rule)
+            ? `Cannot place/relocate * * deny because it would re-enable ${universalDenyConflictReason(index, r)} rule ${r.action} ${r.resource}.`
+            : `Cannot override existing restriction ${r.action} ${r.resource}.`);
         }
-      } else if (!isFallbackFor(r)) {
+      } else if (!isFallbackFor(index, r)) {
         // Applies to both native: and integration: insertions whenever a non-fallback rule lands before an overlapping custom rule (at/after insertAt, including post-guardrail rules).
-        conflict('last-match', `Cannot insert ${req.rule.action} ${req.rule.resource} before overlapping rule ${r.action} ${r.resource}.`);
+        conflict('last-match', isUniversalDeny(req.rule)
+          ? `Cannot place/relocate * * deny because it would re-enable ${universalDenyConflictReason(index, r)} rule ${r.action} ${r.resource}.`
+          : `Cannot insert ${req.rule.action} ${req.rule.resource} before overlapping rule ${r.action} ${r.resource}.`);
       }
     }
     rules.splice(insertAt, 0, { ...req.rule });
