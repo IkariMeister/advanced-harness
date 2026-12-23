@@ -4,7 +4,7 @@ title: "Advanced Harness Glossary"
 status: draft
 description: "Canonical terminology used across Advanced Harness documentation."
 sources:
-  - resource: "https://github.com/IkariMeister/advanced-harness/blob/ba0d2fb18594059f90be2128c1aa9286aae183ff/docs/glossary.md"
+  - resource: "https://github.com/IkariMeister/advanced-harness/blob/97caa0676bbafc4de6d618911e8231463c85eb2c/docs/glossary.md"
 ---
 # Glossary
 
@@ -42,7 +42,7 @@ To add or change a term, edit this file in the same change that first uses the n
 
 | Term | Meaning in this project | Not to be confused with |
 | --- | --- | --- |
-| **workflow command** | One of the human-invoked task workflows in [`commands/`](https://github.com/IkariMeister/advanced-harness/blob/6745b81a6464175d9385db43ebc646263b1d2100/commands/README.md) (`/start-issue`, `/review-pr`, `/address-pr-feedback`, `/report-defect`, `/assess-debt`, `/grill-me`, `/document-agents`). Some hosts emit them as `SKILL.md` files; they are still workflow commands. | Procedure skill. |
+| **workflow command** | One of the human-invoked task workflows in [`commands/`](https://github.com/IkariMeister/advanced-harness/blob/e9fd911ffd5c64afb8b60239651fc6eaef918b3f/commands/README.md) (`/start-issue`, `/review-pr`, `/address-pr-feedback`, `/report-defect`, `/assess-debt`, `/grill-me`, `/document-agents`, `/pr-merged`). Some hosts emit them as `SKILL.md` files; they are still workflow commands. | Procedure skill. |
 | **procedure skill** | A reusable, host-neutral procedure (from canonical `skills/`, BH-045) that roles invoke, such as `documentation-impact` or a validation skill. It grants no permissions and makes no decisions. | Workflow command emitted as `SKILL.md`. |
 | **validation skill** | A procedure skill describing a reproducible check (tests, static analysis, builds) and where its evidence goes. It does not decide whether results are acceptable. | QA role. |
 
