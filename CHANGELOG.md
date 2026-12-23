@@ -6,6 +6,10 @@ version between releases.
 
 ## Unreleased
 
+### Added
+
+- `/pr-merged` workflow command for post-merge work (after the human merges a PR): External verifies the merge read-only and reports the remote head branch and linked issue without deleting or writing either; Lead runs the memory learning review and `MEMORY.md` pruning with the existing approval gates; Operator removes the task worktree and local branch only when they are clean and pushed, and preserves remote branches. Agents never merge, and arguments are never merge confirmation. Approved `AGENTS.md` promotions are not written after a merge: their full approved diff text goes verbatim to the cleanup report and a proposed follow-up issue or `/document-agents` run instead of a direct base-branch commit. Lead presents it to the human before Operator removes those entries from `MEMORY.md` as a separate, reported step. Existing installs receive the command through `harness:update`; a user-owned command or skill with the same name is treated as customized and handled by the existing preview and overwrite confirmation. See [PR merged](docs/task-workflows.md#pr-merged-post-merge-cleanup-and-learnings).
+
 ## v0.5.0 — 2026-12-18
 
 ### Fixed
