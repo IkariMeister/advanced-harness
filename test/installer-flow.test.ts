@@ -5,9 +5,107 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTempRoot } from './temp-directory.ts';
 import { runInstallerFlow } from '../src/installer-flow.ts';
-import { discoverReceiptChain } from '../src/receipt-lineage.ts';
-import { loadNativeDefinitions, nativeRoles, parseConfiguration } from '../src/native-installer.ts';
+import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, writePendingSuccessor } from '../src/receipt-lineage.ts';
+import { loadNativeDefinitions, nativeRoles, parseConfiguration, type NativeRole } from '../src/native-installer.ts';
+import type { PermissionRule, ReconciliationResult } from '../src/permission-reconciliation.ts';
+import { isOpenCodeGuardrailRule } from '../src/security-guardrails.ts';
 import type { HostAdapter } from '../src/host-registry.ts';
+
+const agentsDirectory = fileURLToPath(new URL('../agents/', import.meta.url));
+const nowLiveLine = (rule: PermissionRule) => `    ! now live: ${JSON.stringify(rule)} (not harness-owned; kept on uninstall)`;
+const snapshotFiles = (directory: string) => readdirSync(directory).sort().map(name => [name, readFileSync(join(directory, name), 'utf8')] as const);
+
+/**
+ * Installed state in which the lead's unowned native defaults sit ahead of an owned `* * deny`, followed by the owned
+ * no-ai-slop skill rule and guardrails. The install flow must relocate the deny and list the unowned rules as now live.
+ */
+function seedAppendedLeadDeny(root: string) {
+  const project = join(root, 'project'); mkdirSync(project);
+  const recovery = join(root, 'recovery'); mkdirSync(recovery);
+  const config = join(project, 'opencode.json');
+  const definitions = loadNativeDefinitions(agentsDirectory);
+  const normalize = (rule: PermissionRule): PermissionRule => ({ action: rule.action, resource: rule.resource, effect: rule.effect });
+  const defaults = (definitions.lead.permissions as PermissionRule[]).map(normalize);
+  const deny = defaults.find(rule => rule.action === '*' && rule.resource === '*' && rule.effect === 'deny')!;
+  const guardStart = defaults.findIndex(isOpenCodeGuardrailRule);
+  const noAiSlop = defaults.filter(rule => rule.action === 'skill' && rule.resource === 'harness-procedure-no-ai-slop');
+  const tail = [...noAiSlop, ...defaults.slice(guardStart).filter(rule => !noAiSlop.includes(rule))];
+  const unowned = defaults.slice(0, guardStart).filter(rule => rule !== deny && !noAiSlop.includes(rule));
+  const rulesFor = (target: NativeRole): PermissionRule[] => target === 'lead' ? [...unowned, deny, ...tail] : definitions[target].permissions as PermissionRule[];
+  const ownedFor = (target: NativeRole): PermissionRule[] => target === 'lead' ? [deny, ...tail] : definitions[target].permissions as PermissionRule[];
+  const plans = Object.fromEntries(nativeRoles.map(target => [target, {
+    rules: rulesFor(target),
+    provenance: ownedFor(target).map(rule => ({ rule, sources: [`native:${target}`] })),
+    preview: { additions: [], removals: [], retainedObsolete: [], order: rulesFor(target), conflicts: [] },
+  }])) as unknown as Record<NativeRole, ReconciliationResult>;
+  const installed = JSON.stringify({
+    agents: Object.fromEntries(nativeRoles.map(target => [target, {
+      description: definitions[target].description,
+      mode: definitions[target].mode,
+      model: 'custom/model#low',
+      system: definitions[target].system,
+      permissions: plans[target].rules,
+    }])),
+  }, null, 2);
+  const chain = discoverReceiptChain(recovery, config, 'opencode');
+  const pending = writePendingSuccessor(chain, createSuccessorReceipt(chain, undefined, installed, plans, undefined, { host: 'opencode' }));
+  writeFileSync(config, installed);
+  finalizeSuccessor(pending, installed);
+  return { project, recovery, config, installed, deny, unowned, tail };
+}
+
+/** Injected flow dependencies that record output and the Type install prompt in order, answering the given decision. */
+function relocationFlowDeps(root: string, recovery: string, decision: 'install' | 'cancel', events: string[]) {
+  return {
+    ask: async (question: string) => {
+      if (question.startsWith('Type install')) { events.push(`? ${question}`); return decision; }
+      if (question.includes(': model ID')) return 'custom/model';
+      if (question.includes(': reasoning variant')) return 'low';
+      if (question.startsWith('Install workflow slash commands')) return 'no';
+      if (/Replace|Make Lead|Also set/.test(question)) return 'no';
+      if (question.startsWith('Query the live OpenCode')) return 'no';
+      throw new Error(`Unexpected question: ${question}`);
+    },
+    output: (text: string) => events.push(text),
+    error: (text: string) => events.push(text),
+    home: root, recoveryDirectory: recovery,
+    verify: async () => ({ ok: true } as never), printReport: () => {},
+  };
+}
+
+test('install rerun on an appended lead * * deny lists the now-live rules before Type install, heals the order, and exits 0', async t => {
+  const root = makeTempRoot('harness-flow-relocate-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { project, recovery, config, deny, unowned, tail } = seedAppendedLeadDeny(root);
+  const events: string[] = [];
+  assert.equal(await runInstallerFlow({ scope: 'project', project }, relocationFlowDeps(root, recovery, 'install', events)), 0, events.join('\n'));
+  const prompt = events.findIndex(line => line.startsWith('? Type install'));
+  assert.ok(prompt > 0, events.join('\n'));
+  for (const rule of unowned.filter(rule => rule.effect !== 'deny')) {
+    const at = events.indexOf(nowLiveLine(rule));
+    assert.ok(at >= 0 && at < prompt, nowLiveLine(rule));
+  }
+  const saved = parseConfiguration(readFileSync(config, 'utf8'), config).agents as Record<string, { permissions: PermissionRule[] }>;
+  assert.deepEqual(saved.lead!.permissions, [deny, ...unowned, ...tail]);
+});
+
+test('install cancel at Type install lists the now-live rules and writes no configuration, receipt, or backup', async t => {
+  const root = makeTempRoot('harness-flow-relocate-cancel-');
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { project, recovery, config, installed, unowned } = seedAppendedLeadDeny(root);
+  const recoveryBefore = snapshotFiles(recovery);
+  const projectBefore = readdirSync(project).sort();
+  const events: string[] = [];
+  assert.equal(await runInstallerFlow({ scope: 'project', project }, relocationFlowDeps(root, recovery, 'cancel', events)), 0, events.join('\n'));
+  const prompt = events.findIndex(line => line.startsWith('? Type install'));
+  assert.ok(prompt > 0, events.join('\n'));
+  assert.ok(events.indexOf(nowLiveLine(unowned[0]!)) >= 0 && events.indexOf(nowLiveLine(unowned[0]!)) < prompt, nowLiveLine(unowned[0]!));
+  assert.ok(events.includes('Cancelled. No files were changed.'), events.join('\n'));
+  assert.equal(readFileSync(config, 'utf8'), installed);
+  assert.deepEqual(snapshotFiles(recovery), recoveryBefore);
+  assert.deepEqual(readdirSync(project).sort(), projectBefore);
+});
+
 
 test('injected production installer flow writes a fresh configuration and finalizes its receipt', async t => {
   const root = makeTempRoot('harness-flow-');

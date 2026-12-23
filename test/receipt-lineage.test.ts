@@ -53,6 +53,48 @@ test('two finalized successors retain original baseline, shared sources and acti
   assert.deepEqual(JSON.parse(saved!), { agents: { lead: { permissions: [user] } } });
 });
 
+test('a relocated misordered * * deny keeps the unowned default out of the owned set and restores it unowned', async t => {
+  const { directory, target } = fixture(t);
+  const readAllow: PermissionRule = { action: 'read', resource: '*', effect: 'allow' };
+  const deny: PermissionRule = { action: '*', resource: '*', effect: 'deny' };
+  const before = config([readAllow, deny]);
+  const initial = discoverReceiptChain(directory, target);
+  const firstPlan: ReconciliationResult = {
+    rules: [readAllow, deny],
+    provenance: [{ rule: deny, sources: ['native:lead'] }],
+    preview: { additions: [], removals: [], retainedObsolete: [], order: [readAllow, deny], conflicts: [] },
+  };
+  const pending = writePendingSuccessor(initial, createSuccessorReceipt(initial, undefined, before, { lead: firstPlan }));
+  writeFileSync(target, before); finalizeSuccessor(pending, before);
+
+  // Relocating the deny ahead of the unowned default is a successor that changes order, not ownership.
+  const snapshot = discoverReceiptChain(directory, target);
+  const options = receiptReconciliationOptions(snapshot);
+  const plan = reconcilePermissions({
+    existing: [readAllow, deny],
+    desired: [{ rule: deny, sources: ['native:lead'] }, { rule: readAllow, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+    ...options.permissions!.lead,
+  });
+  assert.deepEqual(plan.preview.conflicts, []);
+  assert.deepEqual(plan.rules, [deny, readAllow]);
+  assert.deepEqual(plan.preview.nowLive, [readAllow]);
+  const after = config([deny, readAllow]);
+  const next = writePendingSuccessor(snapshot, createSuccessorReceipt(snapshot, before, after, { lead: plan }));
+  writeFileSync(target, after); finalizeSuccessor(next, after);
+
+  // The successor validates, and only the deny is owned.
+  const head = readInstallationReceipt(next.path, target);
+  assert.equal(head.version, 2);
+  const leadEvidence = head.version === 2 ? head.permissions.find(p => p.path[1] === 'lead') : undefined;
+  assert.deepEqual(leadEvidence?.owned, [{ rule: deny, sources: ['native:lead'] }]);
+
+  // Uninstall removes the owned deny and gives back the unowned default.
+  const restore = planUninstall(head, after);
+  assert.deepEqual(restore.conflicts, []);
+  assert.deepEqual((parseConfiguration(restore.updated, target).agents as Record<string, { permissions?: PermissionRule[] }>).lead!.permissions, [readAllow]);
+});
+
 test('a superseded copy of a non-Claude receipt is not refused by the Claude Code superseded-copy check (#295 Minor 2)', async t => {
   const { directory, target } = fixture(t);
   const initial = discoverReceiptChain(directory, target);

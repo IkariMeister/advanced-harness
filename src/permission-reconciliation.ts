@@ -10,6 +10,8 @@ export interface ReconciliationPreview {
   retainedObsolete: AttributedRule[];
   order: PermissionRule[];
   conflicts: PermissionConflict[];
+  /** Earlier allow/ask rules that a relocated universal deny now follows again (owned or unowned). */
+  nowLive?: PermissionRule[];
 }
 export interface ReconciliationResult { rules: PermissionRule[]; provenance: AttributedRule[]; preview: ReconciliationPreview }
 export interface ReconcileOptions {
@@ -101,8 +103,11 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
   // A policy may change the effect of a rule only the retiring sources own, or relocate a
   // misordered universal deny default that shadows earlier non-deny rules. The old rule goes
   // first so nothing is checked against it, and the new one takes the ordinary addition path.
+  // Earlier non-deny rules shadowed by a relocated deny are recorded, so the ones native policy
+  // desires exactly may pass the relocation and become live (nowLive); all others still block.
   const isUniversalDeny = (rule: PermissionRule) => rule.action === '*' && rule.resource === '*' && rule.effect === 'deny';
   const rulesAfterRemovedUniversal = new Set<PermissionRule>();
+  const relocatedShadowed = new Set<PermissionRule>();
   for (const req of options.desired) {
     const matches = rules.filter(r => identity(r) === identity(req.rule));
     const old = matches[0];
@@ -111,6 +116,7 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
     if (old.effect === req.rule.effect && !misorderedUniversalDeny) continue;
     if (!prior.some(p => same(p.rule, old)) || owned.get(identity(old))?.size !== 0) continue;
     const oldIndex = rules.indexOf(old);
+    if (misorderedUniversalDeny) for (const earlier of rules.slice(0, oldIndex)) if (earlier.effect !== 'deny') relocatedShadowed.add(earlier);
     if (old.action === '*' && old.resource === '*') {
       for (const trailing of rules.slice(oldIndex + 1)) rulesAfterRemovedUniversal.add(trailing);
     }
@@ -142,10 +148,13 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
       if (owned.get(identity(r))?.size) return 'retained';
       return 'obsolete';
     };
+    // Only an unowned, non-guardrail, non-required rule that native policy desires exactly may pass a relocated deny.
+    const isNativeDesired = (r: PermissionRule) => options.desired.some(d => same(d.rule, r) && d.sources.length > 0 && d.sources.every(s => s.startsWith('native:')));
+    const isRelocatedNativeMatch = (r: PermissionRule) => relocatedShadowed.has(r) && !owned.has(identity(r)) && !requiredDenial(r) && !isOpenCodeGuardrailRule(r) && isNativeDesired(r);
     const isUniversalDenyFallback = (index: number, r: PermissionRule) =>
       isUniversalDeny(req.rule) &&
       (r.action !== '*' || r.resource !== '*') &&
-      ((options.desired.some(d => same(d.rule, r)) && owned.has(identity(r))) || rulesAfterRemovedUniversal.has(r)) &&
+      ((options.desired.some(d => same(d.rule, r)) && owned.has(identity(r))) || rulesAfterRemovedUniversal.has(r) || isRelocatedNativeMatch(r)) &&
       !rules.slice(0, index).some(earlier => earlier.effect === 'deny' && overlap(earlier, r) !== false);
     const isFallbackFor = (index: number, r: PermissionRule) =>
       isUniversalDenyFallback(index, r) ||
@@ -212,5 +221,17 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
   // Conflicts are transactional: no partially applicable plan escapes to writers.
   if (conflicts.length) return { rules: options.existing.map(r => ({ ...r })), provenance: prior.map(p => ({ rule: { ...p.rule }, sources: [...p.sources] })), preview: { additions: [], removals: [], retainedObsolete: [], order: [...options.existing], conflicts } };
   const provenance = rules.filter(r => owned.has(identity(r))).map(rule => ({ rule: { ...rule }, sources: [...owned.get(identity(rule))!].sort() }));
-  return { rules, provenance, preview: { additions, removals, retainedObsolete, order: [...rules], conflicts } };
+  // Earlier shadowed rules that now follow the final universal deny are live again, whether owned or unowned.
+  let denyIndex = -1;
+  rules.forEach((rule, index) => { if (isUniversalDeny(rule)) denyIndex = index; });
+  const nowLive = rules.flatMap((rule, index) => index > denyIndex && relocatedShadowed.has(rule) ? [{ ...rule }] : []);
+  return { rules, provenance, preview: { additions, removals, retainedObsolete, order: [...rules], conflicts, ...(nowLive.length ? { nowLive } : {}) } };
+}
+
+/** Preview lines for rules a relocated `* * deny` made live, shared by install and update output. */
+export function nowLiveLines(plan: Pick<ReconciliationResult, 'preview' | 'provenance'> | undefined): string[] {
+  return (plan?.preview.nowLive ?? []).map(rule => {
+    const owned = (plan?.provenance ?? []).some(entry => entry.rule.action === rule.action && entry.rule.resource === rule.resource && entry.rule.effect === rule.effect);
+    return `    ! now live: ${JSON.stringify(rule)} (${owned ? 'harness-owned' : 'not harness-owned; kept on uninstall'})`;
+  });
 }
