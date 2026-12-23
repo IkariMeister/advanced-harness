@@ -33,7 +33,7 @@ import {
 import { checkRemoteHead, checkRemoteReleaseTag, compareInstalledAndSource, detectReleaseTag, readSourceVersion, toVersionStamp, type Runner } from './harness-version.ts';
 import { planUpdate, type UpdatePlan } from './update-planner.ts';
 import { isPreviousNpmPreflightRule } from './role-definitions.ts';
-import type { PermissionRule, ReconciliationResult } from './permission-reconciliation.ts';
+import { nowLiveLines, type PermissionRule, type ReconciliationResult } from './permission-reconciliation.ts';
 import { applyLegacyPermissionMigration, planLegacyPermissionMigration } from './legacy-permission-migration.ts';
 import {
   applyOpenCodeCommandDeployment,
@@ -471,6 +471,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
           else output(`    ! reordered: ${rule.action} ${rule.resource} (${rule.effect}) moved to restore precedence (may re-enable earlier allow/ask rules shadowed by this deny)`);
         }
       }
+      for (const line of nowLiveLines(p)) output(line);
     }
   }
 
