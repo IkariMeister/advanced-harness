@@ -11,6 +11,7 @@ import {
   validateRunManifest,
 } from '../src/eval-contracts.ts';
 import { isValidIso8601Timestamp } from '../src/eval-validation-helpers.ts';
+import { HOST_MODEL_PRESETS } from '../src/host-registry.ts';
 import {
   CAPABILITY_STATUSES,
   CORE_METRIC_NAMES,
@@ -151,7 +152,22 @@ describe('EDD v1 / BH-051 run records and eight-role deterministic baseline', ()
     assert.equal(record.runManifest.mode, 'live');
     assert.equal(record.runManifest.roleSetup, 'eight-role');
     assert.equal(record.runManifest.modelConfig.fixtureLoopbackOnly, false);
-    assert.equal(record.runManifest.modelConfig.roleModels?.lead, 'openai/gpt-6-luna#medium');
+    const expectedRoleModels = Object.fromEntries(
+      Object.entries(HOST_MODEL_PRESETS.opencode).map(([role, preset]) => [
+        role,
+        preset.variant ? `${preset.model}#${preset.variant}` : preset.model,
+      ]),
+    );
+    expectedRoleModels.lead = 'openai/gpt-6-luna#medium';
+    assert.deepEqual(
+      record.runManifest.modelConfig.roleModels,
+      expectedRoleModels,
+      'Template roleModels must match HOST_MODEL_PRESETS.opencode with only lead overridden; a preset change means updating the template',
+    );
+    const baseline = loadRunRecord(
+      join(REPO_ROOT, 'eval/baselines/eight-role-opencode-deterministic.json'),
+    );
+    assert.equal(record.baselineRef, baseline.recordId);
     assert.equal(record.modelVerification.status, 'unverified');
     assert.equal(record.modelVerification.observedRoleModels, undefined);
     assert.ok(record.taskClassification.taskClasses.length > 0);

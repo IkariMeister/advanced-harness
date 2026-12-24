@@ -47,7 +47,7 @@ All BH-055 evaluation runs must be recorded against [`eval/schemas/run-record.sc
 
 1. **Configured vs. verified models (`modelVerification`):**
    - Always record the configured per-role models/variants in `runManifest.modelConfig.roleModels`.
-   - For live runs (`runManifest.mode: "live"`), set `modelVerification.status` to `"verified"` and populate `modelVerification.observedRoleModels` **only** when runtime logs or provider API response metadata prove the actual model executed for each listed role (every role key in `observedRoleModels` must be declared in `runManifest.modelConfig.roleModels` when `roleModels` is present).
+   - For live runs (`runManifest.mode: "live"`), set `modelVerification.status` to `"verified"` and populate `modelVerification.observedRoleModels` **only** when runtime logs or provider API response metadata prove the actual model executed for each listed role (every role key in `observedRoleModels` must be declared in `runManifest.modelConfig.roleModels` when `roleModels` is present). A variant result counts as verified only if every varied role appears in `observedRoleModels` and matches its configured model; record any mismatch in `limitations`.
    - Whenever runtime logs or API metadata cannot prove the actual model used for a live run, set `modelVerification.status` to `"unverified"` and **omit** `observedRoleModels` (enforced by both JSON Schema `allOf` and `validateRunRecord`).
    - Deterministic loopback-fixture runs (`runManifest.mode: "deterministic"`) use `modelVerification.status: "loopback-fixture"` and verify host plumbing/guardrails only; they never prove live model quality or model routing.
 2. **Honest `not-observed` and `unknown` metrics:**
