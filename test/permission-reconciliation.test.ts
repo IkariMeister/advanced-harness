@@ -777,6 +777,26 @@ test('an integration-owned rule ahead of a misordered * * deny blocks the reloca
   assert.equal(plan.preview.nowLive, undefined);
 });
 
+test('an unowned rule desired from both a native and an integration source does not pass a misordered * * deny relocation', () => {
+  const universalDeny = r('*', '*', 'deny');
+  const readAllow = r('read', '*', 'allow');
+  const plan = reconcilePermissions({
+    existing: [readAllow, universalDeny],
+    prior: [{ rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [readAllow, universalDeny],
+    desired: [
+      { rule: universalDeny, sources: ['native:lead'] },
+      { rule: readAllow, sources: ['native:lead'] },
+      { rule: readAllow, sources: ['integration:gh'] },
+    ],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(plan.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable unowned rule read *.'), JSON.stringify(plan.preview.conflicts));
+  assert.deepEqual(plan.rules, [readAllow, universalDeny]);
+  assert.equal(plan.preview.nowLive, undefined);
+  assert.deepEqual(plan.provenance, [{ rule: universalDeny, sources: ['native:lead'] }]);
+});
+
 test('a duplicated unowned native rule ahead of a misordered * * deny blocks with an identity conflict', () => {
   const universalDeny = r('*', '*', 'deny');
   const readAllow = r('read', '*', 'allow');
