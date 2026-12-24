@@ -8,7 +8,7 @@ version between releases.
 
 ### Fixed
 
-- `harness:update` and a rerun of `harness:install` can relocate an installer-owned, misordered `* *` deny ahead of earlier unowned `allow`/`ask` rules that exactly match a current native role rule (#334). Unowned matches stay unowned and are kept on uninstall. A matching rule the receipt owns stays owned and is listed as `(harness-owned)`. The preview lists each one as `! now live` before the typed confirmation. Other unowned rules, duplicates, identity conflicts, integration-owned rules, and deny-shadowed rules still block with no writes, and placing a new `* *` deny or an ask-to-deny transition still blocks on unowned exact native matches. Upgrade: run `npm run harness:update` (or a rerun of `npm run harness:install`) for each OpenCode install.
+- `harness:update` and a rerun of `harness:install` can relocate an installer-owned, misordered `* *` deny ahead of earlier unowned `allow`/`ask` rules that exactly match a current native role rule (#334). Unowned matches stay unowned and are kept on uninstall. A matching rule the receipt owns stays owned and is listed as `(harness-owned)`. The preview lists each one as `! now live` before the typed confirmation. Other unowned rules, duplicates, identity conflicts, non-matching integration-owned rules, and deny-shadowed rules still block with no writes, and placing a new `* *` deny or an ask-to-deny transition still blocks on unowned exact native matches. Upgrade: run `npm run harness:update` (or a rerun of `npm run harness:install`) for each OpenCode install.
 
 ## v0.5.1 — 2026-12-21
 
