@@ -10,6 +10,7 @@ import { loadNativeDefinitions, nativeRoles, parseConfiguration, type NativeRole
 import type { PermissionRule, ReconciliationResult } from '../src/permission-reconciliation.ts';
 import { isOpenCodeGuardrailRule } from '../src/security-guardrails.ts';
 import type { HostAdapter } from '../src/host-registry.ts';
+import { readInstallationReceipt } from '../src/installation-receipt.ts';
 
 const agentsDirectory = fileURLToPath(new URL('../agents/', import.meta.url));
 const nowLiveLine = (rule: PermissionRule) => `    ! now live: ${JSON.stringify(rule)} (not harness-owned; kept on uninstall)`;
@@ -87,6 +88,10 @@ test('install rerun on an appended lead * * deny lists the now-live rules before
   }
   const saved = parseConfiguration(readFileSync(config, 'utf8'), config).agents as Record<string, { permissions: PermissionRule[] }>;
   assert.deepEqual(saved.lead!.permissions, [deny, ...unowned, ...tail]);
+  // Owned set: the seeded lead receipt owns the deny and every tail rule (no-ai-slop and guardrails); unowned defaults stay unowned.
+  const head = readInstallationReceipt(join(recovery, discoverReceiptChain(recovery, config, 'opencode').head!.file), config);
+  const evidence = head.version === 2 ? head.permissions.find(p => p.path[1] === 'lead') : undefined;
+  assert.deepEqual(evidence?.owned, [deny, ...tail].map(rule => ({ rule, sources: ['native:lead'] })));
 });
 
 test('install cancel at Type install lists the now-live rules and writes no configuration, receipt, or backup', async t => {

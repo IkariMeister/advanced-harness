@@ -149,7 +149,10 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
       return 'obsolete';
     };
     // Only an unowned, non-guardrail, non-required rule that native policy desires exactly may pass a relocated deny.
-    const isNativeDesired = (r: PermissionRule) => options.desired.some(d => same(d.rule, r) && d.sources.length > 0 && d.sources.every(s => s.startsWith('native:')));
+    const isNativeDesired = (r: PermissionRule) => {
+      const matching = options.desired.filter(d => same(d.rule, r));
+      return matching.length > 0 && matching.every(d => d.sources.length > 0 && d.sources.every(s => s.startsWith('native:')));
+    };
     const isRelocatedNativeMatch = (r: PermissionRule) => relocatedShadowed.has(r) && !owned.has(identity(r)) && !requiredDenial(r) && !isOpenCodeGuardrailRule(r) && isNativeDesired(r);
     const isUniversalDenyFallback = (index: number, r: PermissionRule) =>
       isUniversalDeny(req.rule) &&
@@ -224,7 +227,7 @@ export function reconcilePermissions(options: ReconcileOptions): ReconciliationR
   // Earlier shadowed rules that now follow the final universal deny are live again, whether owned or unowned.
   let denyIndex = -1;
   rules.forEach((rule, index) => { if (isUniversalDeny(rule)) denyIndex = index; });
-  const nowLive = rules.flatMap((rule, index) => index > denyIndex && relocatedShadowed.has(rule) ? [{ ...rule }] : []);
+  const nowLive = rules.flatMap((rule, index) => denyIndex >= 0 && index > denyIndex && relocatedShadowed.has(rule) ? [{ ...rule }] : []);
   return { rules, provenance, preview: { additions, removals, retainedObsolete, order: [...rules], conflicts, ...(nowLive.length ? { nowLive } : {}) } };
 }
 
