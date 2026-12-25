@@ -359,8 +359,9 @@ test('pr-merged verifies the human-confirmed merge, reviews learnings, and clean
   for (const phrase of [
     /promote, keep in memory, discard, or "Apply only to me"/,
     /stale after 20 tasks unused since last confirmed or applied/,
-    /tri-state evidence \(yes, no, or unknown\); unknown or error is never proposed/,
-    /reviewed-keep/,
+    /tri-state evidence \(`exists`, `missing`, or `unknown`\); only a verified `missing` supports proposing that reference as obsolete, and `unknown` or an error is never proposed/,
+    /Keeping a non-stale candidate marks the entry with the visible `reviewed-keep` marker and evidence key/,
+    /Keeping a stale candidate adds no `reviewed-keep` marker: it restarts the entry's `last-used-task` at the current task count/,
     /capped at 5 tags per entry with oldest-first eviction/,
     /Multi-file writes are ordered and not atomic across files/,
     /partial failure reports the completed writes, the failed step, and the cause/,
@@ -388,6 +389,30 @@ test('pr-merged verifies the human-confirmed merge, reviews learnings, and clean
   assert.ok(taskWorkflows.includes(exactPromotionRule), 'task workflow docs carry the exact promotion and entry-removal wording');
   assert.ok(taskWorkflows.includes('the full approved diff text of each `AGENTS.md` promotion; the worktree and branch removal result;'), 'task workflow outputs carry the full promotion diff text');
   assert.ok(taskWorkflows.includes(exactDirtyStop), 'task workflow docs carry the exact dirty-tree stop wording');
+  // Deferred post-merge promotions and stale-keep semantics must match across role contracts and workflow docs.
+  const normalizeWhitespace = (text: string) => text.replace(/\s+/g, ' ');
+  const leadContract = normalizeWhitespace(await readFile(new URL('../agents/lead.md', import.meta.url), 'utf8'));
+  const operatorContract = normalizeWhitespace(await readFile(new URL('../agents/operator.md', import.meta.url), 'utf8'));
+  const nativeWorkflow = normalizeWhitespace(await readFile(new URL('../docs/opencode-native-workflow.md', import.meta.url), 'utf8'));
+  for (const phrase of [
+    'Deferred post-merge promotions',
+    'is not passed to the ordered apply and `AGENTS.md` is not written',
+    'unchanged since the apply finished',
+    'as a separate reported step',
+  ]) {
+    assert.ok(leadContract.includes(phrase), `lead contract carries: ${phrase}`);
+    assert.ok(operatorContract.includes(phrase), `operator contract carries: ${phrase}`);
+  }
+  assert.ok(leadContract.includes('The ordering rules above apply to every other promotion.'), 'lead contract keeps ordinary ordering');
+  assert.ok(operatorContract.includes('Ordinary promotions keep the ordering above.'), 'operator contract keeps ordinary ordering');
+  for (const phrase of ['is not passed to the ordered apply and is not written', 'unchanged since the apply finished', 'removes those entries as a separate reported step']) {
+    assert.ok(nativeWorkflow.includes(phrase), `native workflow doc carries: ${phrase}`);
+  }
+  assert.ok(leadContract.includes('kept stale candidates add no reviewed-keep marker'), 'lead contract: stale keep adds no marker');
+  assert.ok(operatorContract.includes('for stale candidates add no reviewed-keep marker'), 'operator contract: stale keep adds no marker');
+  assert.ok(nativeWorkflow.includes('a kept stale candidate adds no marker'), 'native workflow doc: stale keep adds no marker');
+  assert.ok(taskWorkflows.includes('A kept stale candidate adds no `reviewed-keep` marker; it restarts its `last-used-task` at the current task count'), 'task workflow docs: stale keep adds no marker');
+  assert.ok(taskWorkflows.includes('A kept non-stale candidate is not re-proposed without a new reason or tag eviction'), 'task workflow docs: non-stale keep keeps the marker rule');
   const opencodeBody = (await readFile(new URL('pr-merged.md', root), 'utf8')).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
   assert.ok(canonical.includes(exactCleanupReportClause) && opencodeBody.includes(exactCleanupReportClause), 'generated command carries the full promotion diff text clause');
   assert.match(canonical, /Agents never merge a pull request, and this command does not merge/);

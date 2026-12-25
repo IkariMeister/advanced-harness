@@ -173,10 +173,12 @@ place where learning review and `MEMORY.md` pruning are defined for this workflo
      before the `MEMORY.md` removal and keep markers, verifying file baselines and the plan hash. Each file write is lock-serialized with an atomic temp-file rename. A
      partial failure reports the completed writes, the failed step, and the cause, so the human
      can decide recovery, such as re-planning from the updated baselines.
-   - On approved promotion or discard, the entry leaves `MEMORY.md`. A kept entry is marked with
-     the visible `reviewed-keep` marker and evidence key, capped at 5 tags per entry with
-     oldest-first eviction, so an evicted tag's candidate can be re-proposed. A kept candidate is
-     not re-proposed without a new reason or tag eviction.
+   - On approved promotion or discard, the entry leaves `MEMORY.md`. A kept non-stale entry is
+     marked with the visible `reviewed-keep` marker and evidence key, capped at 5 tags per entry
+     with oldest-first eviction, so an evicted tag's candidate can be re-proposed. A kept non-stale
+     candidate is not re-proposed without a new reason or tag eviction. A kept stale candidate adds
+     no `reviewed-keep` marker; it restarts its `last-used-task` at the current task count and is
+     not re-proposed until another 20 unused tasks pass.
    - `AGENTS.personal.md` and `MEMORY.md` changes stay local. Promotions to `AGENTS.md` are never
      committed directly to the base branch after a merge. After a merge, an approved `AGENTS.md`
      promotion is not passed to the ordered apply and is not written by this command: its approved
