@@ -4,7 +4,7 @@ import test from 'node:test';
 import { extractReviewRubric, loadWorkflowCommand } from '../src/workflow-commands.ts';
 
 const root = new URL('../.opencode/commands/', import.meta.url);
-const commands = ['start-issue', 'review-pr', 'address-pr-feedback', 'report-defect', 'assess-debt', 'grill-me', 'document-agents'];
+const commands = ['start-issue', 'review-pr', 'address-pr-feedback', 'report-defect', 'assess-debt', 'grill-me', 'document-agents', 'pr-merged'];
 
 // Extracts one block: from the line matching `anchor` through the line before the next blank line,
 // the next list item, or (when given) the first line after the anchor matching `stop`, with all
@@ -325,8 +325,103 @@ test('BH-012: workflow commands reflect non-blocking worktrees, shared memory an
   assert.match(startIssue, /Never write memory automatically/);
   assert.match(startIssue, /Preserve existing worktrees and unrelated changes/);
   assert.match(startIssue, /ask only on missing, invalid or conflicting settings, collisions, or unsafe state/);
-  assert.match(startIssue, /evaluate candidate memory learnings once for approved consolidation into `AGENTS\.md`|approve (?:the|any) resulting diff before publication/);
-  assert.match(startIssue, /approve (?:the|any) resulting diff before publication, rejecting secrets and operational paths/);
+  // Learning review and MEMORY.md pruning moved from start-issue into /pr-merged (see the pr-merged tests below).
+  assert.match(startIssue, /run `\/pr-merged` for merge verification, learning review, and safe cleanup/);
+  const prMerged = await readFile(new URL('pr-merged.md', root), 'utf8');
+  assert.match(prMerged, /Evaluate candidate memory learnings once for approved consolidation into `AGENTS\.md`/);
+  assert.match(prMerged, /Approve any resulting diff before publication, rejecting secrets and operational paths/);
+});
+
+test('pr-merged verifies the human-confirmed merge, reviews learnings, and cleans up only when safe', async () => {
+  const canonical = await readFile(new URL('../commands/pr-merged.md', import.meta.url), 'utf8');
+  const generated = await readFile(new URL('pr-merged.md', root), 'utf8');
+  const body = (text: string) => text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
+  assert.equal(body(generated), body(canonical), 'generated body matches the canonical source');
+  assert.ok(canonical.startsWith('---\nschemaVersion: 1\n'), 'canonical source has schema metadata');
+  assert.equal(body(canonical).split('\n')[0], 'PR merged: $ARGUMENTS', 'body starts with the full-mode placeholder');
+  // Arguments are context only: not authorization and not merge confirmation.
+  assert.match(canonical, /arguments[^.]*not authorization and not merge confirmation/i);
+  assert.match(canonical, /A bare number such as `#123` does not identify a GitHub repository, so never guess/);
+  // Keep the start-issue wording in sync: Lead still never merges and start-issue defers learning review to /pr-merged.
+  assert.match(await readFile(new URL('start-issue.md', root), 'utf8'), /Never merge\. After the human merges, run `\/pr-merged`/);
+  assert.match(canonical, /if the PR is not given or its identity is ambiguous, Lead asks the human/i);
+  // Explicit human merge confirmation is required; a detected merge is not enough.
+  assert.match(canonical, /Lead asks the human to explicitly confirm that the PR has been merged/);
+  assert.match(canonical, /Only that explicit confirmation triggers verification and authorizes the safe cleanup/);
+  assert.match(canonical, /A merge that Lead or External merely detects, or a merged status shown by a tool, does not count/);
+  // External verification is read-only and reports, never repeats writes.
+  assert.match(canonical, /External verifies the remote state read-only/);
+  assert.match(canonical, /does not infer a squash or rebase merge from local ancestry/);
+  assert.match(canonical, /reports whether the remote head branch still exists and never deletes it/);
+  assert.match(canonical, /does not repeat either write/);
+  assert.match(canonical, /never repeats a write/);
+  // Learning review keeps the approved gates and multi-file write rules.
+  for (const phrase of [
+    /promote, keep in memory, discard, or "Apply only to me"/,
+    /stale after 20 tasks unused since last confirmed or applied/,
+    /tri-state evidence \(`exists`, `missing`, or `unknown`\); only a verified `missing` supports proposing that reference as obsolete, and `unknown` or an error is never proposed/,
+    /Keeping a non-stale candidate marks the entry with the visible `reviewed-keep` marker and evidence key/,
+    /Keeping a stale candidate adds no `reviewed-keep` marker: it restarts the entry's `last-used-task` at the current task count/,
+    /capped at 5 tags per entry with oldest-first eviction/,
+    /Multi-file writes are ordered and not atomic across files/,
+    /partial failure reports the completed writes, the failed step, and the cause/,
+    /Memory writes need separate explicit authorization; never write memory automatically/,
+    /rejecting secrets and operational paths/,
+    /never committed directly to the base branch after a merge/,
+    /`AGENTS\.personal\.md` and `MEMORY\.md` changes stay local/,
+  ]) assert.match(canonical, phrase);
+  // Cleanup is safety-gated and preserves remote branches and unrelated work.
+  assert.match(canonical, /Operator checks the task worktree and local branch read-only for uncommitted changes/);
+  assert.match(canonical, /removes the task worktree and the local feature branch only if every check is clean/);
+  assert.match(canonical, /The remote branch is preserved/);
+  assert.match(canonical, /If anything is dirty, unpushed, or uncertain, Operator stops and Lead asks the human; nothing is removed/);
+  // Exact resolved wording (F4): any drift in the promotion/entry-removal rule or the dirty-tree stop must fail.
+  const exactMultiFileRule = 'Multi-file writes are ordered and not atomic across files: `AGENTS.personal.md` is written before the `MEMORY.md` removal and keep markers, verifying file baselines and the plan hash.';
+  const exactPromotionRule = 'Promotions to `AGENTS.md` are never committed directly to the base branch after a merge. After a merge, an approved `AGENTS.md` promotion is not passed to the ordered apply and is not written by this command: its approved diff text is recorded in the cleanup report and handed to a proposed follow-up issue or a `/document-agents` run for separate human approval. The cleanup report must include the full approved diff text verbatim for each such promotion. After the ordered apply completes without a partial failure, Operator removes each such promoted entry from `MEMORY.md` as a separate step outside the apply\'s plan-hash check. Operator removes the entry from `MEMORY.md` only after Lead has presented that text to the human; the final cleanup report also carries it. Before that removal, Operator verifies that `MEMORY.md` is unchanged since the ordered apply finished, and stops to ask the human if it changed, if the presentation has not happened, or if the apply reported a partial failure. The cleanup report explicitly lists each entry removed this way.';
+  const exactCleanupReportClause = 'each learning decision and any memory or instruction write with its partial-failure receipt if one occurred, the full approved diff text of each `AGENTS.md` promotion, the worktree and branch removal result,';
+  const exactDirtyStop = 'If anything is dirty, unpushed, or uncertain, Operator stops and Lead asks the human; nothing is removed.';
+  assert.ok(canonical.includes(exactMultiFileRule), 'canonical multi-file ordering wording is exact');
+  assert.ok(canonical.includes(exactPromotionRule), 'canonical promotion and entry-removal wording is exact');
+  assert.ok(canonical.includes(exactCleanupReportClause), 'canonical cleanup report carries the full promotion diff text');
+  assert.ok(canonical.includes(exactDirtyStop), 'canonical dirty-tree stop wording is exact');
+  const taskWorkflows = (await readFile(new URL('../docs/task-workflows.md', import.meta.url), 'utf8')).replace(/\s+/g, ' ');
+  assert.ok(taskWorkflows.includes(exactMultiFileRule), 'task workflow docs carry the exact multi-file ordering wording');
+  assert.ok(taskWorkflows.includes(exactPromotionRule), 'task workflow docs carry the exact promotion and entry-removal wording');
+  assert.ok(taskWorkflows.includes('the full approved diff text of each `AGENTS.md` promotion; the worktree and branch removal result;'), 'task workflow outputs carry the full promotion diff text');
+  assert.ok(taskWorkflows.includes(exactDirtyStop), 'task workflow docs carry the exact dirty-tree stop wording');
+  // Deferred post-merge promotions and stale-keep semantics must match across role contracts and workflow docs.
+  const normalizeWhitespace = (text: string) => text.replace(/\s+/g, ' ');
+  const leadContract = normalizeWhitespace(await readFile(new URL('../agents/lead.md', import.meta.url), 'utf8'));
+  const operatorContract = normalizeWhitespace(await readFile(new URL('../agents/operator.md', import.meta.url), 'utf8'));
+  const nativeWorkflow = normalizeWhitespace(await readFile(new URL('../docs/opencode-native-workflow.md', import.meta.url), 'utf8'));
+  for (const phrase of [
+    'Deferred post-merge promotions',
+    'is not passed to the ordered apply and `AGENTS.md` is not written',
+    'unchanged since the apply finished',
+    'as a separate reported step',
+  ]) {
+    assert.ok(leadContract.includes(phrase), `lead contract carries: ${phrase}`);
+    assert.ok(operatorContract.includes(phrase), `operator contract carries: ${phrase}`);
+  }
+  assert.ok(leadContract.includes('The ordering rules above apply to every other promotion.'), 'lead contract keeps ordinary ordering');
+  assert.ok(operatorContract.includes('Ordinary promotions keep the ordering above.'), 'operator contract keeps ordinary ordering');
+  for (const phrase of ['is not passed to the ordered apply and is not written', 'unchanged since the apply finished', 'removes those entries as a separate reported step']) {
+    assert.ok(nativeWorkflow.includes(phrase), `native workflow doc carries: ${phrase}`);
+  }
+  assert.ok(leadContract.includes('kept stale candidates add no reviewed-keep marker'), 'lead contract: stale keep adds no marker');
+  assert.ok(operatorContract.includes('for stale candidates add no reviewed-keep marker'), 'operator contract: stale keep adds no marker');
+  assert.ok(nativeWorkflow.includes('a kept stale candidate adds no marker'), 'native workflow doc: stale keep adds no marker');
+  assert.ok(taskWorkflows.includes('A kept stale candidate adds no `reviewed-keep` marker; it restarts its `last-used-task` at the current task count'), 'task workflow docs: stale keep adds no marker');
+  assert.ok(taskWorkflows.includes('A kept non-stale candidate is not re-proposed without a new reason or tag eviction'), 'task workflow docs: non-stale keep keeps the marker rule');
+  const opencodeBody = (await readFile(new URL('pr-merged.md', root), 'utf8')).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
+  assert.ok(canonical.includes(exactCleanupReportClause) && opencodeBody.includes(exactCleanupReportClause), 'generated command carries the full promotion diff text clause');
+  assert.match(canonical, /Agents never merge a pull request, and this command does not merge/);
+  // Standard interruption handling and a closing cleanup report.
+  assert.match(canonical, /On interruption or context loss, preserve existing local and remote state untouched/);
+  assert.match(canonical, /record verified completion without repeating the write/);
+  assert.match(canonical, /End with a cleanup report/);
+  assert.doesNotMatch(canonical, /```|<\s*shell\b/i, 'no shell blocks');
+  assert.equal(canonical.match(/\$ARGUMENTS|\$[1-9]\d*/g)?.length, 1, 'exactly one placeholder');
 });
 
 test('BH-035: workflow commands reflect bounded delegation and 4-state status contract', async () => {
