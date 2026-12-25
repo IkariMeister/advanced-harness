@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { dirname, join, relative, resolve } from 'node:path';
 import { compileCodexAgent, compileCodexMergeRule, diagnoseCodex, diagnoseCodexPreflightRuntime, encodeCodexYamlScalar, installCodex, validateCodexToml } from '../src/codex-adapter.ts';
+import { compileCodexHostNotes } from '../src/codex-role-processes.ts';
 import { parseDocument } from 'yaml';
 import { runInstallerFlow } from '../src/installer-flow.ts';
 import { runUpdateFlow } from '../src/update-cli-flow.ts';
@@ -68,6 +69,16 @@ test('Codex agent serializes only supported explicit role fields and validates T
   assert.throws(() => validateCodexToml('"unterminated = 1'));
   assert.match(compileCodexMergeRule(), /decision = "forbidden"/);
   assert.match(compileCodexMergeRule(), /indirect\/API routes are not blocked/);
+});
+
+test('Codex Implementer host notes permit approved linked-worktree edits and reserve decision status for blockers', () => {
+  const notes = compileCodexHostNotes('implementer', { sandbox: 'workspace-write', network: false, mcp: false, shell: 'scoped' });
+  assert.match(notes, /If that authorization is missing, or a real blocker prevents the approved task, stop and report "Needs your decision"/);
+  assert.match(notes, /if the approved task requires prohibited delegation/);
+  assert.match(notes, /perform the approved edits and required checks inside the authorized linked worktree/);
+  assert.match(notes, /Never launch other roles/);
+  assert.match(notes, /workspace-write/);
+  assert.match(notes, /No git or gh/);
 });
 
 test('Codex canonical merge block is added despite unowned lookalikes and replaces owned blocks', async () => {
