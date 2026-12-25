@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { reconcilePermissions, type PermissionRule } from "../src/permission-reconciliation.ts";
+import { nowLiveLines, reconcilePermissions, type PermissionRule } from "../src/permission-reconciliation.ts";
 import { isOpenCodeGuardrailRule, openCodeGuardrailRules } from "../src/security-guardrails.ts";
 const r = (action: string, resource: string, effect: PermissionRule["effect"]): PermissionRule => ({ action, resource, effect });
 
@@ -592,7 +592,7 @@ test('retained * * ask ahead of * * deny, coincidental unowned match, trailing d
   assert.deepEqual(withEarlierAsk.preview.removals, []);
   assert.deepEqual(withEarlierAsk.rules, [universalAsk, universalDeny]);
 
-  // 2. Coincidental unowned match ahead of misordered * * deny fails closed with last-match
+  // 2. Unowned native default ahead of misordered * * deny is relocated ahead of it and reported as now live, never owned
   const coincidental = reconcilePermissions({
     existing: [readAllow, universalDeny],
     prior: [{ rule: universalDeny, sources: ['native:lead'] }],
@@ -600,8 +600,10 @@ test('retained * * ask ahead of * * deny, coincidental unowned match, trailing d
     desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: readAllow, sources: ['native:lead'] }],
     retiringSources: ['native:lead'],
   });
-  assert.ok(coincidental.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable unowned rule read *.'));
-  assert.deepEqual(coincidental.rules, [readAllow, universalDeny]);
+  assert.deepEqual(coincidental.preview.conflicts, []);
+  assert.deepEqual(coincidental.rules, [universalDeny, readAllow]);
+  assert.deepEqual(coincidental.preview.nowLive, [readAllow]);
+  assert.deepEqual(coincidental.provenance, [{ rule: universalDeny, sources: ['native:lead'] }]);
 
   // 3. Trailing rule overlapped by an earlier deny fails closed with last-match
   const earlierDeny = r('shell', 'gh pr merge *', 'deny');
@@ -630,4 +632,198 @@ test('retained * * ask ahead of * * deny, coincidental unowned match, trailing d
   });
   assert.ok(duplicateDeny.preview.conflicts.length > 0);
   assert.deepEqual(duplicateDeny.rules, [readAllow, universalDeny, universalDeny]);
+});
+
+test('misordered * * deny relocation passes only exact native-desired unowned rules and reports them as now live', () => {
+  const universalDeny = r('*', '*', 'deny');
+  const universalAsk = r('*', '*', 'ask');
+  const readAllow = r('read', '*', 'allow');
+  const shellFoo = r('shell', 'foo', 'allow');
+  const relocate = (existing: PermissionRule[], desired: { rule: PermissionRule; sources: string[] }[], previousOrder = existing) => reconcilePermissions({
+    existing,
+    prior: [{ rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder,
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }, ...desired],
+    retiringSources: ['native:lead'],
+  });
+
+  // Unowned default may pass, but an unowned custom rule ahead of the deny still blocks.
+  const customBlocks = relocate([readAllow, shellFoo, universalDeny], [{ rule: readAllow, sources: ['native:lead'] }]);
+  assert.ok(customBlocks.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable unowned rule shell foo.'));
+  assert.deepEqual(customBlocks.rules, [readAllow, shellFoo, universalDeny]);
+  assert.equal(customBlocks.preview.nowLive, undefined);
+
+  // Same identity with a different effect is an identity conflict.
+  const differentEffect = relocate([r('read', '*', 'ask'), universalDeny], [{ rule: readAllow, sources: ['native:lead'] }]);
+  assert.ok(differentEffect.preview.conflicts.some(c => c.code === 'identity'));
+  assert.deepEqual(differentEffect.rules, [r('read', '*', 'ask'), universalDeny]);
+
+  // An earlier overlapping deny keeps the rule deny-shadowed.
+  const denyFoo = r('shell', 'foo *', 'deny');
+  const allowFooBar = r('shell', 'foo bar', 'allow');
+  const shadowed = relocate([denyFoo, allowFooBar, universalDeny], [{ rule: allowFooBar, sources: ['native:lead'] }]);
+  assert.ok(shadowed.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable deny-shadowed rule shell foo bar.'));
+  assert.deepEqual(shadowed.rules, [denyFoo, allowFooBar, universalDeny]);
+
+  // Ask-to-deny transition still blocks on the unowned default.
+  const askToDeny = reconcilePermissions({
+    existing: [readAllow, universalAsk],
+    prior: [{ rule: universalAsk, sources: ['native:lead'] }],
+    previousOrder: [readAllow, universalAsk],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: readAllow, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(askToDeny.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable unowned rule read *.'));
+  assert.deepEqual(askToDeny.rules, [readAllow, universalAsk]);
+
+  // A new * * deny with no existing deny still blocks on the unowned default.
+  const newDeny = reconcilePermissions({
+    existing: [readAllow],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: readAllow, sources: ['native:lead'] }],
+  });
+  assert.ok(newDeny.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable unowned rule read *.'));
+  assert.deepEqual(newDeny.rules, [readAllow]);
+
+  // An integration: source does not count as native policy.
+  const integrationDefault = relocate([readAllow, universalDeny], [{ rule: readAllow, sources: ['integration:gh'] }]);
+  assert.ok(integrationDefault.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable unowned rule read *.'));
+  assert.deepEqual(integrationDefault.rules, [readAllow, universalDeny]);
+
+  // Relocation succeeds once; a second run with the saved state makes no changes.
+  const healed = relocate([readAllow, universalDeny], [{ rule: readAllow, sources: ['native:lead'] }]);
+  assert.deepEqual(healed.preview.conflicts, []);
+  assert.deepEqual(healed.rules, [universalDeny, readAllow]);
+  assert.deepEqual(healed.preview.nowLive, [readAllow]);
+  assert.deepEqual(healed.provenance, [{ rule: universalDeny, sources: ['native:lead'] }]);
+  const second = reconcilePermissions({
+    existing: healed.rules,
+    prior: healed.provenance,
+    previousOrder: healed.rules,
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: readAllow, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.deepEqual(second.preview.conflicts, []);
+  assert.deepEqual(second.preview.additions, []);
+  assert.deepEqual(second.preview.removals, []);
+  assert.deepEqual(second.preview.retainedObsolete, []);
+  assert.equal(second.preview.nowLive, undefined);
+  assert.deepEqual(second.rules, healed.rules);
+
+  // An uninstall-shaped call removes only the owned deny and leaves the unowned default in place.
+  const uninstall = reconcilePermissions({
+    existing: healed.rules,
+    prior: healed.provenance,
+    previousOrder: healed.rules,
+    desired: [],
+    retiringSources: ['native:lead'],
+    removeObsolete: [universalDeny],
+  });
+  assert.deepEqual(uninstall.preview.conflicts, []);
+  assert.deepEqual(uninstall.rules, [readAllow]);
+  assert.deepEqual(uninstall.provenance, []);
+
+  // A stale previous order fails closed with invalid-order.
+  const stale = relocate([readAllow, universalDeny], [{ rule: readAllow, sources: ['native:lead'] }], [universalDeny, readAllow]);
+  assert.ok(stale.preview.conflicts.some(c => c.code === 'invalid-order'));
+  assert.deepEqual(stale.rules, [readAllow, universalDeny]);
+  assert.equal(stale.preview.nowLive, undefined);
+
+  // Guardrails never become live and never move.
+  const guardrails = openCodeGuardrailRules([readAllow]);
+  const guarded = reconcilePermissions({
+    existing: [readAllow, universalDeny, ...guardrails],
+    prior: [{ rule: universalDeny, sources: ['native:lead'] }, ...guardrails.map(rule => ({ rule, sources: ['native:lead'] }))],
+    previousOrder: [readAllow, universalDeny, ...guardrails],
+    desired: [universalDeny, readAllow, ...guardrails].map(rule => ({ rule, sources: ['native:lead'] })),
+    retiringSources: ['native:lead'],
+  });
+  assert.deepEqual(guarded.preview.conflicts, []);
+  assert.deepEqual(guarded.rules, [universalDeny, readAllow, ...guardrails]);
+  assert.deepEqual(guarded.preview.nowLive, [readAllow]);
+  assert.ok(guarded.preview.nowLive!.every(rule => !isOpenCodeGuardrailRule(rule)));
+});
+
+test('nowLiveLines labels now-live rules owned by the receipt harness-owned and others not harness-owned', () => {
+  const universalDeny = r('*', '*', 'deny');
+  const readAllow = r('read', '*', 'allow');
+  const shellFoo = r('shell', 'foo', 'allow');
+  const plan = reconcilePermissions({
+    existing: [readAllow, shellFoo, universalDeny],
+    prior: [{ rule: readAllow, sources: ['native:lead'] }, { rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [readAllow, shellFoo, universalDeny],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: readAllow, sources: ['native:lead'] }, { rule: shellFoo, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.deepEqual(plan.preview.conflicts, []);
+  assert.deepEqual(nowLiveLines(plan), [
+    `    ! now live: ${JSON.stringify(readAllow)} (harness-owned)`,
+    `    ! now live: ${JSON.stringify(shellFoo)} (not harness-owned; kept on uninstall)`,
+  ]);
+  assert.deepEqual(nowLiveLines(undefined), []);
+});
+
+test('an integration-owned rule ahead of a misordered * * deny blocks the relocation as retained', () => {
+  const universalDeny = r('*', '*', 'deny');
+  const shellFoo = r('shell', 'foo', 'allow');
+  const plan = reconcilePermissions({
+    existing: [shellFoo, universalDeny],
+    prior: [{ rule: shellFoo, sources: ['integration:gh'] }, { rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [shellFoo, universalDeny],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(plan.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable retained rule shell foo.'), JSON.stringify(plan.preview.conflicts));
+  assert.deepEqual(plan.rules, [shellFoo, universalDeny]);
+  assert.equal(plan.preview.nowLive, undefined);
+});
+
+test('an unowned rule desired from both a native and an integration source does not pass a misordered * * deny relocation', () => {
+  const universalDeny = r('*', '*', 'deny');
+  const readAllow = r('read', '*', 'allow');
+  const plan = reconcilePermissions({
+    existing: [readAllow, universalDeny],
+    prior: [{ rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [readAllow, universalDeny],
+    desired: [
+      { rule: universalDeny, sources: ['native:lead'] },
+      { rule: readAllow, sources: ['native:lead'] },
+      { rule: readAllow, sources: ['integration:gh'] },
+    ],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(plan.preview.conflicts.some(c => c.code === 'last-match' && c.message === 'Cannot place/relocate * * deny because it would re-enable unowned rule read *.'), JSON.stringify(plan.preview.conflicts));
+  assert.deepEqual(plan.rules, [readAllow, universalDeny]);
+  assert.equal(plan.preview.nowLive, undefined);
+  assert.deepEqual(plan.provenance, [{ rule: universalDeny, sources: ['native:lead'] }]);
+});
+
+test('a duplicated unowned native rule ahead of a misordered * * deny blocks with an identity conflict', () => {
+  const universalDeny = r('*', '*', 'deny');
+  const readAllow = r('read', '*', 'allow');
+  const plan = reconcilePermissions({
+    existing: [readAllow, readAllow, universalDeny],
+    prior: [{ rule: universalDeny, sources: ['native:lead'] }],
+    desired: [{ rule: universalDeny, sources: ['native:lead'] }, { rule: readAllow, sources: ['native:lead'] }],
+    retiringSources: ['native:lead'],
+  });
+  assert.ok(plan.preview.conflicts.some(c => c.code === 'identity' && c.message === 'Conflicting existing permission rule read *.'), JSON.stringify(plan.preview.conflicts));
+  assert.deepEqual(plan.rules, [readAllow, readAllow, universalDeny]);
+  assert.equal(plan.preview.nowLive, undefined);
+});
+
+test('guardrails left unowned after a misordered * * deny are neither owned nor now live (receipt shape)', () => {
+  const universalDeny = r('*', '*', 'deny');
+  const readAllow = r('read', '*', 'allow');
+  const guardrails = openCodeGuardrailRules([readAllow]);
+  const plan = reconcilePermissions({
+    existing: [readAllow, universalDeny, ...guardrails],
+    prior: [{ rule: universalDeny, sources: ['native:lead'] }],
+    previousOrder: [readAllow, universalDeny, ...guardrails],
+    desired: [universalDeny, readAllow, ...guardrails].map(rule => ({ rule, sources: ['native:lead'] })),
+    retiringSources: ['native:lead'],
+  });
+  assert.deepEqual(plan.preview.conflicts, []);
+  assert.deepEqual(plan.rules, [universalDeny, readAllow, ...guardrails]);
+  assert.deepEqual(plan.preview.nowLive, [readAllow]);
+  assert.deepEqual(plan.provenance, [{ rule: universalDeny, sources: ['native:lead'] }]);
 });

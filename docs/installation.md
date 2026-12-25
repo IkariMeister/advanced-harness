@@ -515,21 +515,23 @@ reconciliation places `* * deny` before all non-`deny` rules and marks a
 self-healing relocation `! reordered` in the preview (noting that moving the deny can
 re-enable earlier `allow`/`ask` rules it was shadowing). Placement or relocation fails closed with a
 `last-match` conflict naming whether the blocked rule is `unowned`, `obsolete`,
-`retained`, or `deny-shadowed`. This blocking is intentional: for an `unowned` shadowed
-rule, open the reported `opencode.json` / `opencode.jsonc` file, remove the shadowed
-rule, re-run `npm run harness:update`, and re-add it after `* * deny` afterward if you
+`retained`, or `deny-shadowed`. When an installer-owned, misordered `* * deny` is relocated by `npm run harness:update` or a rerun of `npm run harness:install`, it may move ahead of earlier `allow`/`ask` rules that exactly match (action, resource, effect) a current desired rule of that role whose sources are all `native:`. Unowned matches stay unowned: they are absent from the receipt's owned rules and remain after `npm run harness:uninstall`. The preview lists each one as `! now live: <rule> (not harness-owned; kept on uninstall)`. A matching rule that the receipt owns stays owned and is listed as `! now live: <rule> (harness-owned)`. Every now-live line appears before the typed `install` or `update` confirmation, and nothing is written until you confirm. Unowned exact native matches still block the ask-to-deny transition of a `* *` default and the placement of a new `* *` deny with `last-match`; only relocating a misordered `* * deny` makes them live. A rule with the same action and resource but a different effect is an identity conflict and still blocks. Do not move the `* * deny` by hand to make this work; a hand-moved saved rule fails with `invalid-order`.
+
+Other unowned shadowed rules still block with no writes. For those, this blocking is intentional: open the reported `opencode.json` / `opencode.jsonc` file, remove the shadowed
+rule, re-run `npm run harness:update` or `npm run harness:install`, and re-add it after `* * deny` afterward if you
 intend it to take effect (moving a saved rule in place fails with `invalid-order`, and
 manually deleting a receipt-owned rule fails with `invalid-prior`). For an `obsolete`
 receipt-owned rule (no active source remains), run `npm run harness:uninstall` followed
 by `npm run harness:install` to rebuild from a clean receipt; for a `retained` rule
 still owned by another active source (such as an integration), keep it managed by that
-source or update/remove that source before re-running `npm run harness:update`. For a
+source or update/remove that source before re-running `npm run harness:update` or `npm run harness:install`. For a
 `deny-shadowed` rule, remove the earlier overlapping `deny` rule only if you intend it
 to stop applying; otherwise leave the `deny` rule in place and adjust or remove the
-shadowed rule before re-running `npm run harness:update` (only re-adding it after
+shadowed rule before re-running `npm run harness:update` or `npm run harness:install` (only re-adding it after
 `* * deny` if it will not override that `deny`). Misordered `* * deny` rules that are unowned or shared with
-another active source are left untouched and are not reported during `harness:update`. These
-still block: a rule with no receipt ownership, an edited or moved owned rule, a rule
+another active source are left untouched and are not reported during `harness:update`. Apart
+from the now-live exact native matches described above, a change or move that involves any of
+these still blocks: a rule with no receipt ownership, an edited or moved owned rule, a rule
 another active source still needs, a required denial (`gh pr merge` or a security
 guardrail), and any existing restriction the new rule would override. When reconciling
 updates, attributable `native:` non-guardrail rules (such as per-role `skill` allow
