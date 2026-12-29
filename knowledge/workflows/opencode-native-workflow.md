@@ -4,7 +4,7 @@ title: "OpenCode-Native Workflow"
 status: draft
 description: "Approved workflow direction; native template configuration and a real-project pilot remain pending."
 sources:
-  - resource: "https://github.com/IkariMeister/advanced-harness/blob/b825770c2df26c1b7da0475a359d64b8975ba233/docs/opencode-native-workflow.md"
+  - resource: "https://github.com/IkariMeister/advanced-harness/blob/48c5c701c3f522a8284c7c603b60bced8d215204/docs/opencode-native-workflow.md"
 ---
 # Decision: an OpenCode-native, instruction-driven workflow
 
@@ -17,7 +17,7 @@ remain read-only compatible inputs. Source migration does not change installed
 configuration, permission receipts, or other host mappings.
 
 Task-specific workflow definitions for Jira issue work, teammate PR reviews, reported
-defects, and technical debt are documented in [task workflows](https://github.com/IkariMeister/advanced-harness/blob/b825770c2df26c1b7da0475a359d64b8975ba233/docs/task-workflows.md).
+defects, and technical debt are documented in [task workflows](https://github.com/IkariMeister/advanced-harness/blob/48c5c701c3f522a8284c7c603b60bced8d215204/docs/task-workflows.md).
 These are definitions only, not executable commands; command names and syntax remain
 TBD.
 
@@ -147,4 +147,4 @@ No cross-machine unfinished-state synchronization or concurrent-feature coordina
 - Optional evidence cannot silently become a mandatory gate; required missing checks are disclosed and waived only explicitly.
 - Installation preserves existing unrelated configuration, credentials, and application changes.
 
-Static template tests verify configuration intent, not compliance by a live agent. The [interactive native installer](https://github.com/IkariMeister/advanced-harness/blob/97caa0676bbafc4de6d618911e8231463c85eb2c/docs/installation.md) implements project/global config merging and explicit model/variant assignment per agent, with backups and final confirmation. Model access validation, project command/memory setup, integrations, and the real pilot remain.
+Static template tests verify configuration intent, not compliance by a live agent. The [interactive native installer](https://github.com/IkariMeister/advanced-harness/blob/48c5c701c3f522a8284c7c603b60bced8d215204/docs/installation.md) implements project/global config merging and explicit model/variant assignment per agent, with backups and final confirmation. Model access validation, project command/memory setup, integrations, and the real pilot remain.
