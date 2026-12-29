@@ -49,7 +49,7 @@ const codexHostNotesHeader = 'Codex host notes (role-process mode). These notes 
 /**
  * Codex host notes (#328): placed before a role's source instructions in its developer_instructions. They are built
  * from the role's derived policy. The one role-name check is Implementer's scoped-shell/workspace-write clause; the
- * other clauses follow the policy. They map the OpenCode wording of the source to Codex. Shell and MCP clauses follow the derived policy.
+ * other clauses follow the policy. They map the OpenCode wording of the source to Codex.
  * They change no sandbox, approval, network or MCP setting.
  */
 export function compileCodexHostNotes(role: CodexChildRole, policy: CodexRolePolicy): string {
@@ -80,7 +80,7 @@ export function compileCodexHostNotes(role: CodexChildRole, policy: CodexRolePol
         ]
         : [
           ...(role === 'implementer' && policy.sandbox === 'workspace-write' ? [
-            '- You may perform the approved edits and required checks inside the authorized linked worktree. This permission is scoped to the workspace-write sandbox and all other instructions.',
+            '- You may perform the approved edits and required checks inside the authorized linked worktree, subject to the workspace-write sandbox and all other instructions.',
           ] : []),
           '- Use shell for the commands the task needs. Edit only inside the linked worktree that Lead launched for this task, the intended writable scope.',
           '- No git or gh.',
