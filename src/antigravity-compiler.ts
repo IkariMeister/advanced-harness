@@ -172,7 +172,7 @@ export function compileAntigravitySubagentSpec(
         enableMCPTools: true,  // Exclusively owns MCP and remote services
         tools,
         workspace: 'inherit',
-        instructionSummary: `Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source. Preflight command: \`${definition.preflightCommand}\`.`,
+        instructionSummary: `Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source. Before pushing or opening a PR, require Operator's preflight handoff and Lead's explicit final human publication approval; stop and report to Lead if either is missing, incomplete, or uncertain. Preflight command: \`${definition.preflightCommand}\`.`,
       };
     case 'researcher':
       return {
@@ -315,7 +315,7 @@ export function compileLeadOrchestrationRule(
     'This rule governs the Lead agent when running in Google Antigravity.',
     '',
     '## Human Approval and Workflow Gates',
-    '1. **Conversational Approval:** Lead presents plans, findings, and publishing checkpoints to the user and waits for explicit human approval before delegating to Implementer or External.',
+    '1. **Conversational Approval & Pre-Publication Sequence (Advisory):** Lead presents plans, findings, and publishing checkpoints to the user and waits for explicit human approval before delegating to Implementer or External. Follow this mandatory pre-publication sequence: `Implementer` → `Operator` preflight handoff → `Reviewer` (configured checks, doc review, verification basis) and applicable `QA` → present findings and obtain human accept/discard decisions → scoped fixes, refreshed Operator preflight handoff & affected rechecks → explicit final human publication approval → `External` pushes and opens the PR. Lead must not delegate `git push` or `gh pr create` to `External` before `Reviewer` (and applicable `QA`) have reported findings and the human has explicitly approved publication. This rule is advisory workflow guidance, not an independently enforced security gate.',
     '2. **No Merging:** Merging pull requests is strictly human-only. External may push and open PRs upon final human approval, but never merges.',
     '3. **Child Subagent Delegation:** Lead coordinates the 7 declarative child subagents (`.agents/agents/<role>.md` in project scope or `~/.gemini/config/agents/<role>.md` in global scope) via `invoke_subagent`. Do not duplicate or override their instructions or re-define them via `define_subagent`.',
     '4. **Documentation & Verification Tracking:** Lead tracks the documentation requirement, documentation-impact assessment, ADR/documentation approval state, and Reviewer check verification basis (**re-run** versus **judged from evidence only**, routing Reviewer re-run requests to an authorized command-running role when Reviewer cannot execute commands) throughout the conversation and in the resume checklist on interruption or lost context.',
