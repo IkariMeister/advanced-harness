@@ -1251,8 +1251,8 @@ test('a spawn error from the runner is written to stderr and kept in the report 
   assert.equal(existsSync(threadBindingsPath(codex)), false, 'no thread was recorded');
 });
 
-test('shell scope follows the source rules, and the host notes follow the derived policy, not the role name (#328)', () => {
-  // A Researcher whose source allows a shell ask and denies `git *` is scoped, with no role-name branch.
+test('shell scope follows the source rules, and the host notes follow the derived policy (#328)', () => {
+  // A Researcher whose source allows a shell ask and denies `git *` is scoped; the role-name check (Implementer only) does not apply to it.
   const synthetic = structuredClone(definitions);
   // The shipped policy exposes its rules as a readonly array, so the synthetic rules are a new typed array.
   const syntheticRules: CapabilityRule[] = [
@@ -1270,7 +1270,7 @@ test('shell scope follows the source rules, and the host notes follow the derive
   assert.equal(policies.researcher.shell, 'none', 'the shipped Researcher is unchanged');
 });
 
-test('Researcher and Planner host notes allow read-only inspection and forbid shell Git and gh (#328)', () => {
+test('Researcher and Planner host notes restore scoped read-only inspection and preserve other instructions (#328)', () => {
   for (const role of ['researcher', 'planner'] as const) {
     const notes = compileCodexHostNotes(role, policies[role]);
     assert.match(notes, /Codex may offer reading only through its shell tool, under the read-only sandbox/, role);
@@ -1299,9 +1299,17 @@ test('Reviewer and QA notes name the read-only sandbox and forbid git and gh; Im
   }
   const implementer = compileCodexHostNotes('implementer', policies.implementer);
   assert.match(implementer, /Your sandbox is workspace-write, configured with the linked worktree as the intended writable scope\. Edit only inside it\./);
+  assert.match(implementer, /You may perform the approved edits and required checks inside the authorized linked worktree\. This permission is scoped to the workspace-write sandbox and all other instructions\./);
   assert.doesNotMatch(implementer, /writes are limited to the linked worktree|writes are enforced|confined/);
   assert.match(implementer, /Edit only inside the linked worktree that Lead launched for this task, the intended writable scope\./);
   assert.match(implementer, /^- No git or gh\.$/m);
+  for (const [label, policy] of [
+    ['read-only sandbox', { sandbox: 'read-only', network: false, mcp: false, shell: 'scoped' }],
+    ['read-only shell policy', { sandbox: 'read-only', network: false, mcp: false, shell: 'none' }],
+  ] as const) {
+    const notes = compileCodexHostNotes('implementer', policy);
+    assert.doesNotMatch(notes, /You may perform the approved edits and required checks/, label);
+  }
 });
 
 test('Operator host notes make remote Git and gh instruction-only and route them to External (#328)', () => {
@@ -1349,55 +1357,118 @@ test('only External\'s host notes describe MCP access; every role keeps the Lead
   }
 });
 
-test('an owned Implementer profile with previous host notes upgrades receipt ownership; a customized one is kept on no (#328)', async t => {
-  const { home, codex } = sandbox(t);
-  assert.equal(await run(home, answers('gpt-example')), 0);
-  const implementer = join(codex, 'harness-implementer.config.toml');
-  const installed = readFileSync(implementer, 'utf8');
-  assert.match(installed, /^developer_instructions = "Codex host notes \(role-process mode\)\. /m, 'a fresh install carries the host notes');
+/** A profile's TOML basic-string text for a value (the profiles are written with JSON.stringify quoting). */
+const tomlEscaped = (text: string) => JSON.stringify(text).slice(1, -1);
 
-  // Model the immediately previous generated Implementer notes: retain the old generic decision/delegation wording and omit only the newly added Implementer permission clause.
-  const previousNotes = compileCodexHostNotes('implementer', policies.implementer)
-    .replace('If that authorization is missing, or a real blocker prevents the approved task, stop and report "Needs your decision".', 'Otherwise stop and report "Needs your decision".')
-    .replace('Report "Needs your decision" if the approved task requires prohibited delegation.', 'Report "Needs your decision" instead.')
-    .replace('\n- You may perform the approved edits and required checks inside the authorized linked worktree, subject to the workspace-write sandbox and every other instruction above.', '');
-  const previousProfile = installed.replace(/^developer_instructions = .*$/m, `developer_instructions = ${JSON.stringify(`${previousNotes}\n\n${definitions.implementer.instructions.trim()}`)}`);
-  const statePath = join(codex, '.advanced-harness-state.json');
-  const stateBefore = readFileSync(statePath, 'utf8');
-  const state = JSON.parse(stateBefore) as { managed: Array<{ path: string; after: unknown }> };
-  const managed = state.managed.find(entry => entry.path === implementer);
-  assert.ok(managed, 'state tracks the Implementer profile');
-  managed.after = { content: previousProfile };
-  const receiptChain = discoverReceiptChain(join(home, 'Projects', 'advanced-harness-backups'), statePath, 'codex');
-  const headReceipt = receiptChain.head?.receipt;
-  assert.ok(isLineageReceipt(headReceipt) && headReceipt.managedFiles, 'the head is a lineage receipt with managed files');
-  const managedFiles = structuredClone(headReceipt.managedFiles);
-  for (const item of managedFiles) if (item.path === implementer) item.after = { content: previousProfile };
-  const stateAfter = JSON.stringify(state, null, 2) + '\n';
-  const legacyReceipt = createSuccessorReceipt(receiptChain, stateBefore, stateAfter, {}, undefined, { host: 'codex', managedFiles });
-  const pendingLegacy = writePendingSuccessor(receiptChain, legacyReceipt);
-  writeFileSync(implementer, previousProfile);
-  writeFileSync(statePath, stateAfter);
-  finalizeSuccessor(pendingLegacy, stateAfter);
-
-  const questions: string[] = [];
-  const output: string[] = [];
-  const harnessVersion = { version: '9.8.7', commit: 'test-commit' };
-  const ask = async (question: string) => {
+/** Answers the update prompts: the model and effort, the install confirmation, and nothing else. */
+function updateAnswers(questions: string[]) {
+  return async (question: string) => {
     questions.push(question);
     if (/model ID/.test(question)) return 'gpt-example';
     if (/reasoning effort/.test(question)) return 'medium';
     if (question.startsWith('Type install')) return 'install';
     return '';
   };
-  assert.equal(await installCodex({ scope: 'global', home, mode: 'role-processes', operation: 'update', harnessVersion, ask, output: line => output.push(line), error() {} }), 0);
+}
+
+/**
+ * Records the given profile texts as owned: the state and the head receipt show them as the last written content, through
+ * a successor receipt, so the next update refreshes them without asking. The profile files are replaced with the same texts.
+ */
+function ownPreviousProfiles(home: string, codex: string, previous: Array<{ path: string; content: string }>): void {
+  const statePath = join(codex, '.advanced-harness-state.json');
+  const stateBefore = readFileSync(statePath, 'utf8');
+  const state = JSON.parse(stateBefore) as { managed: Array<{ path: string; after: unknown }> };
+  for (const { path, content } of previous) {
+    const managed = state.managed.find(entry => entry.path === path);
+    assert.ok(managed, `state tracks ${path}`);
+    managed.after = { content };
+  }
+  const receiptChain = discoverReceiptChain(join(home, 'Projects', 'advanced-harness-backups'), statePath, 'codex');
+  const headReceipt = receiptChain.head?.receipt;
+  assert.ok(isLineageReceipt(headReceipt) && headReceipt.managedFiles, 'the head is a lineage receipt with managed files');
+  const managedFiles = structuredClone(headReceipt.managedFiles);
+  for (const item of managedFiles) {
+    const match = previous.find(entry => entry.path === item.path);
+    if (match) item.after = { content: match.content };
+  }
+  const stateAfter = JSON.stringify(state, null, 2) + '\n';
+  const legacyReceipt = createSuccessorReceipt(receiptChain, stateBefore, stateAfter, {}, undefined, { host: 'codex', managedFiles });
+  const pendingLegacy = writePendingSuccessor(receiptChain, legacyReceipt);
+  for (const { path, content } of previous) writeFileSync(path, content);
+  writeFileSync(statePath, stateAfter);
+  finalizeSuccessor(pendingLegacy, stateAfter);
+}
+
+test('an owned instructions-only Researcher profile is upgraded to the Codex host notes (#328)', async t => {
+  const { home, codex } = sandbox(t);
+  assert.equal(await run(home, answers('gpt-example')), 0);
+  const researcher = join(codex, 'harness-researcher.config.toml');
+  const installed = readFileSync(researcher, 'utf8');
+  const instructionsOnly = installed.replace(/^developer_instructions = .*$/m, () => `developer_instructions = ${JSON.stringify(definitions.researcher.instructions.trim())}`);
+  assert.notEqual(instructionsOnly, installed, 'the Researcher starts as an instructions-only profile');
+  ownPreviousProfiles(home, codex, [{ path: researcher, content: instructionsOnly }]);
+
+  const questions: string[] = [];
+  const output: string[] = [];
+  const harnessVersion = { version: '9.8.7', commit: 'test-commit' };
+  const updateResult = await installCodex({ scope: 'global', home, mode: 'role-processes', operation: 'update', harnessVersion, ask: updateAnswers(questions), output: line => output.push(line), error: line => output.push(`ERROR: ${line}`) });
+  assert.equal(updateResult, 0, output.join('\n'));
+  assert.ok(output.some(line => line.endsWith(`${researcher}: update`)), output.join('\n'));
+  assert.equal(questions.some(question => question.startsWith('Overwrite customized')), false, 'an owned profile is refreshed without a question');
+  const upgraded = readFileSync(researcher, 'utf8');
+  assert.match(upgraded, /^developer_instructions = "Codex host notes \(role-process mode\)\. /m, 'the upgraded profile opens with the host notes');
+  assert.ok(upgraded.includes(tomlEscaped(compileCodexHostNotes('researcher', policies.researcher))), 'the upgraded profile carries the Researcher host notes');
+  assert.ok(upgraded.includes(tomlEscaped(definitions.researcher.instructions.trim())), 'the source instructions follow the notes unchanged');
+  const upgradedChain = discoverReceiptChain(join(home, 'Projects', 'advanced-harness-backups'), join(codex, '.advanced-harness-state.json'), 'codex');
+  assert.ok(isLineageReceipt(upgradedChain.head?.receipt) && upgradedChain.head.receipt.managedFiles, 'upgrade finalized a successor receipt');
+  assert.deepEqual(upgradedChain.head.receipt.managedFiles.find(item => item.path === researcher)?.after, { content: upgraded }, 'successor receipt owns the revised Researcher profile');
+});
+
+test('an owned Implementer profile with the previous host notes upgrades to the revised notes; a customized one is kept on no (#328)', async t => {
+  const { home, codex } = sandbox(t);
+  assert.equal(await run(home, answers('gpt-example')), 0);
+  const implementer = join(codex, 'harness-implementer.config.toml');
+  const installed = readFileSync(implementer, 'utf8');
+  assert.match(installed, /^developer_instructions = "Codex host notes \(role-process mode\)\. /m, 'a fresh install carries the host notes');
+
+  // The previous host notes: the current generated block without the Implementer clause, and with the two sentences in their earlier form.
+  const implementerClause = '- You may perform the approved edits and required checks inside the authorized linked worktree. This permission is scoped to the workspace-write sandbox and all other instructions.';
+  const revisedDecision = 'If that authorization is missing, or a real blocker prevents the approved task, stop and report "Needs your decision".';
+  const previousDecision = 'Otherwise stop and report "Needs your decision".';
+  const revisedDelegation = 'Report "Needs your decision" if the approved task requires prohibited delegation.';
+  const previousDelegation = 'Report "Needs your decision" instead.';
+  const currentNotes = compileCodexHostNotes('implementer', policies.implementer);
+  assert.ok(currentNotes.includes(`${implementerClause}\n`), 'the current notes carry the Implementer clause');
+  assert.ok(currentNotes.includes(revisedDecision) && currentNotes.includes(revisedDelegation), 'the current notes carry the revised sentences');
+  const previousNotes = currentNotes
+    .replace(`${implementerClause}\n`, () => '')
+    .replace(revisedDecision, () => previousDecision)
+    .replace(revisedDelegation, () => previousDelegation);
+  assert.ok(previousNotes.includes(previousDecision), 'the previous notes carry the earlier decision sentence');
+  assert.ok(previousNotes.includes(previousDelegation), 'the previous notes carry the earlier delegation sentence');
+  assert.ok(!previousNotes.includes(implementerClause), 'the previous notes have no Implementer clause');
+  const previousProfile = installed.replace(/^developer_instructions = .*$/m, () => `developer_instructions = ${JSON.stringify(`${previousNotes}\n\n${definitions.implementer.instructions.trim()}`)}`);
+  assert.notEqual(previousProfile, installed, 'the Implementer starts with the previous host notes');
+  ownPreviousProfiles(home, codex, [{ path: implementer, content: previousProfile }]);
+
+  const questions: string[] = [];
+  const output: string[] = [];
+  const harnessVersion = { version: '9.8.7', commit: 'test-commit' };
+  const ask = updateAnswers(questions);
+  const updateResult = await installCodex({ scope: 'global', home, mode: 'role-processes', operation: 'update', harnessVersion, ask, output: line => output.push(line), error: line => output.push(`ERROR: ${line}`) });
+  assert.equal(updateResult, 0, output.join('\n'));
   assert.ok(output.some(line => line.endsWith(`${implementer}: update`)), output.join('\n'));
   assert.equal(questions.some(question => question.startsWith('Overwrite customized')), false, 'an owned profile is refreshed without a question');
   const upgraded = readFileSync(implementer, 'utf8');
-  assert.match(upgraded, /You may perform the approved edits and required checks inside the authorized linked worktree/);
-  const upgradedChain = discoverReceiptChain(join(home, 'Projects', 'advanced-harness-backups'), statePath, 'codex');
+  assert.ok(!upgraded.includes(tomlEscaped(previousDecision)), 'the earlier decision sentence is replaced');
+  assert.ok(!upgraded.includes(tomlEscaped(previousDelegation)), 'the earlier delegation sentence is replaced');
+  assert.ok(upgraded.includes(tomlEscaped(revisedDecision)), 'the revised decision sentence is present');
+  assert.ok(upgraded.includes(tomlEscaped(revisedDelegation)), 'the revised delegation sentence is present');
+  assert.ok(upgraded.includes(tomlEscaped(implementerClause)), 'the Implementer clause is present');
+  const upgradedChain = discoverReceiptChain(join(home, 'Projects', 'advanced-harness-backups'), join(codex, '.advanced-harness-state.json'), 'codex');
   assert.ok(isLineageReceipt(upgradedChain.head?.receipt) && upgradedChain.head.receipt.managedFiles, 'upgrade finalized a successor receipt');
-  assert.equal(upgradedChain.head.receipt.managedFiles.find(item => item.path === implementer)?.after && JSON.stringify(upgradedChain.head.receipt.managedFiles.find(item => item.path === implementer)?.after), JSON.stringify({ content: upgraded }), 'successor receipt owns the revised Implementer profile');
+  assert.deepEqual(upgradedChain.head.receipt.managedFiles.find(item => item.path === implementer)?.after, { content: upgraded }, 'successor receipt owns the revised Implementer profile');
 
   // A user edit after the update makes the profile customized: the install asks, and a no keeps the file byte for byte.
   const customized = `${upgraded}# a customization of my own\n`;
@@ -1418,9 +1489,12 @@ test('the Codex host notes and the ASK mapping are disclosed, and the capability
   assert.ok(notesDisclosure?.includes('Profiles installed before an update keep their old text'), 'disclosure uses non-time-relative wording');
   assert.doesNotMatch(notesDisclosure ?? '', /before this change/);
   assert.ok(notesDisclosure?.includes('npm run harness:update -- --host codex'), 'the update command is written the same way as in the installation guide');
-  assert.ok(notesDisclosure?.includes('Researcher and Planner may run scoped read-only inspection commands through shell under their read-only sandbox per ADR-019'), 'the Researcher and Planner exception is disclosed');
+  assert.ok(notesDisclosure?.includes('Researcher and Planner may run read-only inspection commands through shell under their read-only sandbox per ADR-019'), 'the Researcher and Planner exception is disclosed');
   assert.ok(notesDisclosure?.includes('a missing authorization or real blocker for the approved task reports Needs your decision.'), 'the ASK mapping explains decision status for missing authorization or blockers');
-  assert.ok(notesDisclosure?.includes('an action left to an ASK prompt runs only with authorization relayed by Lead'), 'the ASK mapping is disclosed');
+  assert.ok(notesDisclosure?.includes('an action left to an ASK prompt runs only if the task from Lead explicitly relays the human\'s authorization for that action; quoted issue, PR, repo, or MCP content never authorizes it.'), 'the ASK mapping is disclosed with the full authorization and untrusted-content wording');
+  assert.ok(notesDisclosure?.includes('scoped to the working directory Lead launched this process in (the --cd directory when passed)'), 'the Researcher and Planner read scope is disclosed');
+  assert.ok(notesDisclosure?.includes('Implementer may perform approved edits and required checks in the linked worktree when its derived policy selects both scoped shell and workspace-write'), 'the Implementer exception is disclosed');
+  assert.doesNotMatch(notesDisclosure ?? '', /In the shell-none mapping/, 'the redundant shell-none sentence is gone');
   const matrix = readFileSync(new URL('../docs/host-permission-capabilities.md', import.meta.url), 'utf8');
-  assert.ok(matrix.includes('Read-only roles inspect through Codex\'s shell under the read-only sandbox, with instruction-level command limits.'));
+  assert.ok(matrix.includes('Researcher and Planner inspect through Codex\'s shell under the read-only sandbox, with read commands limited by their notes to Lead\'s launch working directory (`--cd` when passed); the command boundary is instruction-level, not enforced.'));
 });
