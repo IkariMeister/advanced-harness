@@ -41,8 +41,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
     capabilities: {
       approvalTransition: {
         status: 'unverified',
-        scope: 'Separate Researcher/Implementer roles remain the baseline; the same-role approval transition has no recorded enforcement evidence.',
-        evidence: [doc('docs/adr/0002-consolidate-agent-responsibilities.md'), doc('docs/opencode-native-workflow.md')],
+        scope: 'Separate Researcher/Implementer roles remain the baseline; the same-role approval transition has no recorded enforcement evidence. Issue #301 notes plugin hooks are unverified live and keeps the plan-approval gate conversational.',
+        evidence: [doc('docs/adr/0002-consolidate-agent-responsibilities.md'), doc('docs/opencode-native-workflow.md'), doc('docs/plan-approval-guard-investigation.md')],
       },
       localRemoteIsolation: {
         status: 'advisory',
@@ -71,8 +71,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
     capabilities: {
       approvalTransition: {
         status: 'unverified',
-        scope: 'Read-only and write roles compile separately; no same-role approval transition is verified. Keep the split required by ADR-002.',
-        evidence: [doc('docs/adr/0002-consolidate-agent-responsibilities.md'), regression('test/claude-code-compiler.test.ts')],
+        scope: 'Read-only and write roles compile separately; no same-role approval transition is verified. Keep the split required by ADR-002. Issue #301 documents PreToolUse hook metadata and bypass limits; keep the plan-approval gate conversational.',
+        evidence: [doc('docs/adr/0002-consolidate-agent-responsibilities.md'), regression('test/claude-code-compiler.test.ts'), doc('docs/plan-approval-guard-investigation.md')],
       },
       localRemoteIsolation: {
         status: 'advisory',
@@ -101,8 +101,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
     capabilities: {
       approvalTransition: {
         status: 'advisory',
-        scope: 'Declarative subagents (.agents/agents/*.md) and Lead rules express role tool boundaries, but runtime discovery and allowlist enforcement are unverified and no independently verified same-role approval boundary is established.',
-        evidence: [doc('README.md#agents-and-fixed-per-host-model-presets'), regression('test/antigravity-compiler.test.ts')],
+        scope: 'Declarative subagents (.agents/agents/*.md) and Lead rules express role tool boundaries, but runtime discovery and allowlist enforcement are unverified and no independently verified same-role approval boundary is established. Issue #301 notes PreToolUse fails open and file-tool payloads remain unverified; keep the plan-approval gate conversational pending any Stage 1 probe.',
+        evidence: [doc('README.md#agents-and-fixed-per-host-model-presets'), regression('test/antigravity-compiler.test.ts'), doc('docs/plan-approval-guard-investigation.md')],
       },
       localRemoteIsolation: {
         status: 'advisory',
@@ -131,8 +131,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
     capabilities: {
       approvalTransition: {
         status: 'unverified',
-        scope: 'Role-process profiles separate read-only and write roles; a same-role transition and complete isolation are not runtime-verified. Shared-sandbox subagents are not equivalent.',
-        evidence: [doc('docs/installation.md'), regression('test/codex-role-processes.test.ts')],
+        scope: 'Role-process profiles separate read-only and write roles; a same-role transition and complete isolation are not runtime-verified. Shared-sandbox subagents are not equivalent. Issue #301 notes CLI PreToolUse hooks are unverified live and keeps the plan-approval gate conversational.',
+        evidence: [doc('docs/installation.md'), regression('test/codex-role-processes.test.ts'), doc('docs/plan-approval-guard-investigation.md')],
       },
       localRemoteIsolation: {
         status: 'unverified',
