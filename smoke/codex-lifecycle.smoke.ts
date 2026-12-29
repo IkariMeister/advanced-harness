@@ -84,7 +84,7 @@ describe('SMK-CX Codex global role-process lifecycle (non-TTY piped answers)', (
 
   // The installed launcher, with a stub Codex that refuses the MCP listing the way a sandbox without host permission does (#340).
   // The stub is a POSIX shell script; Windows has no portable executable stub without a shell, so this case is skipped there.
-  it('CX-09 a host-permission refusal from Codex is reported clearly and starts no role', { skip: process.platform === 'win32' && 'POSIX shell stub; Windows classification is covered by the unit tests' }, () => {
+  it('CX-09 a host-permission refusal from Codex is reported clearly and starts no role', { skip: process.platform === 'win32' && 'POSIX shell stub; the classification unit tests do not depend on the platform' }, () => {
     const stubDirectory = join(box.root, 'codex-stub');
     mkdirSync(stubDirectory, { recursive: true });
     const stub = join(stubDirectory, 'codex');
@@ -97,6 +97,7 @@ describe('SMK-CX Codex global role-process lifecycle (non-TTY piped answers)', (
     });
     assert.equal(launch.status, 2, launch.stderr);
     assert.match(launch.stderr, /Codex could not list the MCP servers for role researcher; no role was launched\. Codex said: failed to initialize in-process app-server client: Operation not permitted \(os error 1\)\. The launcher MAY be running inside a sandbox/);
+    assert.doesNotMatch(launch.stderr, /Sandbox marker observed:/, 'the markers were removed from the env, so no marker note is printed');
     assert.equal(launch.stdout, '', 'no status report is printed for a launch that never started');
     assert.equal(existsSync(join(codexHome(), 'advanced-harness', 'role-threads')), false, 'no thread binding is written');
   });

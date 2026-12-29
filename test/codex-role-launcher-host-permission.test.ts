@@ -181,3 +181,39 @@ test('an unrelated run-phase tail keeps details unchanged, and an EPERM tail on 
   const successful = reportRun({ role: 'researcher', bindingsPath, stdout: '', exitCode: 0, resultText: undefined, stderrTail: reason });
   assert.equal(successful.report.details, '');
 });
+
+test('a resumed run with an EPERM-shaped tail and no started session keeps the plain tail, with no hint (#340)', () => {
+  const bindingsPath = join(tmpdir(), 'codex-role-host-permission-unused');
+  const resumed = reportRun({ role: 'researcher', resumeId: 'thread-old-1', bindingsPath, stdout: '', exitCode: 1, resultText: undefined, stderrTail: reason });
+  assert.equal(resumed.report.details, reason, 'the plain tail, with no host-permission hint');
+  assert.equal(resumed.report.threadId, 'thread-old-1', 'the resumed thread is still reported');
+  assert.doesNotMatch(JSON.stringify(resumed.report), /MAY be running/);
+});
+
+test('the sandbox marker note collapses whitespace and control characters and truncates long values (#340)', () => {
+  assert.equal(
+    sandboxMarkerNote({ CODEX_SANDBOX: 'seatbelt\n  line2\t\x1b[0m end' }),
+    ' Sandbox marker observed: CODEX_SANDBOX=seatbelt line2 [0m end (unverified for this Codex version; it does not confirm the cause).',
+  );
+  const long = 'x'.repeat(300);
+  assert.equal(
+    sandboxMarkerNote({ CODEX_SANDBOX: long }),
+    ` Sandbox marker observed: CODEX_SANDBOX=${'x'.repeat(128)} (unverified for this Codex version; it does not confirm the cause).`,
+  );
+  assert.equal(
+    sandboxMarkerNote({ CODEX_SANDBOX: '\n\t  \x07' }),
+    ' Sandbox marker observed: CODEX_SANDBOX=(blank) (unverified for this Codex version; it does not confirm the cause).',
+    'a value that is blank after cleaning is shown as (blank), never as an empty NAME=',
+  );
+});
+
+test('a non-Error throw from the listing is classified like an Error with the same text (#340)', () => {
+  assert.throws(
+    () => listMcpServers('researcher', () => { throw 'Operation not permitted'; }),
+    { message: `Codex could not list the MCP servers for role researcher; no role was launched. Codex said: Operation not permitted. ${hint}` },
+  );
+  assert.throws(
+    () => listMcpServers('researcher', () => { throw 'plain refusal text'; }),
+    { message: 'Codex could not list the MCP servers for role researcher; no role was launched. Codex said: plain refusal text' },
+  );
+});
