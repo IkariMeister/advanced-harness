@@ -143,12 +143,15 @@ if (args.includes('--help')) {
                 const roleDocs = Object.entries(expectedAgents(sources))
                   .filter(([, entry]) => typeof entry.system === 'string')
                   .map(([role, entry]) => ({ source: `agents.${role}.system`, text: String(entry.system) }));
-                const commandDocs = (moduleChain.head.receipt.managedFiles ?? [])
-                  .filter(f => f.kind === 'commands' && !('absent' in f.after) && f.path.endsWith('.md'))
-                  .flatMap(f => {
-                    try { return [{ source: f.path, text: readFileSync(f.path, 'utf8') }]; }
-                    catch { return []; }
-                  });
+                const commandDocs: Array<{ source: string; text: string }> = [];
+                for (const f of moduleChain.head.receipt.managedFiles ?? []) {
+                  if (f.kind !== 'commands' || 'absent' in f.after || !f.path.endsWith('.md')) continue;
+                  try {
+                    commandDocs.push({ source: f.path, text: readFileSync(f.path, 'utf8') });
+                  } catch (readErr) {
+                    console.log(`  WARN: ${f.path} unreadable (${readErr instanceof Error ? readErr.message : String(readErr)}); module-reference scan skipped.`);
+                  }
+                }
                 const findings = diagnoseModuleReferences([...roleDocs, ...commandDocs], activeModules);
                 for (const f of findings) {
                   console.log(`  WARN: ${f.source}:${f.line} references uninstalled module "${f.module}" (${f.match})`);

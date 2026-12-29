@@ -506,13 +506,24 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   const priorManagedFiles = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.managedFiles
     ? snapshot.head.receipt.managedFiles
     : [];
+  const previousModules: InstallModuleSelection = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.modules
+    ? snapshot.head.receipt.modules
+    : defaultModuleSelection();
+  const effectiveModules: InstallModuleSelection = options.modules ?? previousModules;
+  const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
+  const canonicalPath = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+  const removalPlan = planRemovedModuleFiles(priorManagedFiles, moduleDiff.removed, {
+    assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
+    exists: existsSync,
+    read: p => readFileSync(p),
+    sha256: buf => createHash('sha256').update(buf).digest('hex'),
+  });
 
   const globalTarget = join(home, '.gemini', 'config', 'hooks.json');
   const globalSnapshot = scope === 'global' ? snapshot : discoverReceiptChain(backupParent, globalTarget, 'antigravity');
   const globalManagedFiles = globalSnapshot.head && isLineageReceipt(globalSnapshot.head.receipt) && globalSnapshot.head.receipt.managedFiles
     ? globalSnapshot.head.receipt.managedFiles
     : [];
-  const canonicalPath = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
   const globalPreferencesPath = canonicalPath(antigravityGlobalModelPreferencesPath(home));
   const predecessorStates = [
     ...priorManagedFiles.filter(file => file.kind === 'instructions'),
@@ -524,7 +535,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
 
   let plan: ReturnType<typeof planAntigravityDeployment>;
   try {
-    plan = planAntigravityDeployment(scope, project, home, agentsDir, commandsDir, priorManagedFiles, undefined, preflightRuntime.command, options.modules);
+    plan = planAntigravityDeployment(scope, project, home, agentsDir, commandsDir, priorManagedFiles, undefined, preflightRuntime.command, effectiveModules);
   } catch (err) {
     if (!(err instanceof AntigravityConfigMergeError)) throw err;
     error(formatAntigravityConfigMergeError(err, backupParent));
@@ -549,7 +560,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
     return 2;
   }
   if (nativeRoles.some(role => tiers[role] !== plan.tiers[role])) {
-    plan = planAntigravityDeployment(scope, project, home, agentsDir, commandsDir, priorManagedFiles, tiers, preflightRuntime.command, options.modules);
+    plan = planAntigravityDeployment(scope, project, home, agentsDir, commandsDir, priorManagedFiles, tiers, preflightRuntime.command, effectiveModules);
   }
   output('\nRole tiers (harness-configured tiers; exact-ID Antigravity host acceptance and routing unverified):');
   for (const role of nativeRoles) output(`  ${role}: ${tiers[role]}${role === 'lead' ? ' (session model)' : ''}`);
@@ -592,8 +603,8 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
 
   // ADR-014 (#265): the installed Operator runtime is listed before the final confirmation. Replacing a locally
   // modified or unowned runtime file needs an explicit yes (default No); declining stops the whole update, with no writes.
-  const preflightEnabled = hasModule(options.modules, 'preflight');
-  const gitModuleEnabled = hasModule(options.modules, 'git');
+  const preflightEnabled = hasModule(effectiveModules, 'preflight');
+  const gitModuleEnabled = hasModule(effectiveModules, 'git');
   let runtimeConfirm: Awaited<ReturnType<typeof confirmPreflightRuntimeUpdate>> = { proceed: true, hasWrites: false, replaceCandidates: false };
   if (preflightEnabled) {
     try {
@@ -640,6 +651,11 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   const canonicalHook = scope === 'project' && gitModuleEnabled ? await promptCanonicalHook(project, 'antigravity', ask, output) : undefined;
   if (scope === 'project') {
     output('Note (project scope): generated .agents/agents/ files embed an absolute path under your home directory for the installed preflight runtime, which is machine-specific if committed for teammates or CI (ADR-014).');
+  }
+  if (removalPlan.toRemove.length > 0 || removalPlan.keptCustomized.length > 0) {
+    output('\nModule removal preview:');
+    for (const item of removalPlan.toRemove) output(`  - remove owned file (${item.kind}): ${item.path}`);
+    for (const kept of removalPlan.keptCustomized) output(`  = keep customized/modified file: ${kept}`);
   }
   if (options.harnessVersion) output(`Harness version: ${formatVersionStamp(options.harnessVersion)}`);
   // Enter does not apply a default here: only an explicit yes writes files.
@@ -711,22 +727,10 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
     return 0;
   }
 
-  const previousModules: InstallModuleSelection = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.modules
-    ? snapshot.head.receipt.modules
-    : defaultModuleSelection();
-  const effectiveModules: InstallModuleSelection = options.modules ?? previousModules;
-  const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
-  const removalPlan = planRemovedModuleFiles(priorManagedFiles, moduleDiff.removed, {
-    assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
-    exists: existsSync,
-    read: p => readFileSync(p),
-    sha256: buf => createHash('sha256').update(buf).digest('hex'),
-  });
   for (const ev of removalPlan.toRemove) {
     const existing = combinedManagedFiles.find(m => canonicalPath(m.path) === canonicalPath(ev.path));
     if (existing) existing.after = { absent: true };
   }
-  for (const kept of removalPlan.keptCustomized) output(`Keeping customized/modified file for removed module: ${kept}`);
   const successor = createSuccessorReceipt(
     snapshot,
     targetInitial,
@@ -740,6 +744,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   const receiptPath = pending.path;
   let runtimeWriteStarted = false;
   let runtimeWrittenCount = 0;
+  let moduleRemovalStarted = false;
 
   try {
     revalidatePendingSuccessor(pending);
@@ -773,12 +778,13 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
       if (!existsSync(item.path) || !readFileSync(item.path).equals(item.expected)) {
         throw new Error(`File for removed module changed during update: ${item.path}. Pending receipt retained for recovery.`);
       }
+      moduleRemovalStarted = true;
       unlinkSync(item.path);
       output(`Removed file for unselected module (${item.kind}): ${item.path}`);
     }
   } catch (err) {
     const targetUnchanged = (existsSync(plan.targetConfig) ? readFileSync(plan.targetConfig, 'utf8') : undefined) === targetInitial;
-    const allFilesUnchanged = selectedFilesToWrite.every(f => {
+    const allFilesUnchanged = !moduleRemovalStarted && selectedFilesToWrite.every(f => {
       const exists = existsSync(f.absolutePath);
       if (f.currentContent === undefined) return !exists;
       return exists && readFileSync(f.absolutePath, 'utf8') === f.currentContent;

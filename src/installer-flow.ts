@@ -13,7 +13,8 @@ import { finishCanonicalHook, promptCanonicalHook } from './canonical-git-hook.t
 import { formatVersionStamp, readSourceVersion, toVersionStamp, type Runner } from './harness-version.ts';
 
 import { parseHostSelection, HOST_CAPABILITIES, describeBlockedHost, describeModelSupport, getHostAdapter, isCodexOnly, selectNativeHost, type HostId } from './host-registry.ts';
-import { loadWorkflowCommands, planCommandDeployment, filterCommandPlanForExecution, applyCommandDeployment, preflightCommandDeployment, type CommandDeploymentPlan, type CommandFilePlan } from './command-deployment.ts';
+import { loadWorkflowCommands as loadRawWorkflowCommands, planCommandDeployment, filterCommandPlanForExecution, applyCommandDeployment, preflightCommandDeployment, type CommandDeploymentPlan, type CommandFilePlan, type LoadedCommand, type WorkflowCommandName } from './command-deployment.ts';
+import { emitOpenCodeCommand, loadWorkflowCommands as loadValidatedWorkflowCommands, workflowCommandIds } from './workflow-commands.ts';
 import { canonicalProcedurePath, discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, mergeProcedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims } from './procedure-deployment.ts';
 import { prepareOpenCodePreflightRuntime, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, applyPreflightRuntimeDeployment, formatPartialRuntimeRecoveryMessage, isPreflightRuntimeUnchanged } from './preflight-runtime-install.ts';
 import { isPreviousNpmPreflightRule } from './role-definitions.ts';
@@ -267,9 +268,17 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   }
 
   if (confirmedDeployCommands) {
-    const loadedCommands = loadWorkflowCommands(commandsSourceDir).map(cmd =>
-      selectedModules.preset === 'standard' ? cmd : { ...cmd, content: gateTextForModules(cmd.content, selectedModules) }
-    );
+    // Use the canonical validated loader (with post-gating placeholder check) for install, matching update (N4).
+    const useCanonical = deps.commandsDirectory === undefined || (existsSync(join(deps.commandsDirectory, 'start-issue.md')) && readFileSync(join(deps.commandsDirectory, 'start-issue.md'), 'utf8').includes('schemaVersion:'));
+    const loadedCommands: LoadedCommand[] = useCanonical
+      ? (() => {
+          const canonicalDir = deps.commandsDirectory ?? fileURLToPath(new URL('../commands/', import.meta.url));
+          const compiled = loadValidatedWorkflowCommands(canonicalDir, selectedModules);
+          return workflowCommandIds.map(id => ({ filename: `${id}.md` as WorkflowCommandName, content: emitOpenCodeCommand(compiled[id]) }));
+        })()
+      : loadRawWorkflowCommands(commandsSourceDir).map(cmd =>
+          selectedModules.preset === 'standard' ? cmd : { ...cmd, content: gateTextForModules(cmd.content, selectedModules) }
+        );
     commandPlan = planCommandDeployment(loadedCommands, commandsTargetDir, existingManagedFiles);
     let overwriteDiffers = false;
     if (commandPlan.hasDiffers) {

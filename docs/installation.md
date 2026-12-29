@@ -24,7 +24,7 @@ Presets:
 
 Unmet dependencies (including `workflows` without `memory`, `git`, or `preflight`, or `preflight` without `memory`) are rejected with exit code `2` before any file, backup, or receipt write. Guardrails are never selectable or removable. The `5-role` [profile](glossary.md#hosts-installation-and-permissions) requires the `skills` module.
 
-Selected modules are recorded in the optional `modules` field of lineage receipts (v2 and v3). Existing receipts without `modules` remain valid and default to `standard`. When a module is omitted, generated role prompts and workflow commands replace lines referencing the absent module with an explicit `Module not installed:` notice from the single canonical source files; `harness:install` and `harness:update` never maintain a second hand-written copy.
+Selected modules are recorded in the optional `modules` field of lineage receipts (v2 and v3). Existing receipts without `modules` remain valid and default to `standard`. When a module is omitted, generated role prompts and workflow commands replace only the matched sentence/clause referencing the absent module with an explicit `Module not installed:` notice from the single canonical source files; `harness:install` and `harness:update` never maintain a second hand-written copy. `harness:doctor` reports the active `Modules (<scope>)` summary for OpenCode and scans OpenCode role system prompts and receipt-owned Markdown command files for references to omitted modules, emitting a warning if any file is unreadable; module-reference scanning for Claude Code, Antigravity, and Codex emitted artifacts is not yet implemented in doctor.
 
 ```text
 npm run harness:install -- --preset minimal --scope project --project <directory>

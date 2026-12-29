@@ -59,6 +59,7 @@ import {
 } from './preflight-runtime-install.ts';
 import { finishCanonicalHook, promptCanonicalHook } from './canonical-git-hook.ts';
 import {
+  askModuleSelection,
   assertRemovedModuleFilesMatch,
   defaultModuleSelection,
   diffModuleSelections,
@@ -158,7 +159,8 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   if (options.context && dispatch.host !== 'antigravity') throw new Error('--context for model preferences is supported only with --host antigravity.');
   if (options.context && scope !== 'project') throw new Error('--context can be used only with project scope.');
   const hasExplicitModules = options.preset !== undefined || options.modules !== undefined;
-  const requestedModules: InstallModuleSelection | undefined = hasExplicitModules
+  const deferCustomModulePrompt = options.preset === 'custom' && options.modules === undefined;
+  const requestedModules: InstallModuleSelection | undefined = (hasExplicitModules && !deferCustomModulePrompt)
     ? resolveInstallModules({ preset: options.preset, modules: options.modules })
     : undefined;
   if (requestedModules) {
@@ -190,8 +192,27 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     }
   }
 
+  let receiptExcludesMemory = false;
+  if (project && requestedModules === undefined && !deferCustomModulePrompt && dispatch.host) {
+    try {
+      const backupDir = deps.recoveryDirectory ?? env.ADVANCED_HARNESS_RECOVERY_DIR ?? join(home, 'Projects', 'advanced-harness-backups');
+      const targetForHost = dispatch.host === 'claude-code'
+        ? join(project, '.claude', 'settings.json')
+        : dispatch.host === 'antigravity'
+          ? join(project, '.agents', 'hooks.json')
+          : dispatch.host === 'opencode'
+            ? (options.config ? resolve(cwd, expand(options.config)) : projectConfiguration(project, discoverConfigurations(project, resolve(join(deps.xdgConfigHome ?? env.XDG_CONFIG_HOME ?? join(home, '.config'), 'opencode')))))
+            : undefined;
+      if (targetForHost) {
+        const preChain = discoverReceiptChain(backupDir, targetForHost, dispatch.host);
+        if (preChain.head && isLineageReceipt(preChain.head.receipt) && preChain.head.receipt.modules) {
+          receiptExcludesMemory = !hasModule(preChain.head.receipt.modules, 'memory');
+        }
+      }
+    } catch { /* fall back to normal shared-location flow if pre-discovery cannot resolve target */ }
+  }
   let deferredSharedLocations: PreparedSharedLocationStep | undefined;
-  if (project && hasModule(requestedModules, 'memory')) {
+  if (project && hasModule(requestedModules, 'memory') && !receiptExcludesMemory) {
     // Shared locations are host-neutral, so they are settled once before any host update;
     // actual writes are deferred until the host update is confirmed.
     const lookup = lookupGlobalDefaults({ home, environment: env, xdgConfigHome: deps.xdgConfigHome });
@@ -312,7 +333,10 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   const previousModules: InstallModuleSelection = history.head && isLineageReceipt(history.head.receipt) && history.head.receipt.modules
     ? history.head.receipt.modules
     : defaultModuleSelection();
-  const effectiveModules: InstallModuleSelection = requestedModules ?? previousModules;
+  // Defer `--preset custom` without `--modules` until receipt discovery so Enter keeps the active custom list (N3).
+  const effectiveModules: InstallModuleSelection = deferCustomModulePrompt
+    ? await askModuleSelection(ask, previousModules, msg => output(msg))
+    : (requestedModules ?? previousModules);
   const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
   const workflowsEnabled = hasModule(effectiveModules, 'workflows');
   const skillsEnabled = hasModule(effectiveModules, 'skills');

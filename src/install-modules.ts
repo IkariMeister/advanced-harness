@@ -335,11 +335,25 @@ export function gateTextForModules(
   const lines = text.split(/\r?\n/);
   const replaced = lines.map(line => {
     if (line.includes(absentNoticePrefix)) return line;
+    const anyLineMatch = patterns.some(({ regex }) => regex.test(line));
+    if (!anyLineMatch) return line;
+    // Split multi-sentence lines so unrelated instructions on the same line survive gating (N2).
+    const sentences = line.split(/(?<=[.!?])\s+/);
+    if (sentences.length > 1) {
+      return sentences.map(sentence => {
+        const matched = new Set<InstallModuleId>();
+        for (const { id, regex } of patterns) {
+          if (regex.test(sentence)) matched.add(id);
+        }
+        if (matched.size === 0) return sentence;
+        const ordered = installModuleIds.filter(id => matched.has(id));
+        return `_(${absentNoticePrefix} ${ordered.map(id => `\`${id}\``).join(', ')} not installed; corresponding action is unavailable in this configuration.)_`;
+      }).join(' ');
+    }
     const matched = new Set<InstallModuleId>();
     for (const { id, regex } of patterns) {
       if (regex.test(line)) matched.add(id);
     }
-    if (matched.size === 0) return line;
     const ordered = installModuleIds.filter(id => matched.has(id));
     return `_(${absentNoticePrefix} ${ordered.map(id => `\`${id}\``).join(', ')} not installed; corresponding action is unavailable in this configuration.)_`;
   });
