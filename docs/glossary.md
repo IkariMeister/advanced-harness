@@ -26,7 +26,7 @@ To add or change a term, edit this file in the same change that first uses the n
 | **agent** | A role compiled and installed for a specific host (for example `.claude/agents/reviewer.md`). | Role. |
 | **declarative subagent** | A compiled host subagent Markdown file with YAML frontmatter (such as Antigravity's `.agents/agents/<role>.md` or `~/.gemini/config/agents/<role>.md`), discovered from disk rather than registered dynamically at runtime via `define_subagent`. | Role (or child role); runtime `define_subagent` registration. |
 | **eight-role setup** | The current default set of the eight roles above. It stays the baseline during the ADR-002 evaluation. | — |
-| **Engineer** | ADR-002's consolidated role combining Researcher and Implementer. During the pilot it is installed alongside them, never instead of them. | Implementer. |
+| **Engineer** | ADR-002's consolidated role combining Researcher and Implementer; its pilot contract is [`agents/engineer.md`](../agents/README.md#pilot-role-contracts-not-installed), outside the eight-role setup. Installed on no host until that host's same-role approval transition is enforced; then installed alongside Researcher and Implementer, never instead of them. | Implementer. |
 | **Operations** | ADR-002's consolidated role combining Operator and External. Installed alongside them only where local/external isolation is enforced. | Operator. |
 | **role setup** | Which roles a host has installed: the eight-role setup, optionally plus pilot roles such as Engineer or Operations. | Codex profile; legacy profile. |
 

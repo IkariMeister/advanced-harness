@@ -197,8 +197,14 @@ export function loadRoleDefinition(text: string, id: NativeRole, source = `${id}
   return { schemaVersion: 1, id, description: header.description, orchestration: expectedMode, instructions, preflightCommand, deployment: { opencode: { model, policy } }, diagnostics };
 }
 
+/**
+ * Pilot role contract sources kept in the role-source directory but excluded from loading, compilation, and install on
+ * every host (ADR-002). They are not part of the eight-role setup; enabling one needs per-host evidence.
+ */
+export const pilotRoleSources = ['engineer.md'] as const;
+
 export function loadRoleDefinitions(directory: string, preflightCommand: string = defaultPreflightCommand): Record<NativeRole, RoleDefinition> {
-  const names = readdirSync(directory).filter(name => name.endsWith('.md') && name !== 'README.md').sort();
+  const names = readdirSync(directory).filter(name => name.endsWith('.md') && name !== 'README.md' && !(pilotRoleSources as readonly string[]).includes(name)).sort();
   const expected = nativeRoles.map(role => `${role}.md`).sort();
   if (JSON.stringify(names) !== JSON.stringify(expected)) throw new Error('Role source directory must contain exactly the eight canonical role files.');
   return Object.fromEntries(nativeRoles.map(role => [role, loadRoleDefinition(readFileSync(join(directory, `${role}.md`), 'utf8'), role, `${role}.md`, preflightCommand)])) as Record<NativeRole, RoleDefinition>;

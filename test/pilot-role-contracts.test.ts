@@ -1,0 +1,86 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseDocument } from 'yaml';
+import { nativeRoles } from '../src/native-role-types.ts';
+import { loadRoleDefinitions, pilotRoleSources } from '../src/role-definitions.ts';
+
+const agentsDirectory = fileURLToPath(new URL('../agents/', import.meta.url));
+const eightFiles = nativeRoles.map(role => `${role}.md`);
+const source = (name: string) => readFileSync(join(agentsDirectory, name), 'utf8');
+const frontmatter = (text: string) => {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(text);
+  assert.ok(match, 'role source has frontmatter');
+  return { header: parseDocument(match[1]!).toJSON() as Record<string, unknown>, body: match[2]! };
+};
+type PolicyRule = { capability: string; resource: unknown; effect: string; binding: { host: string; action: string } };
+const policyRules = (header: Record<string, unknown>) => (header.policy as { rules: PolicyRule[] }).rules;
+
+function tempRoleDirectory(t: TestContext, names: readonly string[]): string {
+  const dir = mkdtempSync(join(tmpdir(), 'pilot-role-contracts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of names) copyFileSync(join(agentsDirectory, name), join(dir, name));
+  return dir;
+}
+
+test('pilot engineer source is excluded from the loaded role set', () => {
+  assert.deepEqual([...pilotRoleSources], ['engineer.md']);
+  const loaded = Object.keys(loadRoleDefinitions(agentsDirectory)).sort();
+  assert.deepEqual(loaded, [...nativeRoles].sort());
+  const loadedNames: readonly string[] = loaded;
+  assert.ok(!loadedNames.includes('engineer'));
+});
+
+test('the eight canonical sources plus the pilot engineer source load as exactly the eight roles', t => {
+  const dir = tempRoleDirectory(t, [...eightFiles, 'engineer.md']);
+  assert.deepEqual(Object.keys(loadRoleDefinitions(dir)).sort(), [...nativeRoles].sort());
+});
+
+test('an unknown extra role source still fails the exact-eight check', t => {
+  const dir = tempRoleDirectory(t, [...eightFiles, 'engineer.md']);
+  writeFileSync(join(dir, 'other.md'), source('engineer.md'));
+  assert.throws(() => loadRoleDefinitions(dir), /exactly the eight canonical role files/);
+});
+
+test('a missing canonical role still fails even when the pilot source is present', t => {
+  const dir = tempRoleDirectory(t, [...eightFiles.filter(name => name !== 'lead.md'), 'engineer.md']);
+  assert.throws(() => loadRoleDefinitions(dir), /exactly the eight canonical role files/);
+});
+
+test('engineer frontmatter keeps the schema-v2 shape, inert model, and researcher-identical policy rules', () => {
+  const { header } = frontmatter(source('engineer.md'));
+  assert.deepEqual(Object.keys(header).sort(), ['description', 'mode', 'model', 'policy', 'schemaVersion']);
+  assert.equal(header.schemaVersion, 2);
+  assert.equal(header.mode, 'subagent');
+  assert.equal(header.model, 'openai/gpt-6-luna#low');
+  assert.equal(header.model, frontmatter(source('implementer.md')).header.model);
+  assert.deepEqual(policyRules(header), policyRules(frontmatter(source('researcher.md')).header));
+});
+
+test('engineer policy allows only the read-only pre-approval capabilities', () => {
+  const rules = policyRules(frontmatter(source('engineer.md')).header);
+  const allowed = rules.filter(rule => rule.effect === 'allow');
+  assert.deepEqual(allowed.map(rule => rule.binding.action).sort(), ['glob', 'grep', 'read']);
+  assert.deepEqual(allowed.map(rule => rule.capability).sort(), ['file.find', 'file.read', 'file.search']);
+  for (const action of ['edit', 'shell', 'execute', 'webfetch', 'websearch', 'mcp', 'subagent', 'skill', 'task']) {
+    assert.ok(!rules.some(rule => rule.effect === 'allow' && rule.binding.action.includes(action)), action);
+  }
+  assert.ok(!rules.some(rule => rule.effect === 'allow' && /shell|edit|mcp|web|subagent/.test(rule.capability)));
+});
+
+test('engineer body states the read-only phase, approval gate, no silent reinterpretation, and capability reporting', () => {
+  const body = frontmatter(source('engineer.md')).body.replace(/\s+/g, ' ');
+  assert.match(body, /Capability reporting/);
+  assert.match(body, /tools offered to this request/);
+  assert.match(body, /silently reinterpret the plan/);
+  assert.match(body, /return to Lead without changing files/);
+  assert.match(body, /Tool availability or a permission dialog is not plan approval/);
+  assert.match(body, /only the pre-approval read-only phase/);
+  assert.match(body, /ADR-002/);
+  assert.match(body, /issue 128/);
+  assert.match(body, /not installed on any host/);
+  assert.match(body, /Researcher and Implementer remain/);
+});
