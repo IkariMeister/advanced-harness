@@ -1,7 +1,9 @@
 # Knowledge bundle generation
 
-`npm run knowledge:generate` regenerates the checked-in OKF v0.2 projection under
-`knowledge/`. The explicit allowlist is defined in `scripts/generate-knowledge.ts`:
+`npm run knowledge:generate` writes the OKF v0.2 projection under `knowledge/`. The
+bundle is generated locally and is not committed to Git: `/knowledge/` is in
+`.gitignore`, so a fresh clone has no `knowledge/` directory until you run the
+generator. The explicit allowlist is defined in `scripts/generate-knowledge.ts`:
 the glossary, ADR-003, and the OpenCode-native workflow. Runtime instructions,
 agent templates, and operational memory are excluded.
 
@@ -20,14 +22,16 @@ from the still-pending pilot. Neither projected draft status nor a Proposed ADR
 accepts a decision or authorizes implementation; implementation follows its own
 approved plan.
 
-To roll back generated content, remove or regenerate the four files under
-`knowledge/`. Do not revert or alter canonical source documents as part of bundle
-rollback. The generator derives provenance from Git at runtime rather than storing
-revision hashes in code.
+To roll back generated content, delete the local `knowledge/` directory or regenerate
+it with `npm run knowledge:generate` after correcting the sources. Because the bundle
+is not tracked, rollback involves no Git revert or commit. Do not revert or alter
+canonical source documents as part of bundle rollback. The generator derives
+provenance from Git at runtime rather than storing revision hashes in code.
 
 ## Consuming the bundle
 
-Start at `knowledge/index.md` to discover the projected resources and their types
+Run `npm run knowledge:generate` in your checkout before you consume the bundle.
+Then start at `knowledge/index.md` to discover the projected resources and their types
 (`glossary`, `architecture-decision`, and `workflow`). Each resource carries
 `status: draft` and a revision-pinned `sources[].resource` permalink back to its
 canonical source in `docs/`.
@@ -37,4 +41,6 @@ When reading the bundle, distinguish the current workflow
 Proposed architecture decision (`knowledge/architecture/0003-multi-methodology-development-architecture.md`,
 `type: architecture-decision`, which remains Proposed pending its pilot). Canonical
 documents under `docs/` remain authoritative. Run `npm run knowledge:check` to
-verify OKF v0.2 conformance and reproducible generation against `HEAD`.
+verify OKF v0.2 conformance. That command runs the generator first and then the
+check, so it verifies the bundle it has just generated from `HEAD` rather than a
+previously generated copy; a stale local copy is therefore replaced, not reported.

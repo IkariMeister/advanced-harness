@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cp, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -22,23 +22,28 @@ async function createIsolatedBundleRepo(): Promise<string> {
   execFileSync("git", ["add", "."], { cwd: tempRoot, stdio: "ignore" });
   execFileSync("git", ["commit", "-m", "Initial sources"], { cwd: tempRoot, stdio: "ignore" });
 
-  await cp(join(repoRoot, "knowledge"), join(tempRoot, "knowledge"), { recursive: true });
+  // The bundle is generated locally and not tracked, so generate it here rather than reading the checkout's knowledge/.
   const composed = composeKnowledgeBundle(tempRoot);
   for (const entry of composed) {
+    await mkdir(dirname(join(tempRoot, entry.output)), { recursive: true });
     await writeFile(join(tempRoot, entry.output), entry.content, "utf8");
   }
   return tempRoot;
 }
 
 test("knowledge bundle passes OKF v0.2 conformance and reproducibility check", async () => {
-  const result = await checkKnowledgeBundle(repoRoot);
-  assert.equal(result.checkedFiles, 4);
+  const tempRoot = await createIsolatedBundleRepo();
+  try {
+    const result = await checkKnowledgeBundle(tempRoot);
+    assert.equal(result.checkedFiles, 4);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
 });
 
 test("knowledge bundle check rejects unexpected files and symlinks in knowledge/", async () => {
-  const tempRoot = await mkdtemp(join(tmpdir(), "knowledge-check-"));
+  const tempRoot = await createIsolatedBundleRepo();
   try {
-    await cp(join(repoRoot, "knowledge"), join(tempRoot, "knowledge"), { recursive: true });
     await writeFile(join(tempRoot, "knowledge", "extra.md"), "---\ntype: note\n---\n", "utf8");
     await assert.rejects(() => checkKnowledgeBundle(tempRoot), /Unexpected file in knowledge\//);
 

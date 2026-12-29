@@ -11,6 +11,9 @@ dist/
 coverage/
 *.log
 
+# Generated knowledge bundle: created locally by npm run knowledge:generate, not tracked
+/knowledge/
+
 # Operational state belongs outside this repository (harness-repo ignores only)
 MEMORY.md
 .AGENTS.*.tmp
