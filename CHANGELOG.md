@@ -8,7 +8,7 @@ version between releases.
 
 ### Fixed
 
-- Codex host notes (PR #339): the Implementer role may now perform approved edits and required checks inside its authorized linked worktree when its profile has scoped shell and workspace-write, subject to the workspace-write sandbox and all other instructions. Missing authorization or a real blocker reports "Needs your decision", and the delegation wording applies when prohibited delegation is required. The notes are advisory, and their live behaviour is unverified until manual case CX-M6 is run. Upgrade with `npm run harness:update -- --host codex`, then start fresh threads.
+- Codex host notes (PR #339): the Implementer role may now perform approved edits and required checks inside its authorized linked worktree when its profile has scoped shell and workspace-write, subject to the workspace-write sandbox and all other instructions. Missing authorization or a real blocker reports "Needs your decision", and a child role reports "Needs your decision" for delegation only when the approved task requires prohibited delegation. The notes are advisory, and their live behaviour is unverified until manual case CX-M6 is run. Upgrade with `npm run harness:update -- --host codex`, then start fresh threads.
 
 ## v0.5.1 — 2026-12-21
 
