@@ -124,7 +124,7 @@ test('engineer implementation work requires implementation docs and a documentat
   assert.match(body, /skills\/technical-documentation\/SKILL\.md/);
   assert.match(body, /harness-procedure-documentation-impact/);
   assert.match(body, /harness-procedure-technical-documentation/);
-  assert.match(body, /Enabling a host must map these procedures, including adding the `skill\.load` allow rules and `intendedRoles` entries; this contract grants none of them/);
+  assert.match(body, /Enabling a host must map every procedure named in this file, both the documentation procedures above and the four validation procedures, including the `skill\.load` allow rules \(the OpenCode mechanism; other hosts need their own mapping\) and `intendedRoles` entries\. `engineer` must first become an accepted `intendedRoles` value in code: `src\/procedure-skills\.ts` rejects `intendedRoles` values outside `nativeRoles` in `src\/native-role-types\.ts`, and `engineer` is not in that list yet\. This contract grants none of these\./);
 });
 
 test('engineer self-checks reference the validation procedures as advisory with no grants', () => {
