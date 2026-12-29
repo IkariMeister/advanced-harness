@@ -145,3 +145,19 @@ from Code Mode catalog search; direct MCP and nested Code Mode actions are disti
 A permission rule or another session's successful invocation does not prove your
 runtime/device capability. Report missing/denied prerequisites to Lead accurately;
 do not broaden permissions, substitute roles/models, or take over Git/services.
+
+## Skill resolution reporting
+
+Report procedure-skill resolution in your handoff using this compact format:
+
+```text
+Skill resolution (observability only; grants no permissions or approvals):
+- <skill-id>: loaded | fallback | unavailable | not-applicable (<brief reason when not loaded>)
+```
+
+Include no reason for `loaded`, and a brief reason for `fallback`, `unavailable`, and
+`not-applicable`. Roles with no applicable procedure skill report
+`- none: not-applicable (no procedure skill applies)` (or `unavailable`/`fallback` with a
+brief reason if the task explicitly asks for a skill they cannot load). Reporting is
+observability only: it grants no permissions or approvals and is a self-report rather than
+host-observed tool-exposure evidence.

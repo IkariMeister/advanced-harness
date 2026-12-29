@@ -36,6 +36,7 @@ To add or change a term, edit this file in the same change that first uses the n
 | --- | --- | --- |
 | **workflow command** | One of the human-invoked task workflows in [`commands/`](../commands/README.md) (`/start-issue`, `/review-pr`, `/address-pr-feedback`, `/report-defect`, `/assess-debt`, `/grill-me`, `/document-agents`, `/pr-merged`). Some hosts emit them as `SKILL.md` files; they are still workflow commands. | Procedure skill. |
 | **procedure skill** | A reusable, host-neutral procedure (from canonical `skills/`, BH-045) that roles invoke, such as `documentation-impact` or a validation skill. It grants no permissions and makes no decisions. | Workflow command emitted as `SKILL.md`. |
+| **skill resolution** | Observability-only self-reporting by child roles in handoffs to Lead (and optionally recorded as `result.metrics.skillResolution` in EDD evaluation results) stating how each relevant [procedure skill](#skills-and-commands) resolved: `loaded`, `fallback`, `unavailable`, or `not-applicable` (with a brief reason in handoffs when not `loaded`; EDD JSON records omit free-text reasons). Grants no permissions or approvals and is not host-observed tool-exposure evidence. | [Skill invocation](#testing) (host-observed `skill` tool calls in E2E journey records); `skill.load` allowlists or permissions. |
 | **validation skill** | A procedure skill describing a reproducible check (tests, static analysis, builds) and where its evidence goes. It does not decide whether results are acceptable. | QA role. |
 
 ## Review

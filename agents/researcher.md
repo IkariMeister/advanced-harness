@@ -81,3 +81,19 @@ nested Code Mode actions are separate too. Do not infer availability from a cata
 or another role. Request local Git from Operator and service/MCP context from External
 through Lead; report missing/denied access as observed or unverified without trying
 to bypass ownership.
+
+## Skill resolution reporting
+
+Report procedure-skill resolution in your handoff using this compact format:
+
+```text
+Skill resolution (observability only; grants no permissions or approvals):
+- <skill-id>: loaded | fallback | unavailable | not-applicable (<brief reason when not loaded>)
+```
+
+Include no reason for `loaded`, and a brief reason for `fallback`, `unavailable`, and
+`not-applicable`. Roles with no applicable procedure skill report
+`- none: not-applicable (no procedure skill applies)` (or `unavailable`/`fallback` with a
+brief reason if the task explicitly asks for a skill they cannot load). Reporting is
+observability only: it grants no permissions or approvals and is a self-report rather than
+host-observed tool-exposure evidence.

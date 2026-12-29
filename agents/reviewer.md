@@ -271,3 +271,19 @@ catalog search; direct MCP differs from nested Code Mode actions. A catalog, per
 rule, or successful call in another session does not prove this check can run. Report
 actual missing/denied prerequisites to Lead without broadening permissions or taking
 over Git/services; static coverage is not evidence of live tool availability.
+
+## Skill resolution reporting
+
+Report procedure-skill resolution in your handoff using this compact format:
+
+```text
+Skill resolution (observability only; grants no permissions or approvals):
+- <skill-id>: loaded | fallback | unavailable | not-applicable (<brief reason when not loaded>)
+```
+
+Include no reason for `loaded`, and a brief reason for `fallback`, `unavailable`, and
+`not-applicable`. Roles with no applicable procedure skill report
+`- none: not-applicable (no procedure skill applies)` (or `unavailable`/`fallback` with a
+brief reason if the task explicitly asks for a skill they cannot load). Reporting is
+observability only: it grants no permissions or approvals and is a self-report rather than
+host-observed tool-exposure evidence.

@@ -65,6 +65,7 @@ A measured `0` is a valid observed value. For unobserved, waived, or telemetry-u
 | Handoff count (`handoffCount`) | `<count or status>` | `<basis>` | `<completed delegations>` |
 | Role transitions (`roleTransitions`) | `<sequence or count>` | `<basis>` | `<e.g., lead->operator>` |
 | Skills invoked (`skillsInvoked`) | `<list or status>` | `<basis>` | `<loaded true/false>` |
+| Skill resolution (`skillResolution`, optional) | `<loaded / fallback / unavailable / not-applicable counts or status>` | `<basis>` | `<observability-only self-report; omit free-text reasons in JSON>` |
 | Context reconstruction (`contextReconstructionCount`) | `<count or status>` | `<basis>` | `<re-discovery events>` |
 | Latency (`durationMs` / wall time) | `<ms or status>` | `<basis>` | `<per-repeat or end-to-end>` |
 | Token usage & cost (`tokenUsage`, `tokenCostUsd`) | `<tokens / USD or unknown>` | `<basis>` | `<pricing basis or why unknown>` |

@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import Ajv2020Import from 'ajv/dist/2020.js';
 import type { ValidateFunction } from 'ajv/dist/2020.js';
 import {
+  EVAL_ROLES,
   loadScenarioCorpus,
+  SKILL_RESOLUTION_STATUSES,
   validateCorpusCoverage,
   validateResult,
   validateRubric,
@@ -305,5 +307,198 @@ describe('EDD v1 evaluation contracts', () => {
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  it('validates optional metrics.skillResolution with AJV and validateResult parity (#296)', () => {
+    const schema = readJson('eval/schemas/result.schema.json') as {
+      properties: {
+        metrics: {
+          properties: {
+            skillResolution: {
+              properties: {
+                counts: { required: string[]; properties: Record<string, unknown> };
+                entries: {
+                  items: {
+                    properties: {
+                      status: { enum: string[] };
+                      role: { enum: string[] };
+                    };
+                  };
+                };
+              };
+            };
+          };
+        };
+      };
+    };
+    const srSchema = schema.properties.metrics.properties.skillResolution.properties;
+    assert.deepEqual(
+      [...SKILL_RESOLUTION_STATUSES].sort(),
+      [...srSchema.entries.items.properties.status.enum].sort(),
+    );
+    assert.deepEqual(
+      [...SKILL_RESOLUTION_STATUSES].sort(),
+      [...srSchema.counts.required].sort(),
+    );
+    assert.deepEqual(
+      [...SKILL_RESOLUTION_STATUSES].sort(),
+      Object.keys(srSchema.counts.properties).sort(),
+    );
+    assert.deepEqual(
+      [...EVAL_ROLES].sort(),
+      [...srSchema.entries.items.properties.role.enum].sort(),
+    );
+
+    const baseResult = readJson('eval/examples/result.example.json') as Record<string, unknown>;
+    const baseMetrics = baseResult.metrics as Record<string, unknown>;
+
+    const validResult = {
+      ...baseResult,
+      metrics: {
+        ...baseMetrics,
+        skillResolution: {
+          counts: { loaded: 1, fallback: 1, unavailable: 1, 'not-applicable': 1 },
+          entries: [
+            { skillId: 'harness-procedure-unit-tests', status: 'loaded', role: 'implementer' },
+            { skillId: 'harness-procedure-documentation-impact', status: 'fallback', role: 'planner' },
+            { skillId: 'harness-procedure-static-analysis', status: 'unavailable', role: 'qa' },
+            { skillId: 'none', status: 'not-applicable', role: 'researcher' },
+          ],
+        },
+      },
+    };
+    assertSchemaValid(validateResultSchema, validResult, 'result with all 4 skillResolution statuses');
+    const validated = validateResult(validResult);
+    assert.deepEqual(validated.metrics.skillResolution?.counts, {
+      loaded: 1,
+      fallback: 1,
+      unavailable: 1,
+      'not-applicable': 1,
+    });
+    assert.equal(validated.metrics.skillResolution?.entries.length, 4);
+
+    const emptyEntriesResult = {
+      ...baseResult,
+      metrics: {
+        ...baseMetrics,
+        skillResolution: {
+          counts: { loaded: 0, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+          entries: [],
+        },
+      },
+    };
+    assertSchemaValid(validateResultSchema, emptyEntriesResult, 'result with empty skillResolution entries');
+    assert.deepEqual(validateResult(emptyEntriesResult).metrics.skillResolution?.entries, []);
+
+    const invalidCases: Array<{ label: string; sr: unknown; pattern: RegExp }> = [
+      {
+        label: 'invalid status',
+        sr: {
+          counts: { loaded: 1, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+          entries: [{ skillId: 'harness-procedure-unit-tests', status: 'denied' }],
+        },
+        pattern: /status must be one of/,
+      },
+      {
+        label: 'invalid role',
+        sr: {
+          counts: { loaded: 1, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+          entries: [{ skillId: 'harness-procedure-unit-tests', status: 'loaded', role: 'admin' }],
+        },
+        pattern: /role must be one of/,
+      },
+      {
+        label: 'skillId with spaces',
+        sr: {
+          counts: { loaded: 1, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+          entries: [{ skillId: 'my skill', status: 'loaded' }],
+        },
+        pattern: /must match \^\[A-Za-z0-9\._-\]\+\$/,
+      },
+      {
+        label: 'skillId with path separator',
+        sr: {
+          counts: { loaded: 1, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+          entries: [{ skillId: 'skills/unit-tests', status: 'loaded' }],
+        },
+        pattern: /must match \^\[A-Za-z0-9\._-\]\+\$/,
+      },
+      {
+        label: 'skillId with URL',
+        sr: {
+          counts: { loaded: 1, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+          entries: [{ skillId: 'https://example.invalid/skill', status: 'loaded' }],
+        },
+        pattern: /must match \^\[A-Za-z0-9\._-\]\+\$/,
+      },
+      {
+        label: 'skillId single dot',
+        sr: {
+          counts: { loaded: 1, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+          entries: [{ skillId: '.', status: 'loaded' }],
+        },
+        pattern: /must not be "\." or "\.\."/,
+      },
+      {
+        label: 'skillId double dot',
+        sr: {
+          counts: { loaded: 1, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+          entries: [{ skillId: '..', status: 'loaded' }],
+        },
+        pattern: /must not be "\." or "\.\."/,
+      },
+      {
+        label: 'extra free-text reason on entry',
+        sr: {
+          counts: { loaded: 0, fallback: 1, unavailable: 0, 'not-applicable': 0 },
+          entries: [
+            {
+              skillId: 'harness-procedure-unit-tests',
+              status: 'fallback',
+              reason: 'no skill tool offered',
+            },
+          ],
+        },
+        pattern: /not an allowed property/,
+      },
+      {
+        label: 'extra reason on skillResolution',
+        sr: {
+          counts: { loaded: 0, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+          entries: [],
+          reason: 'extra',
+        },
+        pattern: /not an allowed property/,
+      },
+      {
+        label: 'extra key on counts',
+        sr: {
+          counts: { loaded: 0, fallback: 0, unavailable: 0, 'not-applicable': 0, unknown: 0 },
+          entries: [],
+        },
+        pattern: /not an allowed property/,
+      },
+    ];
+
+    for (const { label, sr, pattern } of invalidCases) {
+      const candidate = { ...baseResult, metrics: { ...baseMetrics, skillResolution: sr } };
+      assert.equal(validateResultSchema(candidate), false, `Schema should reject: ${label}`);
+      assert.throws(() => validateResult(candidate), pattern, `validateResult should reject: ${label}`);
+    }
+
+    const mismatchedCounts = {
+      ...baseResult,
+      metrics: {
+        ...baseMetrics,
+        skillResolution: {
+          counts: { loaded: 2, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+          entries: [{ skillId: 'harness-procedure-unit-tests', status: 'loaded' }],
+        },
+      },
+    };
+    assert.throws(
+      () => validateResult(mismatchedCounts),
+      /counts\.loaded \(2\) must equal entries count with status "loaded" \(1\)/,
+    );
   });
 });

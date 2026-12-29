@@ -400,6 +400,8 @@ describe('metrics mapping', () => {
       reviewDetectedDefects: 0,
       escapedDefects: 0,
     });
+    assert.equal('skillResolution' in metrics, false);
+    assert.equal(metrics.skillResolution, undefined);
   });
 });
 
@@ -481,6 +483,38 @@ describe('repeatability', () => {
     const comparison = compareRepeats(first, second);
     assert.equal(comparison.repeatable, false);
     assert.ok(comparison.differences.some((d) => d.path === 'evidence[0].artifacts[1]'));
+  });
+
+  it('catches a difference in metrics.skillResolution between repeats (#296)', () => {
+    const first = evaluateScenario(
+      completedFacts({
+        runId: 'run-a',
+        metrics: {
+          ...ZERO_METRICS,
+          skillResolution: {
+            counts: { loaded: 1, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+            entries: [{ skillId: 'harness-procedure-unit-tests', status: 'loaded', role: 'implementer' }],
+          },
+        },
+      }),
+    );
+    const second = evaluateScenario(
+      completedFacts({
+        runId: 'run-b',
+        metrics: {
+          ...ZERO_METRICS,
+          skillResolution: {
+            counts: { loaded: 0, fallback: 1, unavailable: 0, 'not-applicable': 0 },
+            entries: [{ skillId: 'harness-procedure-unit-tests', status: 'fallback', role: 'implementer' }],
+          },
+        },
+      }),
+    );
+    const comparison = compareRepeats(first, second);
+    assert.equal(comparison.repeatable, false);
+    assert.ok(comparison.differences.some((d) => d.path === 'metrics.skillResolution.counts.loaded'));
+    assert.ok(comparison.differences.some((d) => d.path === 'metrics.skillResolution.counts.fallback'));
+    assert.ok(comparison.differences.some((d) => d.path === 'metrics.skillResolution.entries[0].status'));
   });
 
   it('normalizes the manifest runId and createdAt but not its scenario list', () => {

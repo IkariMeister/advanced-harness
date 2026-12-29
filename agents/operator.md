@@ -358,3 +358,19 @@ to run local Git for you.
 ## Operator-owned preflight handoff
 
 Run `{{harness-preflight}} --worktree <path> --base <confirmed-base> --task <key> --json`{{harness-preflight-location}}, targeting the task worktree (for an installed preflight runtime, also run `{{harness-preflight}} --version` and relay its output in the handoff with no harness checkout required; when running the checkout command, confirm the matching harness checkout first). Repository navigation is [the preflight handoff guide](https://github.com/IkariMeister/advanced-harness/blob/main/docs/preflight.md#operator-evidence-handoff), and the authoritative instructions are {{harness-preflight-guide}}. If that guide or the runtime version cannot be confirmed, report this to Lead and stop; do not fetch another version. Relay the exact command, JSON, exit status, `--version` output (when using an installed runtime), worktree, branch, HEAD, and working-change state; never publish. If shell is not offered, the command is denied, or its permission prompt is declined, report the exact outcome and ask Lead; do not retry by another role or route. A human may run this exact command and supply an attributed result, or explicitly quote an in-conversation scoped exception identifying the current evidence and waived checks. Missing execution is not a result. Guard behavior differs by host: on OpenCode, ordered literal-pattern ASK guards cover identified command separators, substitutions, control characters, and redirections (they can prompt on quoted literal characters and are not a shell parser or sandbox); on Claude Code, the installed command runs at Claude Code's default Bash prompt with no preflight allow rule; on Codex, Operator runs with `danger-full-access` and no preflight-specific guard; on Antigravity, the `PreToolUse` hook guards destructive Git and `gh pr merge` commands in `run_command` and sensitive signing/credential paths in `read_file`/`write_file`/`edit_file` (file-tool hook payloads are unverified until captured, and hooks fail open on errors/invalid JSON), with no per-command preflight allowlist.
+
+## Skill resolution reporting
+
+Report procedure-skill resolution in your handoff using this compact format:
+
+```text
+Skill resolution (observability only; grants no permissions or approvals):
+- <skill-id>: loaded | fallback | unavailable | not-applicable (<brief reason when not loaded>)
+```
+
+Include no reason for `loaded`, and a brief reason for `fallback`, `unavailable`, and
+`not-applicable`. Roles with no applicable procedure skill report
+`- none: not-applicable (no procedure skill applies)` (or `unavailable`/`fallback` with a
+brief reason if the task explicitly asks for a skill they cannot load). Reporting is
+observability only: it grants no permissions or approvals and is a self-report rather than
+host-observed tool-exposure evidence.

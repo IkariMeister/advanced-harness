@@ -207,7 +207,33 @@ function withProcedureSkills(definitions: Record<typeof nativeRoles[number], Nat
   return definitions;
 }
 
-const currentNormalizedDefinitions = () => withProcedureSkills(withExternalPreflightHandoff(withExternalReviewPayload(withExternalBootstrap(withQaGitContext(withOperatorFetch(structuredClone(legacyNormalizedDefinitions())))))));
+const skillResolutionSection = [
+  '## Skill resolution reporting',
+  '',
+  'Report procedure-skill resolution in your handoff using this compact format:',
+  '',
+  '```text',
+  'Skill resolution (observability only; grants no permissions or approvals):',
+  '- <skill-id>: loaded | fallback | unavailable | not-applicable (<brief reason when not loaded>)',
+  '```',
+  '',
+  'Include no reason for `loaded`, and a brief reason for `fallback`, `unavailable`, and',
+  '`not-applicable`. Roles with no applicable procedure skill report',
+  '`- none: not-applicable (no procedure skill applies)` (or `unavailable`/`fallback` with a',
+  'brief reason if the task explicitly asks for a skill they cannot load). Reporting is',
+  'observability only: it grants no permissions or approvals and is a self-report rather than',
+  'host-observed tool-exposure evidence.',
+].join('\n');
+
+// #296: child role contracts include the observability-only skill-resolution handoff reporting convention.
+function withSkillResolutionHandoff(definitions: Record<typeof nativeRoles[number], NativeDefinition>): Record<typeof nativeRoles[number], NativeDefinition> {
+  for (const role of ['external', 'researcher', 'qa'] as const) {
+    definitions[role].system = `${definitions[role].system.trimEnd()}\n\n${skillResolutionSection}`;
+  }
+  return definitions;
+}
+
+const currentNormalizedDefinitions = () => withSkillResolutionHandoff(withProcedureSkills(withExternalPreflightHandoff(withExternalReviewPayload(withExternalBootstrap(withQaGitContext(withOperatorFetch(structuredClone(legacyNormalizedDefinitions()))))))));
 
 test('strict role source compiler preserves current normalized OpenCode definitions for all roles', () => {
   const baseline = legacyNormalizedDefinitions();
@@ -466,4 +492,23 @@ test('mcp.tool capability mapping is restricted to external and rejects malforme
   assert.equal(star.policy.rules[0]?.capability, 'all');
   const nonExternal = normalizeOpenCodePolicy('lead', [{ action: 'figma*', resource: '*', effect: 'ask' }]);
   assert.equal(nonExternal.diagnostics[0]?.code, 'unknown-capability');
+});
+
+test('all child role contracts include observability-only skill-resolution reporting and Lead surfaces unavailable/fallback (#296)', () => {
+  const definitions = loadRoleDefinitions(fileURLToPath(agents));
+  const childRoles = ['planner', 'implementer', 'reviewer', 'qa', 'external', 'operator', 'researcher'] as const;
+  for (const role of childRoles) {
+    const text = definitions[role].instructions;
+    assert.ok(text.includes('Skill resolution (observability only; grants no permissions or approvals):'), `${role} includes skill-resolution header`);
+    for (const status of ['loaded', 'fallback', 'unavailable', 'not-applicable']) {
+      assert.ok(text.includes(status), `${role} mentions ${status}`);
+    }
+    assert.ok(text.includes('- none: not-applicable (no procedure skill applies)'), `${role} documents none/not-applicable fallback`);
+    assert.ok(text.includes('observability only') && text.includes('grants no permissions or approvals') && text.includes('self-report'), `${role} states observability-only and self-report boundary`);
+  }
+
+  const leadText = definitions.lead.instructions;
+  assert.ok(leadText.includes('unavailable') && leadText.includes('fallback'), 'Lead surfaces unavailable/fallback statuses');
+  assert.ok(leadText.includes('observability only') && leadText.includes('self-reported `loaded`'), 'Lead distinguishes self-reported loaded from host evidence');
+  assert.ok(leadText.includes('Never broaden permissions or substitute roles or\nmodels to work around a missing skill'), 'Lead forbids permission broadening or role/model substitution');
 });

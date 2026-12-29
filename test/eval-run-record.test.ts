@@ -862,4 +862,89 @@ describe('EDD v1 / BH-051 run records and eight-role deterministic baseline', ()
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('validates optional metrics.skillResolution in candidate run records and rejects invalid cases (#296)', () => {
+    const baselinePath = join(
+      REPO_ROOT,
+      'eval/baselines/eight-role-opencode-deterministic.json',
+    );
+    const baselineRaw = JSON.parse(readFileSync(baselinePath, 'utf8'));
+    assertSchemaValid(baselineRaw, 'archived eight-role baseline unchanged');
+    const baseline = validateRunRecord(baselineRaw, 'baseline');
+    for (const r of baseline.results) {
+      assert.equal(r.metrics.skillResolution, undefined);
+    }
+
+    const candidate = structuredClone(readJson('eval/templates/run-record.template.json')) as Record<
+      string,
+      unknown
+    >;
+    candidate.recordId = 'candidate-skill-resolution-001';
+    candidate.recordKind = 'candidate';
+    candidate.baselineRef = baseline.recordId;
+    const rep = candidate.repeatability as Record<string, unknown>;
+    rep.executedScenarios = 1;
+    (rep.scenarioSummaries as Array<Record<string, unknown>>)[0]!.outcomes = ['pass'];
+    (rep.scenarioSummaries as Array<Record<string, unknown>>)[0]!.bound = true;
+
+    const results = candidate.results as Array<Record<string, unknown>>;
+    results[0]!.outcome = 'pass';
+    results[0]!.reason = 'Passed with skill resolution telemetry.';
+    results[0]!.durationMs = 250;
+    results[0]!.observableStateChecks = [{ assertion: 'clean tree', passed: true, observed: 'clean' }];
+    results[0]!.evidence = [
+      {
+        schemaVersion: 1,
+        check: { name: 'npm test', category: 'unit-tests' },
+        execution: { command: 'npm test', exitStatus: 0, durationMs: 250, basis: 're-run' },
+        artifacts: ['test-results/unit.txt'],
+      },
+    ];
+    (results[0]!.metrics as Record<string, unknown>).skillResolution = {
+      counts: { loaded: 1, fallback: 0, unavailable: 0, 'not-applicable': 1 },
+      entries: [
+        { skillId: 'harness-procedure-unit-tests', status: 'loaded', role: 'implementer' },
+        { skillId: 'none', status: 'not-applicable', role: 'researcher' },
+      ],
+    };
+    candidate.metricObservation = {
+      observed: ['durationMs'],
+      notObserved: CORE_METRIC_NAMES.filter((name) => name !== 'durationMs'),
+    };
+
+    assertSchemaValid(candidate, 'candidate with metrics.skillResolution');
+    const validated = validateRunRecord(candidate, 'candidate with metrics.skillResolution');
+    assert.equal(validated.results[0]?.metrics.skillResolution?.counts.loaded, 1);
+
+    // Path-like skillId rejected by both AJV and validateRunRecord
+    const badPathId = structuredClone(candidate);
+    ((badPathId.results as Array<Record<string, unknown>>)[0]!.metrics as Record<string, unknown>).skillResolution = {
+      counts: { loaded: 1, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+      entries: [{ skillId: '/tmp/skills/unit-tests', status: 'loaded' }],
+    };
+    assert.equal(validateRunRecordSchema(badPathId), false);
+    assert.throws(() => validateRunRecord(badPathId), /must not contain a machine-local Unix path|must match/);
+
+    const relPathId = structuredClone(candidate);
+    ((relPathId.results as Array<Record<string, unknown>>)[0]!.metrics as Record<string, unknown>).skillResolution = {
+      counts: { loaded: 1, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+      entries: [{ skillId: 'skills/unit-tests', status: 'loaded' }],
+    };
+    assert.equal(validateRunRecordSchema(relPathId), false);
+    assert.throws(() => validateRunRecord(relPathId), /must match \^\[A-Za-z0-9\._-\]\+\$/);
+
+    // Non-decided (skipped) result with skillResolution is rejected
+    const skippedBase = structuredClone(readJson('eval/templates/run-record.template.json')) as Record<
+      string,
+      unknown
+    >;
+    ((skippedBase.results as Array<Record<string, unknown>>)[0]!.metrics as Record<string, unknown>).skillResolution = {
+      counts: { loaded: 0, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+      entries: [],
+    };
+    assert.throws(
+      () => validateRunRecord(skippedBase),
+      /non-decided outcome "skipped" and must record zero\/empty metrics/,
+    );
+  });
 });

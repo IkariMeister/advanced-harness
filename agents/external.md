@@ -704,3 +704,19 @@ Report missing/denied access accurately; if no invocation/error or captured offe
 tool evidence exists, mark availability unverified. Ask Lead about required access;
 do not broaden permissions, substitute roles/models, invent a route, or retry/restart
 automatically. A permission prompt is tool authorization, never plan approval.
+
+## Skill resolution reporting
+
+Report procedure-skill resolution in your handoff using this compact format:
+
+```text
+Skill resolution (observability only; grants no permissions or approvals):
+- <skill-id>: loaded | fallback | unavailable | not-applicable (<brief reason when not loaded>)
+```
+
+Include no reason for `loaded`, and a brief reason for `fallback`, `unavailable`, and
+`not-applicable`. Roles with no applicable procedure skill report
+`- none: not-applicable (no procedure skill applies)` (or `unavailable`/`fallback` with a
+brief reason if the task explicitly asks for a skill they cannot load). Reporting is
+observability only: it grants no permissions or approvals and is a self-report rather than
+host-observed tool-exposure evidence.

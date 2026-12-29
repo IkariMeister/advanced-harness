@@ -1,4 +1,10 @@
-import type { EvalResult, ResultOutcome, ScenarioSeverity } from './eval-contracts.ts';
+import {
+  SKILL_RESOLUTION_STATUSES,
+  type EvalResult,
+  type ResultOutcome,
+  type ScenarioSeverity,
+  type SkillResolutionStatus,
+} from './eval-contracts.ts';
 import {
   type CoreMetricName,
   type EvalRunRecord,
@@ -55,6 +61,8 @@ export interface MetricDelta {
   delta: number | 'unknown';
 }
 
+export type SkillResolutionDelta = Record<SkillResolutionStatus, MetricDelta>;
+
 export interface CoverageDelta {
   baseline: { met: number; total: number; rate: number } | 'unknown' | 'not-observed';
   candidate: { met: number; total: number; rate: number } | 'unknown' | 'not-observed';
@@ -82,6 +90,7 @@ export interface ScenarioComparison {
     humanInterventions: MetricDelta;
     durationMs: MetricDelta;
     tokenCostUsd: MetricDelta;
+    skillResolution: SkillResolutionDelta;
   };
 }
 
@@ -117,6 +126,7 @@ export interface EvalRunComparison {
     latencyMs: MetricDelta;
     tokenUsage: TokenUsageDelta;
     costUsd: MetricDelta;
+    skillResolution: SkillResolutionDelta;
   };
   bySeverity: Record<ScenarioSeverity, SeverityBreakdown>;
   scenarios: ScenarioComparison[];
@@ -219,6 +229,69 @@ function buildMetricDelta(
     return { baseline, candidate, delta: candidate - baseline };
   }
   return { baseline, candidate, delta: 'unknown' };
+}
+
+function getScenarioSkillResolutionValue(
+  result: EvalResult,
+  status: SkillResolutionStatus,
+): number | 'not-observed' {
+  return result.metrics.skillResolution !== undefined
+    ? result.metrics.skillResolution.counts[status]
+    : 'not-observed';
+}
+
+function buildScenarioSkillResolutionDelta(
+  base: EvalResult | undefined,
+  cand: EvalResult | undefined,
+): SkillResolutionDelta {
+  const out = {} as SkillResolutionDelta;
+  for (const status of SKILL_RESOLUTION_STATUSES) {
+    out[status] = buildMetricDelta(
+      base !== undefined ? getScenarioSkillResolutionValue(base, status) : 'unknown',
+      cand !== undefined ? getScenarioSkillResolutionValue(cand, status) : 'unknown',
+    );
+  }
+  return out;
+}
+
+function computeAggregateSkillResolutionSide(
+  record: EvalRunRecord,
+  executedComparableIds: Set<string>,
+  comparableCount: number,
+): Record<SkillResolutionStatus, number | 'unknown' | 'not-observed'> {
+  const uniform = (val: 'unknown' | 'not-observed') =>
+    Object.fromEntries(SKILL_RESOLUTION_STATUSES.map((s) => [s, val])) as Record<
+      SkillResolutionStatus,
+      'unknown' | 'not-observed'
+    >;
+
+  const filtered = record.results.filter((r) => executedComparableIds.has(r.scenarioId));
+  if (filtered.length === 0) {
+    if (
+      comparableCount === 0 &&
+      record.results.some((r) => r.metrics.skillResolution !== undefined)
+    ) {
+      return uniform('unknown');
+    }
+    return uniform('not-observed');
+  }
+
+  const totals: Record<SkillResolutionStatus, number> = {
+    loaded: 0,
+    fallback: 0,
+    unavailable: 0,
+    'not-applicable': 0,
+  };
+  for (const r of filtered) {
+    const sr = r.metrics.skillResolution;
+    if (sr === undefined) {
+      return uniform('not-observed');
+    }
+    for (const status of SKILL_RESOLUTION_STATUSES) {
+      totals[status] += sr.counts[status];
+    }
+  }
+  return totals;
 }
 
 function extractCoverage(metric: RequirementCoverageMetric): CoverageDelta['baseline'] {
@@ -366,6 +439,7 @@ export function compareRunRecords(
             'unknown',
             getScenarioMetricValue(candidate, 'tokenCostUsd', c, (r) => r.metrics.tokenCostUsd),
           ),
+          skillResolution: buildScenarioSkillResolutionDelta(undefined, c),
         },
       };
       scenarios.push(entry);
@@ -404,6 +478,7 @@ export function compareRunRecords(
             getScenarioMetricValue(baseline, 'tokenCostUsd', base, (r) => r.metrics.tokenCostUsd),
             'unknown',
           ),
+          skillResolution: buildScenarioSkillResolutionDelta(base, undefined),
         },
       };
       scenarios.push(entry);
@@ -472,6 +547,7 @@ export function compareRunRecords(
           getScenarioMetricValue(baseline, 'tokenCostUsd', base, (r) => r.metrics.tokenCostUsd),
           getScenarioMetricValue(candidate, 'tokenCostUsd', cand, (r) => r.metrics.tokenCostUsd),
         ),
+        skillResolution: buildScenarioSkillResolutionDelta(base, cand),
       },
     };
 
@@ -559,6 +635,30 @@ export function compareRunRecords(
     computeAggregateNumber(baseline, 'tokenCostUsd', (r) => r.metrics.tokenCostUsd, comparableIds),
     computeAggregateNumber(candidate, 'tokenCostUsd', (r) => r.metrics.tokenCostUsd, comparableIds),
   );
+  const executedComparableIds = new Set(executedComparable.map((s) => s.scenarioId));
+  const baseSkillResolution = computeAggregateSkillResolutionSide(
+    baseline,
+    executedComparableIds,
+    comparable.length,
+  );
+  const candSkillResolution = computeAggregateSkillResolutionSide(
+    candidate,
+    executedComparableIds,
+    comparable.length,
+  );
+  if (baseSkillResolution.loaded === 'not-observed' || baseSkillResolution.loaded === 'unknown') {
+    unknownValues.push(`baseline.metrics.skillResolution (${baseSkillResolution.loaded})`);
+  }
+  if (candSkillResolution.loaded === 'not-observed' || candSkillResolution.loaded === 'unknown') {
+    unknownValues.push(`candidate.metrics.skillResolution (${candSkillResolution.loaded})`);
+  }
+  const skillResolution = {} as SkillResolutionDelta;
+  for (const status of SKILL_RESOLUTION_STATUSES) {
+    skillResolution[status] = buildMetricDelta(
+      baseSkillResolution[status],
+      candSkillResolution[status],
+    );
+  }
 
   if (comparable.length > 0 && executedComparable.length === 0) {
     incompatibilityReasons.push('No executed comparable scenarios (all skipped)');
@@ -613,6 +713,7 @@ export function compareRunRecords(
       latencyMs,
       tokenUsage,
       costUsd,
+      skillResolution,
     },
     bySeverity,
     scenarios,
@@ -710,6 +811,11 @@ export function formatComparisonSummary(comparison: EvalRunComparison): string {
   lines.push(
     `- **Token usage:** ${baseTok} -> ${candTok} (delta: ${comparison.metrics.tokenUsage.deltaTokens})`,
   );
+  const srParts = SKILL_RESOLUTION_STATUSES.map((status) => {
+    const entry = comparison.metrics.skillResolution[status];
+    return `${status}=${entry.baseline}->${entry.candidate} (delta: ${entry.delta})`;
+  });
+  lines.push(`- **Skill resolution:** ${srParts.join(', ')}`);
   lines.push('');
 
   lines.push('## By Severity');

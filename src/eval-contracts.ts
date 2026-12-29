@@ -10,6 +10,7 @@ import {
   assertNonNegativeInteger,
   assertNonNegativeNumber,
   assertObject,
+  assertRegexString,
   assertScenarioId,
   assertSemver,
   assertStringArray,
@@ -111,6 +112,29 @@ export type EvidenceCategory = (typeof EVIDENCE_CATEGORIES)[number];
 
 export const EVIDENCE_BASES = ['re-run', 'judged from evidence only'] as const;
 export type EvidenceBasis = (typeof EVIDENCE_BASES)[number];
+
+export const SKILL_RESOLUTION_STATUSES = [
+  'loaded',
+  'fallback',
+  'unavailable',
+  'not-applicable',
+] as const;
+export type SkillResolutionStatus = (typeof SKILL_RESOLUTION_STATUSES)[number];
+
+export type SkillResolutionCounts = Record<SkillResolutionStatus, number>;
+
+export interface SkillResolutionEntry {
+  skillId: string;
+  status: SkillResolutionStatus;
+  role?: EvalRole;
+}
+
+export interface SkillResolution {
+  counts: SkillResolutionCounts;
+  entries: SkillResolutionEntry[];
+}
+
+const SKILL_RESOLUTION_ID_RE = /^[A-Za-z0-9._-]+$/;
 
 export interface EvalScenario {
   schemaVersion: 1;
@@ -236,6 +260,7 @@ export interface EvalResult {
     reviewDetectedDefects: number;
     escapedDefects: number;
     tokenCostUsd?: number;
+    skillResolution?: SkillResolution;
   };
 }
 
@@ -681,7 +706,7 @@ export function validateResult(input: unknown, path = 'result'): EvalResult {
       'reviewDetectedDefects',
       'escapedDefects',
     ],
-    ['tokenCostUsd'],
+    ['tokenCostUsd', 'skillResolution'],
     `${path}.metrics`,
   );
   const metrics: EvalResult['metrics'] = {
@@ -711,6 +736,12 @@ export function validateResult(input: unknown, path = 'result'): EvalResult {
       `${path}.metrics.tokenCostUsd`,
     );
   }
+  if (mObj.skillResolution !== undefined) {
+    metrics.skillResolution = validateSkillResolution(
+      mObj.skillResolution,
+      `${path}.metrics.skillResolution`,
+    );
+  }
 
   return {
     schemaVersion,
@@ -724,6 +755,64 @@ export function validateResult(input: unknown, path = 'result'): EvalResult {
     evidence,
     metrics,
   };
+}
+
+function validateSkillResolution(input: unknown, path: string): SkillResolution {
+  const obj = assertObject(input, path);
+  assertAllowedKeys(obj, ['counts', 'entries'], [], path);
+
+  const countsObj = assertObject(obj.counts, `${path}.counts`);
+  assertAllowedKeys(countsObj, SKILL_RESOLUTION_STATUSES, [], `${path}.counts`);
+  const counts = {
+    loaded: assertNonNegativeInteger(countsObj.loaded, `${path}.counts.loaded`),
+    fallback: assertNonNegativeInteger(countsObj.fallback, `${path}.counts.fallback`),
+    unavailable: assertNonNegativeInteger(countsObj.unavailable, `${path}.counts.unavailable`),
+    'not-applicable': assertNonNegativeInteger(
+      countsObj['not-applicable'],
+      `${path}.counts.not-applicable`,
+    ),
+  } satisfies SkillResolutionCounts;
+
+  if (!Array.isArray(obj.entries)) {
+    throw new Error(`${path}.entries must be an array.`);
+  }
+  const tallied: SkillResolutionCounts = {
+    loaded: 0,
+    fallback: 0,
+    unavailable: 0,
+    'not-applicable': 0,
+  };
+  const entries: SkillResolutionEntry[] = obj.entries.map((raw, idx) => {
+    const ePath = `${path}.entries[${idx}]`;
+    const entryObj = assertObject(raw, ePath);
+    assertAllowedKeys(entryObj, ['skillId', 'status'], ['role'], ePath);
+    const skillId = assertRegexString(
+      entryObj.skillId,
+      SKILL_RESOLUTION_ID_RE,
+      'must match ^[A-Za-z0-9._-]+$',
+      `${ePath}.skillId`,
+    );
+    if (skillId === '.' || skillId === '..') {
+      throw new Error(`${ePath}.skillId must not be "." or "..".`);
+    }
+    const status = assertEnum(entryObj.status, SKILL_RESOLUTION_STATUSES, `${ePath}.status`);
+    tallied[status] += 1;
+    const entry: SkillResolutionEntry = { skillId, status };
+    if (entryObj.role !== undefined) {
+      entry.role = assertEnum(entryObj.role, EVAL_ROLES, `${ePath}.role`);
+    }
+    return entry;
+  });
+
+  for (const status of SKILL_RESOLUTION_STATUSES) {
+    if (counts[status] !== tallied[status]) {
+      throw new Error(
+        `${path}.counts.${status} (${counts[status]}) must equal entries count with status "${status}" (${tallied[status]}).`,
+      );
+    }
+  }
+
+  return { counts, entries };
 }
 
 function normalizeForCrossSetCheck(text: string): string {
