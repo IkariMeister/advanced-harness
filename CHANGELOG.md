@@ -10,6 +10,10 @@ version between releases.
 
 - `/pr-merged` workflow command for post-merge work (after the human merges a PR): External verifies the merge read-only and reports the remote head branch and linked issue without deleting or writing either; Lead runs the memory learning review and `MEMORY.md` pruning with the existing approval gates; Operator removes the task worktree and local branch only when they are clean and pushed, and preserves remote branches. Agents never merge, and arguments are never merge confirmation. Approved `AGENTS.md` promotions are not written after a merge: their full approved diff text goes verbatim to the cleanup report and a proposed follow-up issue or `/document-agents` run instead of a direct base-branch commit. Lead presents it to the human before Operator removes those entries from `MEMORY.md` as a separate, reported step. Existing installs receive the command through `harness:update`; a user-owned command or skill with the same name is treated as customized and handled by the existing preview and overwrite confirmation. Kept stale candidates restart `last-used-task` without a `reviewed-keep` marker, and an obsolete proposal requires verified `missing` evidence (tri-state `exists`, `missing`, or `unknown`). See [PR merged](docs/task-workflows.md#pr-merged-post-merge-cleanup-and-learnings).
 
+### Fixed
+
+- `harness:update` and a rerun of `harness:install` can relocate an installer-owned, misordered `* *` deny ahead of earlier unowned `allow`/`ask` rules that exactly match a current native role rule (#334). Unowned matches stay unowned and are kept on uninstall. A matching rule the receipt owns stays owned and is listed as `(harness-owned)`. The preview lists each one as `! now live` before the typed confirmation. Other unowned rules, duplicates, identity conflicts, non-matching integration-owned rules, and deny-shadowed rules still block with no writes, and placing a new `* *` deny or an ask-to-deny transition still blocks on unowned exact native matches. Upgrade: run `npm run harness:update` (or a rerun of `npm run harness:install`) for each OpenCode install.
+
 ## v0.5.1 — 2026-12-21
 
 ### Fixed
