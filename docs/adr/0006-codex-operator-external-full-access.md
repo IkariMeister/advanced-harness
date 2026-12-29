@@ -61,7 +61,7 @@ Derive the sandbox from each role's source policy. A role that edits files or ha
 
 **Positive:** Operator can run the local Git and `git fetch` its contract needs on Codex without a route through External. Each role's sandbox follows its source policy. Every launch stays behind a host permission prompt that shows the role and task. The Lead block and the doctor report the derived policy.
 
-**Negative:** Operator and External are not sandboxed. Once a launch is permitted at the host prompt, the process can write any file the user can and reach the network. The managed rules' enforcement for these roles is unverified. Operator's remote-Git and `gh` denies are instruction-only. The force-push rules leave the gaps in Decision 5 open. Full-access launches permitted at the host prompt have not been run on a real Codex installation: the manual case (CX-M2) is waived for #218, and no run is recorded.
+**Negative:** Operator and External are not sandboxed. Once a launch is permitted at the host prompt, the process can write any file the user can and reach the network. The managed rules' enforcement for these roles is unverified. Operator's remote-Git and `gh` denies are instruction-only. The force-push rules leave the gaps in Decision 5 open. Full-access launches permitted at the host prompt have not been run on a real Codex installation: the manual case (CX-M2) is waived for #218, and no run is recorded. A role launch also needs a session that can grant host permission. An EPERM-shaped refusal of the MCP listing stops the launch with a classified message. #340 reports Work Mode without escalation; that report is unverified.
 
 **Neutral:** The launcher, the re-applied security keys, and the profile file format are unchanged. Existing installs show the old Operator profile and Lead block as drift until `harness:update --host codex` runs. The Operator profile keeps its `network_access` line, which has no effect under `danger-full-access`.
 
@@ -77,6 +77,7 @@ Rollback is a revert of that change followed by `harness:update --host codex`. T
 - A verified Codex check shows that the managed rules do bind `danger-full-access` roles, which would change their status from unverified, or that they do not, which would require a change to the rules.
 - A verified configuration under `workspace-write`, such as `writable_roots` or network access, covers Operator's local Git and `git fetch` needs. That would need a superseding ADR.
 - The `+refspec` and `--force-with-lease=<ref>` gaps are closed, or recorded outcomes show them used.
+- A validated escalation path exists for role launches in sessions such as ChatGPT Work Mode, which #340 reports without escalation (unverified); revisit this record when one is validated.
 - The post-milestone ADR review checks this record against these criteria.
 
 ## References
