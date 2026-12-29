@@ -6,6 +6,7 @@ import { stringify as stringifyYaml } from 'yaml';
 import { saveInstallation } from './native-installer.ts';
 import { assertSafeFilesystemPath } from './installation-receipt.ts';
 import type { ManagedFileEvidence } from './receipt-lineage.ts';
+import { gateTextForModules, type InstallModuleSelection } from './install-modules.ts';
 
 export const workflowCommandIds = ['start-issue', 'review-pr', 'address-pr-feedback', 'report-defect', 'assess-debt', 'grill-me', 'document-agents', 'pr-merged'] as const;
 export type WorkflowCommandId = typeof workflowCommandIds[number];
@@ -58,7 +59,7 @@ export function appendReviewRubric(body: string, rubric: string): string {
 let cachedReviewRubric: string | undefined;
 const harnessReviewRubric = () => cachedReviewRubric ??= extractReviewRubric(readFileSync(defaultReviewerSource, 'utf8'));
 
-export function loadWorkflowCommand(text: string, id: WorkflowCommandId, source = `${id}.md`, reviewRubric: () => string = harnessReviewRubric): WorkflowCommand {
+export function loadWorkflowCommand(text: string, id: WorkflowCommandId, source = `${id}.md`, reviewRubric: () => string = harnessReviewRubric, modules?: InstallModuleSelection): WorkflowCommand {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(text);
   if (!match) throw new Error(`Malformed workflow command frontmatter: ${source}`);
   const doc = parseDocument(match[1]!);
@@ -77,14 +78,15 @@ export function loadWorkflowCommand(text: string, id: WorkflowCommandId, source 
   const found = [...body.matchAll(/\$ARGUMENTS|\$[1-9]\d*/g)].map(item => item[0]);
   const expected = placeholders[id];
   if (found.length !== expected.length || expected.some(token => found.filter(item => item === token).length !== 1) || found.some(token => !expected.includes(token))) throw new Error(`Workflow command placeholders do not match its argument contract: ${source}`);
-  return { schemaVersion: 1, description: header.description, arguments: normalized, body: reviewRubricCommandIds.includes(id) ? appendReviewRubric(body, reviewRubric()) : body };
+  const rawBody = reviewRubricCommandIds.includes(id) ? appendReviewRubric(body, reviewRubric()) : body;
+  return { schemaVersion: 1, description: header.description, arguments: normalized, body: gateTextForModules(rawBody, modules) };
 }
 
-export function loadWorkflowCommands(directory: string): Record<WorkflowCommandId, WorkflowCommand> {
+export function loadWorkflowCommands(directory: string, modules?: InstallModuleSelection): Record<WorkflowCommandId, WorkflowCommand> {
   const names = readdirSync(directory).filter(name => name.endsWith('.md') && name !== 'README.md').sort();
   const expected = [...workflowCommandIds].map(id => `${id}.md`).sort();
   if (JSON.stringify(names) !== JSON.stringify(expected)) throw new Error('Workflow command source directory must contain exactly the canonical command files listed in workflowCommandIds.');
-  return Object.fromEntries(workflowCommandIds.map(id => [id, loadWorkflowCommand(readFileSync(join(directory, `${id}.md`), 'utf8'), id)])) as Record<WorkflowCommandId, WorkflowCommand>;
+  return Object.fromEntries(workflowCommandIds.map(id => [id, loadWorkflowCommand(readFileSync(join(directory, `${id}.md`), 'utf8'), id, `${id}.md`, harnessReviewRubric, modules)])) as Record<WorkflowCommandId, WorkflowCommand>;
 }
 
 /** Compile only the host-neutral command bindings. Inserted user text is never rescanned. */

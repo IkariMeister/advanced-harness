@@ -39,6 +39,7 @@ import {
 import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts';
 import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, formatPartialRuntimeRecoveryMessage, isPreflightRuntimeUnchanged, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
 import { HOST_CAPABILITIES, HOST_MODEL_PRESETS, type HostRolePreset } from './host-registry.ts';
+import { hasModule, type InstallModuleSelection } from './install-modules.ts';
 import { antigravityGlobalModelPreferencesPath, antigravityPreferenceEvidence, assertAntigravityPreferencePredecessorState, assertNoAntigravityPreferenceDeploymentOverlap, planAntigravityModelPreferenceWrites, preflightAntigravityPreferenceWrites } from './antigravity-model-preferences.ts';
 import { discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims, type ProcedureFilePlan } from './procedure-deployment.ts';
 
@@ -60,6 +61,8 @@ export interface AntigravityAdapterInstallOptions {
   mode?: 'install' | 'update' | undefined;
   applyPreflightRuntime?: typeof applyPreflightRuntimeDeployment | undefined;
   hasPendingSharedLocations?: boolean | undefined;
+  /** Selected installation modules (BH-080 / #282). Defaults to `standard` when omitted. */
+  modules?: InstallModuleSelection | undefined;
   onBeforeApply?: (() => void) | undefined;
   onConfirmed?: (() => boolean | void) | undefined;
   ask: Ask;
@@ -170,18 +173,21 @@ export function planAntigravityDeployment(
   commandsDir: string,
   priorManagedFiles?: readonly ManagedFileEvidence[],
   tiers: Record<NativeRole, AntigravityTier> = installedAntigravityTiers(scope, projectRoot, home),
-  preflightCommand?: string | undefined
+  preflightCommand?: string | undefined,
+  modules?: InstallModuleSelection | undefined
 ): {
   targetConfig: string;
   filesToDeploy: AntigravityDeploymentItem[];
   tiers: Record<NativeRole, AntigravityTier>;
   skills: ProcedureFilePlan[];
 } {
-  const roles = loadRoleDefinitions(agentsDir, preflightCommand ?? installedAntigravityPreflightCommand(scope, projectRoot, home));
+  const roles = loadRoleDefinitions(agentsDir, preflightCommand ?? installedAntigravityPreflightCommand(scope, projectRoot, home), modules);
   const presetsWithTiers = antigravityPresetsWithTiers(tiers);
   const leadRule = compileLeadOrchestrationRule(roles, presetsWithTiers);
   const subagentFiles = compileAntigravitySubagents(roles, presetsWithTiers, scope);
-  const commands = loadWorkflowCommands(commandsDir);
+  const workflowsEnabled = hasModule(modules, 'workflows');
+  const skillsEnabled = hasModule(modules, 'skills');
+  const commands = workflowsEnabled ? loadWorkflowCommands(commandsDir, modules) : undefined;
 
   const rawFiles: Array<{
     relativePath: string;
@@ -247,14 +253,16 @@ export function planAntigravityDeployment(
     }
 
     // 2. Workflow skills (one per workflowCommandIds entry)
-    for (const cmdId of workflowCommandIds) {
-      const skill = compileAntigravitySkill(cmdId, commands[cmdId], 'project');
-      rawFiles.push({
-        relativePath: skill.relativePath,
-        absolutePath: join(projectRoot, skill.relativePath),
-        content: skill.content,
-        kind: 'commands',
-      });
+    if (workflowsEnabled && commands) {
+      for (const cmdId of workflowCommandIds) {
+        const skill = compileAntigravitySkill(cmdId, commands[cmdId], 'project');
+        rawFiles.push({
+          relativePath: skill.relativePath,
+          absolutePath: join(projectRoot, skill.relativePath),
+          content: skill.content,
+          kind: 'commands',
+        });
+      }
     }
 
     // 3. Standalone merge guard script (.agents/scripts/antigravity-merge-guard.mjs)
@@ -314,14 +322,16 @@ export function planAntigravityDeployment(
     }
 
     // 2. Workflow skills (one per workflowCommandIds entry) in global skills directory
-    for (const cmdId of workflowCommandIds) {
-      const skill = compileAntigravitySkill(cmdId, commands[cmdId], 'global');
-      rawFiles.push({
-        relativePath: skill.relativePath,
-        absolutePath: join(baseDir, skill.relativePath),
-        content: skill.content,
-        kind: 'commands',
-      });
+    if (workflowsEnabled && commands) {
+      for (const cmdId of workflowCommandIds) {
+        const skill = compileAntigravitySkill(cmdId, commands[cmdId], 'global');
+        rawFiles.push({
+          relativePath: skill.relativePath,
+          absolutePath: join(baseDir, skill.relativePath),
+          content: skill.content,
+          kind: 'commands',
+        });
+      }
     }
 
     // 3. Standalone merge guard script (scripts/antigravity-merge-guard.mjs)
@@ -397,7 +407,9 @@ export function planAntigravityDeployment(
   });
 
   const skillRoot = scope === 'project' ? projectRoot! : join(home, '.gemini', 'config');
-  const skills = planProcedureDeployment(discoverProcedureSkills(fileURLToPath(new URL('../skills/', import.meta.url)), 'antigravity'), skillRoot, priorManagedFiles, scope === 'global');
+  const skills = skillsEnabled
+    ? planProcedureDeployment(discoverProcedureSkills(fileURLToPath(new URL('../skills/', import.meta.url)), 'antigravity'), skillRoot, priorManagedFiles, scope === 'global')
+    : [];
   return { targetConfig, filesToDeploy, tiers, skills };
 }
 
@@ -505,7 +517,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
 
   let plan: ReturnType<typeof planAntigravityDeployment>;
   try {
-    plan = planAntigravityDeployment(scope, project, home, agentsDir, commandsDir, priorManagedFiles, undefined, preflightRuntime.command);
+    plan = planAntigravityDeployment(scope, project, home, agentsDir, commandsDir, priorManagedFiles, undefined, preflightRuntime.command, options.modules);
   } catch (err) {
     if (!(err instanceof AntigravityConfigMergeError)) throw err;
     error(formatAntigravityConfigMergeError(err, backupParent));
@@ -530,7 +542,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
     return 2;
   }
   if (nativeRoles.some(role => tiers[role] !== plan.tiers[role])) {
-    plan = planAntigravityDeployment(scope, project, home, agentsDir, commandsDir, priorManagedFiles, tiers, preflightRuntime.command);
+    plan = planAntigravityDeployment(scope, project, home, agentsDir, commandsDir, priorManagedFiles, tiers, preflightRuntime.command, options.modules);
   }
   output('\nRole tiers (harness-configured tiers; exact-ID Antigravity host acceptance and routing unverified):');
   for (const role of nativeRoles) output(`  ${role}: ${tiers[role]}${role === 'lead' ? ' (session model)' : ''}`);
@@ -573,21 +585,27 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
 
   // ADR-014 (#265): the installed Operator runtime is listed before the final confirmation. Replacing a locally
   // modified or unowned runtime file needs an explicit yes (default No); declining stops the whole update, with no writes.
-  let runtimeConfirm: Awaited<ReturnType<typeof confirmPreflightRuntimeUpdate>>;
-  try {
-    runtimeConfirm = await confirmPreflightRuntimeUpdate({
-      runtime: preflightRuntime,
-      deployment: runtimeDeployment,
-      mode: updating ? 'update' : 'install',
-      ask,
-      output,
-    });
-  } catch (err) {
-    error(err instanceof Error ? err.message : String(err));
-    return 2;
+  const preflightEnabled = hasModule(options.modules, 'preflight');
+  const gitModuleEnabled = hasModule(options.modules, 'git');
+  let runtimeConfirm: Awaited<ReturnType<typeof confirmPreflightRuntimeUpdate>> = { proceed: true, hasWrites: false, replaceCandidates: false };
+  if (preflightEnabled) {
+    try {
+      runtimeConfirm = await confirmPreflightRuntimeUpdate({
+        runtime: preflightRuntime,
+        deployment: runtimeDeployment,
+        mode: updating ? 'update' : 'install',
+        ask,
+        output,
+      });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 2;
+    }
+    if (!runtimeConfirm.proceed) return 0;
+  } else {
+    output('Preflight runtime: skipped (module "preflight" not selected).');
   }
-  if (!runtimeConfirm.proceed) return 0;
-  const runtimeChanged = runtimeConfirm.hasWrites;
+  const runtimeChanged = preflightEnabled && runtimeConfirm.hasWrites;
   const runtimeReplaceCandidates = runtimeConfirm.replaceCandidates;
 
   const preferencePlan = await planAntigravityModelPreferenceWrites({
@@ -611,8 +629,8 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   if (preferencePlan.writes.length) preferencePlan.writes.forEach(file => output(`  ${file.path} (${file.currentContent === undefined ? 'new' : 'update'}${file.currentContent === undefined ? '' : `; private before-state backup under ${backupParent}`})`));
   else output('  None (preferences already match).');
 
-  const exclude = previewGitExclude(scope === 'project' ? project : undefined, 'antigravity', output);
-  const canonicalHook = scope === 'project' ? await promptCanonicalHook(project, 'antigravity', ask, output) : undefined;
+  const exclude = gitModuleEnabled ? previewGitExclude(scope === 'project' ? project : undefined, 'antigravity', output) : undefined;
+  const canonicalHook = scope === 'project' && gitModuleEnabled ? await promptCanonicalHook(project, 'antigravity', ask, output) : undefined;
   if (scope === 'project') {
     output('Note (project scope): generated .agents/agents/ files embed an absolute path under your home directory for the installed preflight runtime, which is machine-specific if committed for teammates or CI (ADR-014).');
   }
@@ -668,9 +686,11 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
     }
   }
   // Runtime entries keep the earliest before-state; only the latest after-state changes (ADR-014 D3).
-  for (const ev of runtimeDeployment.evidence) {
-    const existing = combinedManagedFiles.find(m => canonicalPath(m.path) === canonicalPath(ev.path));
-    if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(structuredClone(ev));
+  if (preflightEnabled) {
+    for (const ev of runtimeDeployment.evidence) {
+      const existing = combinedManagedFiles.find(m => canonicalPath(m.path) === canonicalPath(ev.path));
+      if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(structuredClone(ev));
+    }
   }
 
   const configChanged = targetFinal !== (targetInitial ?? '');
@@ -690,7 +710,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
     targetFinal,
     {},
     options.harnessVersion,
-    { host: 'antigravity', managedFiles: combinedManagedFiles }
+    { host: 'antigravity', managedFiles: combinedManagedFiles, ...(options.modules ? { modules: options.modules } : {}) }
   );
 
   const pending = writePendingSuccessor(snapshot, successor);

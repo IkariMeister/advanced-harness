@@ -2,10 +2,11 @@ import { createInterface } from 'node:readline/promises';
 import { runUpdateFlow } from '../src/update-cli-flow.ts';
 import type { Ask } from '../src/native-installer.ts';
 import { askHostSelection } from '../src/host-registry.ts';
+import { askModuleSelection, resolveInstallModules, validateInstallModuleSelection } from '../src/install-modules.ts';
 
 const args = process.argv.slice(2);
 if (args.includes('--help')) {
-  console.log('Usage: npm run harness:update -- [--host <opencode|claude-code|antigravity|codex|cursor|all>] [--scope project|global] [--project <directory>] [--config <file>] [--context <in-project Markdown>] [--opencode <CLI path>] [--check-remote] [--change-shared-locations]');
+  console.log('Usage: npm run harness:update -- [--host <opencode|claude-code|antigravity|codex|cursor|all>] [--scope project|global] [--project <directory>] [--config <file>] [--context <in-project Markdown>] [--opencode <CLI path>] [--preset <minimal|standard|custom>] [--modules <list>] [--check-remote] [--change-shared-locations]');
   console.log('Safe harness update workflow. Discovers newer versions, previews prompt & permission updates, preserves customizations, and records recovery receipts.');
   console.log('Valid saved worktree and shared MEMORY.md locations are not asked about again; --change-shared-locations reopens those prompts.');
 } else {
@@ -21,7 +22,7 @@ if (args.includes('--help')) {
       continue;
     }
     const value = args[index + 1];
-    if (!flag || !['--scope', '--project', '--config', '--context', '--opencode', '--host'].includes(flag) || !value || value.startsWith('--') || options[flag]) {
+    if (!flag || !['--scope', '--project', '--config', '--context', '--opencode', '--host', '--preset', '--modules'].includes(flag) || !value || value.startsWith('--') || options[flag]) {
       throw new Error('Unknown, duplicate, or incomplete option. Run --help.');
     }
     options[flag] = value;
@@ -37,23 +38,34 @@ if (args.includes('--help')) {
   const ask: Ask = async (question, suggested) => (await terminal.question(`${question}${suggested ? ` [${suggested}]` : ''}: `)).trim();
   try {
     const host = options['--host'] ? String(options['--host']) : await askHostSelection(ask, 'opencode', message => console.error(message));
-    process.exitCode = await runUpdateFlow(
-      {
-        ...(options['--scope'] ? { scope: String(options['--scope']) } : {}),
-        ...(options['--project'] ? { project: String(options['--project']) } : {}),
-        ...(options['--config'] ? { config: String(options['--config']) } : {}),
-        ...(options['--context'] ? { context: String(options['--context']) } : {}),
-        ...(options['--opencode'] ? { opencode: String(options['--opencode']) } : {}),
-        ...(options['--check-remote'] ? { checkRemote: true } : {}),
-        ...(options['--change-shared-locations'] ? { changeSharedLocations: true } : {}),
-        host
-      },
-      {
-        ask,
-        output: message => console.log(message),
-        error: message => console.error(message)
-      }
-    );
+    const selectedModules = (options['--preset'] === 'custom' && !options['--modules'])
+      ? await askModuleSelection(ask, undefined, message => console.error(message))
+      : resolveInstallModules({ preset: options['--preset'] ? String(options['--preset']) : undefined, modules: options['--modules'] ? String(options['--modules']) : undefined });
+    const moduleCheck = validateInstallModuleSelection(selectedModules);
+    if (!moduleCheck.ok) {
+      for (const err of moduleCheck.errors) console.error(err);
+      process.exitCode = 2;
+    } else {
+      process.exitCode = await runUpdateFlow(
+        {
+          ...(options['--scope'] ? { scope: String(options['--scope']) } : {}),
+          ...(options['--project'] ? { project: String(options['--project']) } : {}),
+          ...(options['--config'] ? { config: String(options['--config']) } : {}),
+          ...(options['--context'] ? { context: String(options['--context']) } : {}),
+          ...(options['--opencode'] ? { opencode: String(options['--opencode']) } : {}),
+          preset: selectedModules.preset,
+          ...(selectedModules.preset === 'custom' ? { modules: selectedModules.modules.length > 0 ? selectedModules.modules.join(',') : 'none' } : {}),
+          ...(options['--check-remote'] ? { checkRemote: true } : {}),
+          ...(options['--change-shared-locations'] ? { changeSharedLocations: true } : {}),
+          host
+        },
+        {
+          ask,
+          output: message => console.log(message),
+          error: message => console.error(message)
+        }
+      );
+    }
   } finally {
     terminal.close();
   }

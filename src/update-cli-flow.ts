@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -57,6 +58,15 @@ import {
   type PreflightRuntimeFileDeployment
 } from './preflight-runtime-install.ts';
 import { finishCanonicalHook, promptCanonicalHook } from './canonical-git-hook.ts';
+import {
+  defaultModuleSelection,
+  diffModuleSelections,
+  formatModuleSummary,
+  hasModule,
+  resolveInstallModules,
+  validateInstallModuleSelection,
+  type InstallModuleSelection,
+} from './install-modules.ts';
 
 export interface UpdateFlowOptions {
   scope?: string;
@@ -67,6 +77,8 @@ export interface UpdateFlowOptions {
   host?: string;
   context?: string;
   changeSharedLocations?: boolean;
+  preset?: string;
+  modules?: string;
 }
 
 export interface UpdateFlowDependencies {
@@ -142,6 +154,20 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
 
   if (options.context && dispatch.host !== 'antigravity') throw new Error('--context for model preferences is supported only with --host antigravity.');
   if (options.context && scope !== 'project') throw new Error('--context can be used only with project scope.');
+  const hasExplicitModules = options.preset !== undefined || options.modules !== undefined;
+  const requestedModules: InstallModuleSelection | undefined = hasExplicitModules
+    ? resolveInstallModules({ preset: options.preset, modules: options.modules })
+    : undefined;
+  if (requestedModules) {
+    const moduleValidation = validateInstallModuleSelection(requestedModules);
+    if (!moduleValidation.ok) {
+      for (const err of moduleValidation.errors) errorOutput(`Module selection invalid: ${err}`);
+      errorOutput('No files were changed.');
+      return 2;
+    }
+    for (const warning of moduleValidation.warnings) output(`Warning: ${warning}`);
+    output(`Requested modules: ${formatModuleSummary(requestedModules)}`);
+  }
   if (dispatch.host) for (const line of describeModelSupport(dispatch.host)) output(line);
 
   if (dispatch.host === 'antigravity') {
@@ -162,7 +188,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   }
 
   let deferredSharedLocations: PreparedSharedLocationStep | undefined;
-  if (project) {
+  if (project && hasModule(requestedModules, 'memory')) {
     // Shared locations are host-neutral, so they are settled once before any host update;
     // actual writes are deferred until the host update is confirmed.
     const lookup = lookupGlobalDefaults({ home, environment: env, xdgConfigHome: deps.xdgConfigHome });
@@ -208,6 +234,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       commandsDirectory: deps.workflowCommandsDirectory,
       harnessVersion: toVersionStamp(readSourceVersion(harnessRoot, deps.runCommand)),
       harnessRoot,
+      modules: requestedModules,
       hasPendingSharedLocations: deferredSharedLocations?.status === 'saved',
       onBeforeApply: deferredSharedLocations?.preflight,
       onConfirmed: applyDeferredSharedLocations,
@@ -229,6 +256,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       commandsDirectory: deps.workflowCommandsDirectory,
       harnessVersion: toVersionStamp(readSourceVersion(harnessRoot, deps.runCommand)),
       harnessRoot,
+      modules: requestedModules,
       ask,
       output,
       error: errorOutput,
@@ -249,6 +277,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       context: options.context,
       harnessVersion: toVersionStamp(readSourceVersion(harnessRoot, deps.runCommand)),
       harnessRoot,
+      modules: requestedModules,
       hasPendingSharedLocations: deferredSharedLocations?.status === 'saved',
       onBeforeApply: deferredSharedLocations?.preflight,
       onConfirmed: applyDeferredSharedLocations,
@@ -605,7 +634,49 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   }
   output(`  Private backup will be created under: ${backupParent}`);
   output(`  Recovery: If update fails or is rejected, restore via existing receipt restore chain.`);
-  const canonicalHook = await promptCanonicalHook(project, 'opencode', ask, output, { updateOnly: true });
+  const previousModules: InstallModuleSelection = history.head && isLineageReceipt(history.head.receipt) && history.head.receipt.modules
+    ? history.head.receipt.modules
+    : defaultModuleSelection();
+  const effectiveModules: InstallModuleSelection = requestedModules ?? previousModules;
+  const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
+  const removedKinds = new Set<string>([
+    ...(moduleDiff.removed.includes('workflows') ? ['commands'] : []),
+    ...(moduleDiff.removed.includes('skills') ? ['skills'] : []),
+    ...(moduleDiff.removed.includes('preflight') ? ['preflight-runtime'] : []),
+  ]);
+  const moduleFilesToRemove: Array<{ path: string; kind: string; expected: Buffer }> = [];
+  const moduleFilesKeptCustomized: string[] = [];
+  const hashBytes = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
+  if (removedKinds.size > 0) {
+    for (const ev of existingManagedFiles) {
+      if (!removedKinds.has(ev.kind) || 'absent' in ev.after) continue;
+      assertSafeFilesystemPath(ev.path, 'file');
+      if (!existsSync(ev.path)) continue;
+      const disk = readFileSync(ev.path);
+      const matches = ev.after.contentBase64 !== undefined
+        ? disk.equals(Buffer.from(ev.after.contentBase64, 'base64'))
+        : ev.after.content !== undefined
+          ? disk.toString('utf8') === ev.after.content
+          : ev.after.digest !== undefined && hashBytes(disk) === ev.after.digest;
+      if (matches) {
+        moduleFilesToRemove.push({ path: ev.path, kind: ev.kind, expected: disk });
+      } else {
+        moduleFilesKeptCustomized.push(ev.path);
+      }
+    }
+  }
+  if (moduleDiff.added.length > 0 || moduleDiff.removed.length > 0) {
+    output('\nModule selection changes:');
+    output(`  Before: ${formatModuleSummary(previousModules)}`);
+    output(`  After:  ${formatModuleSummary(effectiveModules)}`);
+    if (moduleDiff.added.length > 0) output(`  Adding:   ${moduleDiff.added.join(', ')}`);
+    if (moduleDiff.removed.length > 0) output(`  Removing: ${moduleDiff.removed.join(', ')} (customized files preserved)`);
+    for (const item of moduleFilesToRemove) output(`    - remove owned file: ${item.path}`);
+    for (const kept of moduleFilesKeptCustomized) output(`    = keep customized/modified file: ${kept}`);
+  }
+  const canonicalHook = hasModule(effectiveModules, 'git')
+    ? await promptCanonicalHook(project, 'opencode', ask, output, { updateOnly: true })
+    : undefined;
 
   const confirm = await ask('Type update to apply these changes', 'cancel');
   if (confirm.trim() !== 'update') {
@@ -625,9 +696,16 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(ev);
   }
   // Runtime entries go into the successor receipt. The earliest before-state is kept; only the latest after-state changes.
-  for (const ev of runtimeDeployment.evidence) {
-    const existing = combinedManagedFiles.find(item => canonicalManagedPath(item.path) === canonicalManagedPath(ev.path));
-    if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(structuredClone(ev));
+  if (hasModule(effectiveModules, 'preflight')) {
+    for (const ev of runtimeDeployment.evidence) {
+      const existing = combinedManagedFiles.find(item => canonicalManagedPath(item.path) === canonicalManagedPath(ev.path));
+      if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(structuredClone(ev));
+    }
+  }
+  // Record removed module files with explicit absent after-state while preserving earliest before-state.
+  for (const item of moduleFilesToRemove) {
+    const existing = combinedManagedFiles.find(m => canonicalManagedPath(m.path) === canonicalManagedPath(item.path));
+    if (existing) existing.after = { absent: true };
   }
 
   const successor = createSuccessorReceipt(
@@ -638,6 +716,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     harnessVersionStamp,
     {
       host: 'opencode',
+      modules: effectiveModules,
       ...(combinedManagedFiles.length ? { managedFiles: combinedManagedFiles } : {}),
       ...(migrated ? { legacyMigrations: migrated } : {})
     }
@@ -688,6 +767,13 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       );
     }
     if (selectedSkillItems.length) applyProcedureFiles(skillPlan, skillSelections, backupParent, path => output(`Procedure skill backup: ${path}`));
+    for (const item of moduleFilesToRemove) {
+      assertSafeFilesystemPath(item.path, 'file');
+      if (existsSync(item.path) && readFileSync(item.path).equals(item.expected)) {
+        unlinkSync(item.path);
+        output(`Removed file for unselected module (${item.kind}): ${item.path}`);
+      }
+    }
   } catch (err) {
     const configMatchesOriginal = (existsSync(target) ? readFileSync(target, 'utf8') : undefined) === original;
     const commandFilesUnchanged = selectedCommandItems.every(item => {
@@ -727,7 +813,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   }
   output(`Successor receipt finalized at: ${receiptPath}`);
   if (!applyDeferredSharedLocations()) return 1;
-  if (!finishCanonicalHook(canonicalHook, output, errorOutput)) return 1;
+  if (canonicalHook && !finishCanonicalHook(canonicalHook, output, errorOutput)) return 1;
 
   if (runtimeChanged) {
     output(`Preflight runtime written: ${preflightRuntime.folder} (${runtimeWrittenCount} file(s)).`);

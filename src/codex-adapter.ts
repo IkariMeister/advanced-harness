@@ -12,6 +12,7 @@ import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts
 import { parseThreadBinding, threadIdPattern } from './codex-role-launcher.mjs';
 import { codexChildRoles, codexProfileName, codexRolePolicies, codexRoleLauncherSource, compileCodexLeadBlock, compileCodexRoleProfile, compileCodexRoleStatusSchema, codexLeadBlockRecord, extractCodexLeadBlock, mergeCodexLeadBlock, removeCodexLeadBlock, type CodexLeadBlockRecord } from './codex-role-processes.ts';
 import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, type HarnessVersionStamp, type ManagedFileEvidence } from './receipt-lineage.ts';
+import { hasModule, type InstallModuleSelection } from './install-modules.ts';
 import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, formatPartialRuntimeRecoveryMessage, isPreflightRuntimeUnchanged, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
 
 type PlannedFile = { path: string; content: string; before: string | undefined; kind: string };
@@ -729,6 +730,8 @@ export async function installCodex(options: {
    * (ADR-014 D5, #265). A locally modified or unowned runtime file on update needs an explicit yes (#265 H2).
    */
   operation?: 'install' | 'update' | undefined;
+  /** Selected installation modules (BH-080 / #282). Defaults to `standard` when omitted. */
+  modules?: InstallModuleSelection | undefined;
   applyPreflightRuntime?: typeof applyPreflightRuntimeDeployment | undefined;
 }): Promise<number> {
   const { scope, project, home, ask, output } = options;
@@ -765,7 +768,9 @@ export async function installCodex(options: {
     const priorFiles = snapshot.head && isLineageReceipt(snapshot.head.receipt) ? snapshot.head.receipt.managedFiles ?? [] : [];
   // Read-only runtime planning before any prompt (ADR-014 D5). Install refuses a locally modified or unowned file here;
   // update reports it as a replacement candidate that needs an explicit yes (#265 H2).
-  const runtimeDeployment: PreflightRuntimeDeployment | undefined = preflightRuntime
+  const preflightEnabled = hasModule(options.modules, 'preflight');
+  const workflowsEnabled = hasModule(options.modules, 'workflows');
+  const runtimeDeployment: PreflightRuntimeDeployment | undefined = preflightRuntime && preflightEnabled
     ? planPreflightRuntimeDeployment(preflightRuntime.plan, harnessRoot, preflightRuntime.folder, priorFiles, { mode: updating ? 'update' : 'install' })
     : undefined;
   const previousSelected = Array.isArray(stateValue.selectedMcpServers) ? stateValue.selectedMcpServers.filter((id): id is string => typeof id === 'string') : [];
@@ -790,7 +795,7 @@ export async function installCodex(options: {
   try { catalog = await chooseCodexCatalog(options.discoverModels, ask, output); }
   catch { throw new Error('Codex installation cancelled because an interactive prompt was rejected or closed; no changes made.'); }
   // The role text names the installed Operator command in role-process mode (ADR-014 D7); shared-agents keeps the default.
-  const definitions = loadRoleDefinitions(options.agentsDirectory ?? fileURLToPath(new URL('../agents/', import.meta.url)), preflightRuntime?.command);
+  const definitions = loadRoleDefinitions(options.agentsDirectory ?? fileURLToPath(new URL('../agents/', import.meta.url)), preflightRuntime?.command, options.modules);
   const policies = codexRolePolicies(definitions);
   const roleTarget = (role: NativeRole) => roleProcesses ? join(base, `${codexProfileName(role as typeof codexChildRoles[number])}.config.toml`) : join(base, 'agents', `${role}.toml`);
   const roles: readonly NativeRole[] = roleProcesses ? codexChildRoles : nativeRoles;
@@ -865,8 +870,8 @@ export async function installCodex(options: {
     files.push({ path: schemaPath, content: compileCodexRoleStatusSchema(), before: read(schemaPath), kind: 'rules' });
     files.push({ path: leadPath, content: mergeCodexLeadBlock(read(leadPath), compileCodexLeadBlock(policies, launcherPath, definitions.lead.instructions)), before: read(leadPath), kind: 'instructions' });
   }
-  const commands = loadWorkflowCommands(options.commandsDirectory ?? fileURLToPath(new URL('../commands/', import.meta.url)));
-  for (const id of workflowCommandIds) {
+  const commands = workflowsEnabled ? loadWorkflowCommands(options.commandsDirectory ?? fileURLToPath(new URL('../commands/', import.meta.url)), options.modules) : undefined;
+  if (workflowsEnabled && commands) for (const id of workflowCommandIds) {
     const target = join(scope === 'project' ? (project ?? '') : home, '.agents', 'skills', id, 'SKILL.md');
     assertSafeFilesystemPath(target, 'file');
     const body = commands[id].body.replace(/\$ARGUMENTS/g, '<current invocation context; if missing, ask before action>').replace(/\$1/g, '<current invocation parent; if missing, ask before action>').replace(/\$2/g, '<current invocation description; if missing, ask before action>');
@@ -928,7 +933,7 @@ export async function installCodex(options: {
   // unowned runtime file needs an explicit yes (default No); declining stops the whole update, with no writes.
   let runtimeChanged = false;
   let runtimeReplaceCandidates = false;
-  if (preflightRuntime && runtimeDeployment) {
+  if (preflightRuntime && runtimeDeployment && preflightEnabled) {
     let runtimeConfirm: Awaited<ReturnType<typeof confirmPreflightRuntimeUpdate>>;
     try {
       runtimeConfirm = await confirmPreflightRuntimeUpdate({
@@ -984,7 +989,7 @@ export async function installCodex(options: {
       : 'Codex configuration is already current; no files, backups, or receipts written.');
     return omittedRoles.length ? 1 : 0;
   }
-  const receipt = createSuccessorReceipt(snapshot, stateBefore, nextState, {}, options.harnessVersion, { host: 'codex', managedFiles: combinedEvidence });
+  const receipt = createSuccessorReceipt(snapshot, stateBefore, nextState, {}, options.harnessVersion, { host: 'codex', managedFiles: combinedEvidence, ...(options.modules ? { modules: options.modules } : {}) });
   const pending = writePendingSuccessor(snapshot, receipt);
   const backups: string[] = [];
   const backupSet = new Set<string>();

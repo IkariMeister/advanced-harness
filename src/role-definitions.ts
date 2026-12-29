@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { parseDocument } from 'yaml';
 import { nativeRoles, modelReference, type NativeRole } from './native-role-types.ts';
 import { lowerOpenCodePolicy, normalizeOpenCodePolicy, type Capability, type CapabilityDiagnostic, type CapabilityPolicy, type CapabilityResource, type CapabilityRule } from './capability-policy.ts';
+import { gateTextForModules, type InstallModuleSelection } from './install-modules.ts';
 
 export interface RoleDefinition {
   schemaVersion: 1;
@@ -155,7 +156,7 @@ function parseV2Policy(value: unknown, role: NativeRole, source: string, substit
   return policy;
 }
 
-export function loadRoleDefinition(text: string, id: NativeRole, source = `${id}.md`, preflightCommand: string = defaultPreflightCommand): RoleDefinition {
+export function loadRoleDefinition(text: string, id: NativeRole, source = `${id}.md`, preflightCommand: string = defaultPreflightCommand, modules?: InstallModuleSelection): RoleDefinition {
   checkPreflightCommand(preflightCommand);
   const substitute = (value: string) => substitutePreflightCommand(value, preflightCommand, id);
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(text);
@@ -193,7 +194,7 @@ export function loadRoleDefinition(text: string, id: NativeRole, source = `${id}
   }
   const rawInstructions = match[2]!.trim();
   if (!rawInstructions) throw new Error(`Role instructions must not be empty: ${source}`);
-  const instructions = assertFilled(substitute(rawInstructions), source);
+  const instructions = gateTextForModules(assertFilled(substitute(rawInstructions), source), modules);
   return { schemaVersion: 1, id, description: header.description, orchestration: expectedMode, instructions, preflightCommand, deployment: { opencode: { model, policy } }, diagnostics };
 }
 
@@ -203,9 +204,9 @@ export function loadRoleDefinition(text: string, id: NativeRole, source = `${id}
  */
 export const pilotRoleSources = ['engineer.md'] as const;
 
-export function loadRoleDefinitions(directory: string, preflightCommand: string = defaultPreflightCommand): Record<NativeRole, RoleDefinition> {
+export function loadRoleDefinitions(directory: string, preflightCommand: string = defaultPreflightCommand, modules?: InstallModuleSelection): Record<NativeRole, RoleDefinition> {
   const names = readdirSync(directory).filter(name => name.endsWith('.md') && name !== 'README.md' && !(pilotRoleSources as readonly string[]).includes(name)).sort();
   const expected = nativeRoles.map(role => `${role}.md`).sort();
   if (JSON.stringify(names) !== JSON.stringify(expected)) throw new Error('Role source directory must contain exactly the eight canonical role files.');
-  return Object.fromEntries(nativeRoles.map(role => [role, loadRoleDefinition(readFileSync(join(directory, `${role}.md`), 'utf8'), role, `${role}.md`, preflightCommand)])) as Record<NativeRole, RoleDefinition>;
+  return Object.fromEntries(nativeRoles.map(role => [role, loadRoleDefinition(readFileSync(join(directory, `${role}.md`), 'utf8'), role, `${role}.md`, preflightCommand, modules)])) as Record<NativeRole, RoleDefinition>;
 }

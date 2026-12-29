@@ -15,6 +15,8 @@ import { diagnoseClaudePreflightRuntime } from '../src/claude-code-adapter.ts';
 import { diagnoseCodexPreflightRuntime } from '../src/codex-adapter.ts';
 import { diagnoseAntigravityPreflightRuntime } from '../src/antigravity-adapter.ts';
 import { selectUninstallTarget } from '../src/uninstall-target.ts';
+import { discoverReceiptChain, isLineageReceipt } from '../src/receipt-lineage.ts';
+import { defaultModuleSelection, diagnoseModuleReferences, formatModuleSummary } from '../src/install-modules.ts';
 
 const args = process.argv.slice(2);
 
@@ -134,6 +136,18 @@ if (args.includes('--help')) {
                 backupParent: runtimeBackupParent,
               });
               for (const line of formatPreflightRuntimeReport(report, runtimeScope)) console.log(line);
+              const moduleChain = discoverReceiptChain(runtimeBackupParent, receiptTarget, 'opencode');
+              if (moduleChain.head && isLineageReceipt(moduleChain.head.receipt)) {
+                const activeModules = moduleChain.head.receipt.modules ?? defaultModuleSelection();
+                console.log(`Modules (${runtimeScope}): ${formatModuleSummary(activeModules)}`);
+                const roleDocs = Object.entries(expectedAgents(sources))
+                  .filter(([, entry]) => typeof entry.system === 'string')
+                  .map(([role, entry]) => ({ source: `agents.${role}.system`, text: String(entry.system) }));
+                const findings = diagnoseModuleReferences(roleDocs, activeModules);
+                for (const f of findings) {
+                  console.log(`  WARN: ${f.source}:${f.line} references uninstalled module "${f.module}" (${f.match})`);
+                }
+              }
             } catch {
               console.log(`Preflight runtime (${runtimeScope}): not verified; the receipt target or folder could not be resolved. No writes made.`);
             }
