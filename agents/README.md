@@ -60,6 +60,10 @@ and [troubleshooting guide](../docs/tool-troubleshooting.md).
 | Reviewer | Read/search, ASK shell | Independent review/configured checks; report findings and missing prerequisites |
 | QA | Read/search, ASK shell; Git/GitHub commands denied | Runtime/design/E2E verification; report findings and missing setup; request Git from Operator through Lead |
 
+## Pilot role contracts (not installed)
+
+`agents/engineer.md` is the ADR-002 pilot Engineer contract. The loader excludes it from load, compile, and install on every host (`pilotRoleSources` in `src/role-definitions.ts`), so it is not one of the eight canonical role files and is not part of the eight-role setup. Its static policy covers only the pre-approval read-only phase; write and execute after approval depend on a host mechanism evidenced per host. Enabling it on any host needs that host's per-host evidence first. Until then Researcher and Implementer remain. Lead still delegates only to the seven named roles, and the eight-role wording above is unchanged.
+
 ## Installation
 
 Run `npm run harness:install` from this checkout. The [interactive installer](../docs/installation.md) reads global/project JSON/JSONC configuration, asks for a model and reasoning variant for every role, and installs the native definitions inline in `agents` after confirmation. It supports project/global scope, preserves unrelated settings/comments, and backs up an existing target under `$HOME/Projects/advanced-harness-backups`. It does not deploy anything merely by cloning or running tests, authenticate models/MCP, or install the historical plugin.
