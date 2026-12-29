@@ -1,85 +1,162 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cp, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkKnowledgeBundle } from "../scripts/check-knowledge.ts";
+import { checkKnowledgeBundle, validateComposedBundle } from "../scripts/check-knowledge.ts";
 import { composeKnowledgeBundle, sources } from "../scripts/generate-knowledge.ts";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-async function createIsolatedBundleRepo(): Promise<string> {
-  const tempRoot = await mkdtemp(join(tmpdir(), "knowledge-repo-"));
-  execFileSync("git", ["init"], { cwd: tempRoot, stdio: "ignore" });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: tempRoot, stdio: "ignore" });
-  execFileSync("git", ["config", "user.name", "Test User"], { cwd: tempRoot, stdio: "ignore" });
-
-  for (const item of sources) {
-    await cp(join(repoRoot, item.source), join(tempRoot, item.source), { recursive: true });
-  }
-  execFileSync("git", ["add", "."], { cwd: tempRoot, stdio: "ignore" });
-  execFileSync("git", ["commit", "-m", "Initial sources"], { cwd: tempRoot, stdio: "ignore" });
-
-  await cp(join(repoRoot, "knowledge"), join(tempRoot, "knowledge"), { recursive: true });
-  const composed = composeKnowledgeBundle(tempRoot);
-  for (const entry of composed) {
-    await writeFile(join(tempRoot, entry.output), entry.content, "utf8");
-  }
-  return tempRoot;
+function git(cwd: string, ...args: string[]): void {
+  execFileSync("git", args, { cwd, stdio: "ignore" });
 }
 
-test("knowledge bundle passes OKF v0.2 conformance and reproducibility check", async () => {
+// Creates a temporary repository containing the canonical sources committed at HEAD.
+// knowledge/ is absent unless generate is true. The directory is removed if setup throws.
+async function createIsolatedBundleRepo(options: { generate?: boolean } = {}): Promise<string> {
+  const generate = options.generate ?? false;
+  const tempRoot = await mkdtemp(join(tmpdir(), "knowledge-repo-"));
+  try {
+    git(tempRoot, "init");
+    git(tempRoot, "config", "user.email", "test@example.com");
+    git(tempRoot, "config", "user.name", "Test User");
+
+    for (const item of sources) {
+      await cp(join(repoRoot, item.source), join(tempRoot, item.source), { recursive: true });
+    }
+    git(tempRoot, "add", ".");
+    git(tempRoot, "commit", "-m", "Initial sources");
+
+    if (generate) {
+      for (const entry of composeKnowledgeBundle(tempRoot)) {
+        await mkdir(dirname(join(tempRoot, entry.output)), { recursive: true });
+        await writeFile(join(tempRoot, entry.output), entry.content, "utf8");
+      }
+    }
+    return tempRoot;
+  } catch (error) {
+    await rm(tempRoot, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+// Snapshot of every file (excluding .git) so tests can prove the check writes nothing.
+async function snapshotTree(dir: string, current: string = dir, out = new Map<string, string>()): Promise<Map<string, string>> {
+  for (const entry of await readdir(current, { withFileTypes: true })) {
+    if (entry.name === ".git") continue;
+    const full = join(current, entry.name);
+    if (entry.isDirectory()) {
+      await snapshotTree(dir, full, out);
+    } else {
+      out.set(relative(dir, full), await readFile(full, "utf8"));
+    }
+  }
+  return out;
+}
+
+test("knowledge bundle check passes against the real repository", async () => {
   const result = await checkKnowledgeBundle(repoRoot);
   assert.equal(result.checkedFiles, 4);
 });
 
-test("knowledge bundle check rejects unexpected files and symlinks in knowledge/", async () => {
-  const tempRoot = await mkdtemp(join(tmpdir(), "knowledge-check-"));
+test("knowledge bundle check passes when knowledge/ is absent", async () => {
+  const tempRoot = await createIsolatedBundleRepo();
   try {
-    await cp(join(repoRoot, "knowledge"), join(tempRoot, "knowledge"), { recursive: true });
-    await writeFile(join(tempRoot, "knowledge", "extra.md"), "---\ntype: note\n---\n", "utf8");
-    await assert.rejects(() => checkKnowledgeBundle(tempRoot), /Unexpected file in knowledge\//);
-
-    await rm(join(tempRoot, "knowledge", "extra.md"));
-    await symlink(join(tempRoot, "knowledge", "index.md"), join(tempRoot, "knowledge", "alias.md"));
-    await assert.rejects(() => checkKnowledgeBundle(tempRoot), /Unexpected file in knowledge\/: knowledge\/alias\.md/);
+    await assert.rejects(() => lstat(join(tempRoot, "knowledge")), { code: "ENOENT" });
+    const result = await checkKnowledgeBundle(tempRoot);
+    assert.equal(result.checkedFiles, 4);
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }
 });
 
-test("knowledge bundle check rejects missing output, invalid index metadata, stale output, and dirty sources", async () => {
+test("knowledge bundle check writes no files and does not replace a stale local copy", async () => {
+  const tempRoot = await createIsolatedBundleRepo({ generate: true });
+  try {
+    const glossaryPath = join(tempRoot, "knowledge", "glossary.md");
+    await writeFile(glossaryPath, `${await readFile(glossaryPath, "utf8")}\nstale\n`, "utf8");
+    const before = await snapshotTree(tempRoot);
+
+    const result = await checkKnowledgeBundle(tempRoot);
+    assert.equal(result.checkedFiles, 4);
+    assert.deepEqual(await snapshotTree(tempRoot), before);
+    assert.match(await readFile(glossaryPath, "utf8"), /\nstale\n$/);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("knowledge bundle check creates no knowledge/ directory when none exists", async () => {
   const tempRoot = await createIsolatedBundleRepo();
   try {
-    const baseline = await checkKnowledgeBundle(tempRoot);
-    assert.equal(baseline.checkedFiles, 4);
+    const before = await snapshotTree(tempRoot);
+    await checkKnowledgeBundle(tempRoot);
+    assert.deepEqual(await snapshotTree(tempRoot), before);
+    await assert.rejects(() => lstat(join(tempRoot, "knowledge")), { code: "ENOENT" });
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
 
-    // 1. Missing output
-    await rm(join(tempRoot, "knowledge", "glossary.md"));
-    await assert.rejects(() => checkKnowledgeBundle(tempRoot), /Missing expected knowledge bundle file: knowledge\/glossary\.md/);
+test("knowledge bundle check rejects tracked files under knowledge/", async () => {
+  const tempRoot = await createIsolatedBundleRepo();
+  try {
+    await mkdir(join(tempRoot, "knowledge"), { recursive: true });
+    await writeFile(join(tempRoot, "knowledge", "index.md"), "---\nokf_version: 0.2\ntype: index\n---\n", "utf8");
+    git(tempRoot, "add", "-f", "--", "knowledge/index.md");
+    await assert.rejects(() => checkKnowledgeBundle(tempRoot), /Git tracks files under knowledge\/, which must stay untracked: knowledge\/index\.md/);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
 
-    // Restore valid bundle
-    for (const entry of composeKnowledgeBundle(tempRoot)) {
-      await writeFile(join(tempRoot, entry.output), entry.content, "utf8");
-    }
+test("knowledge bundle check rejects unexpected files, directories, and symlinks in knowledge/", async () => {
+  const tempRoot = await createIsolatedBundleRepo({ generate: true });
+  try {
+    await writeFile(join(tempRoot, "knowledge", "extra.md"), "---\ntype: note\n---\n", "utf8");
+    await assert.rejects(() => checkKnowledgeBundle(tempRoot), /Unexpected file in knowledge\/: knowledge\/extra\.md/);
 
-    // 2. Invalid index metadata
-    await writeFile(join(tempRoot, "knowledge", "index.md"), "---\ntype: index\n---\n", "utf8");
-    await assert.rejects(() => checkKnowledgeBundle(tempRoot), /knowledge\/index\.md: frontmatter must declare okf_version: 0\.2/);
+    await rm(join(tempRoot, "knowledge", "extra.md"));
+    await mkdir(join(tempRoot, "knowledge", "extra-dir"));
+    await assert.rejects(() => checkKnowledgeBundle(tempRoot), /Unexpected directory in knowledge\/: knowledge\/extra-dir/);
 
-    // Restore valid index, then test stale output
-    for (const entry of composeKnowledgeBundle(tempRoot)) {
-      await writeFile(join(tempRoot, entry.output), entry.content, "utf8");
-    }
-    const staleContent = `${await (await import("node:fs/promises")).readFile(join(tempRoot, "knowledge", "glossary.md"), "utf8")}\nstale\n`;
-    await writeFile(join(tempRoot, "knowledge", "glossary.md"), staleContent, "utf8");
-    await assert.rejects(() => checkKnowledgeBundle(tempRoot), /knowledge\/glossary\.md: out of sync with HEAD/);
+    await rm(join(tempRoot, "knowledge", "extra-dir"), { recursive: true });
+    await symlink(join(tempRoot, "knowledge", "index.md"), join(tempRoot, "knowledge", "alias.md"));
+    await assert.rejects(() => checkKnowledgeBundle(tempRoot), /Unexpected symbolic link in knowledge\/: knowledge\/alias\.md/);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
 
-    // 3. Unstaged canonical-source change
+test("knowledge bundle check refuses dirty canonical sources", async () => {
+  const tempRoot = await createIsolatedBundleRepo({ generate: true });
+  try {
     await writeFile(join(tempRoot, "docs", "glossary.md"), "# Modified\n", "utf8");
     await assert.rejects(() => checkKnowledgeBundle(tempRoot), /Refusing staged or unstaged source changes: docs\/glossary\.md/);
+  } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("knowledge bundle conformance rejects invalid composed index and resource metadata", async () => {
+  const tempRoot = await createIsolatedBundleRepo();
+  try {
+    const composed = composeKnowledgeBundle(tempRoot);
+
+    const badIndex = composed.map((entry) =>
+      entry.output === "knowledge/index.md" ? { ...entry, content: "---\ntype: index\n---\n" } : entry,
+    );
+    assert.throws(() => validateComposedBundle(badIndex), /knowledge\/index\.md: frontmatter must declare okf_version: 0\.2/);
+
+    const badResource = composed.map((entry) =>
+      entry.output === "knowledge/glossary.md" ? { ...entry, content: entry.content.replace("status: draft", "status: accepted") } : entry,
+    );
+    assert.throws(() => validateComposedBundle(badResource), /knowledge\/glossary\.md: frontmatter must declare status: draft/);
+
+    assert.doesNotThrow(() => validateComposedBundle(composed));
   } finally {
     await rm(tempRoot, { recursive: true, force: true });
   }

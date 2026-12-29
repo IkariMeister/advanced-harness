@@ -1,9 +1,12 @@
-import { readdir, readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { lstat, readdir } from "node:fs/promises";
 import { dirname, posix as posixPath, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { composeKnowledgeBundle, sources } from "./generate-knowledge.ts";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+type ComposedEntry = { output: string; content: string };
 
 function parseFrontmatter(content: string, filePath: string): { frontmatter: string; body: string } {
   const match = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
@@ -13,40 +16,23 @@ function parseFrontmatter(content: string, filePath: string): { frontmatter: str
   return { frontmatter: match[1] ?? "", body: match[2] ?? "" };
 }
 
-async function listFilesRecursive(dir: string): Promise<string[]> {
-  const entries = await readdir(dir, { withFileTypes: true });
-  const files: string[] = [];
-  for (const entry of entries) {
-    const full = resolve(dir, entry.name);
-    if (entry.isDirectory()) {
-      files.push(...(await listFilesRecursive(full)));
-    } else {
-      files.push(full);
-    }
-  }
-  return files;
+function isNotFound(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
-export async function checkKnowledgeBundle(repoRoot: string = root): Promise<{ checkedFiles: number }> {
-  const knowledgeDir = resolve(repoRoot, "knowledge");
-  const expectedOutputs = new Set(["knowledge/index.md", ...sources.map((s) => s.output)]);
-  const actualFiles = (await listFilesRecursive(knowledgeDir)).map((f) =>
-    relative(repoRoot, f).split(/[\\/]/).join(posixPath.sep),
-  );
+function toRepoPath(repoRoot: string, absolutePath: string): string {
+  return relative(repoRoot, absolutePath).split(/[\\/]/).join(posixPath.sep);
+}
 
-  for (const actual of actualFiles) {
-    if (!expectedOutputs.has(actual)) {
-      throw new Error(`Unexpected file in knowledge/: ${actual}`);
-    }
-  }
-  for (const expected of expectedOutputs) {
-    if (!actualFiles.includes(expected)) {
-      throw new Error(`Missing expected knowledge bundle file: ${expected}`);
-    }
-  }
+// Validates composed bundle entries in memory; nothing is read from or written to knowledge/.
+export function validateComposedBundle(composed: ComposedEntry[]): void {
+  const byOutput = new Map(composed.map((entry) => [entry.output, entry.content]));
 
   // 1. Validate OKF v0.2 conformance on index.md
-  const indexContent = await readFile(resolve(repoRoot, "knowledge/index.md"), "utf8");
+  const indexContent = byOutput.get("knowledge/index.md");
+  if (indexContent === undefined) {
+    throw new Error("Missing expected knowledge bundle file: knowledge/index.md");
+  }
   const { frontmatter: indexFm, body: indexBody } = parseFrontmatter(indexContent, "knowledge/index.md");
   if (!/^okf_version:\s*['"]?0\.2['"]?$/m.test(indexFm)) {
     throw new Error("knowledge/index.md: frontmatter must declare okf_version: 0.2");
@@ -63,7 +49,10 @@ export async function checkKnowledgeBundle(repoRoot: string = root): Promise<{ c
 
   // 2. Validate OKF v0.2 conformance on each projected resource
   for (const item of sources) {
-    const content = await readFile(resolve(repoRoot, item.output), "utf8");
+    const content = byOutput.get(item.output);
+    if (content === undefined) {
+      throw new Error(`Missing expected knowledge bundle file: ${item.output}`);
+    }
     const { frontmatter } = parseFrontmatter(content, item.output);
     if (!new RegExp(`^type:\\s*${item.type}$`, "m").test(frontmatter)) {
       throw new Error(`${item.output}: frontmatter type must be ${item.type}`);
@@ -85,15 +74,81 @@ export async function checkKnowledgeBundle(repoRoot: string = root): Promise<{ c
       throw new Error(`${item.output}: frontmatter sources must include revision-pinned permalink to ${item.source}`);
     }
   }
+}
 
-  // 3. Validate reproducible generation against HEAD
-  const composed = composeKnowledgeBundle(repoRoot);
-  for (const entry of composed) {
-    const onDisk = await readFile(resolve(repoRoot, entry.output), "utf8");
-    if (onDisk !== entry.content) {
-      throw new Error(`${entry.output}: out of sync with HEAD; run npm run knowledge:generate`);
+// Git must not track anything under knowledge/ (covers force-added and merge-reintroduced files).
+function assertNoTrackedKnowledgeFiles(repoRoot: string): void {
+  const tracked = execFileSync("git", ["ls-files", "--", "knowledge"], { cwd: repoRoot, encoding: "utf8" }).trim();
+  if (tracked) {
+    throw new Error(
+      `Git tracks files under knowledge/, which must stay untracked: ${tracked.split("\n").join(", ")}`,
+    );
+  }
+}
+
+// A missing knowledge/ is normal. A present local copy is not compared with the composed output;
+// it is only rejected when it contains unexpected directories, files, or symbolic links.
+async function assertLocalKnowledgeIsClean(repoRoot: string, expectedFiles: Set<string>): Promise<void> {
+  const knowledgeDir = resolve(repoRoot, "knowledge");
+  let info;
+  try {
+    info = await lstat(knowledgeDir);
+  } catch (error) {
+    if (isNotFound(error)) return;
+    throw error;
+  }
+  if (info.isSymbolicLink()) {
+    throw new Error("Unexpected symbolic link: knowledge/ must be a real directory or absent");
+  }
+  if (!info.isDirectory()) {
+    throw new Error("Unexpected file in knowledge/: knowledge (expected a directory)");
+  }
+
+  const expectedDirs = new Set<string>();
+  for (const file of expectedFiles) {
+    let dir = posixPath.dirname(file);
+    while (dir !== "knowledge" && dir !== "." && dir !== "/") {
+      expectedDirs.add(dir);
+      dir = posixPath.dirname(dir);
     }
   }
+
+  async function walk(dir: string): Promise<void> {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const full = resolve(dir, entry.name);
+      const rel = toRepoPath(repoRoot, full);
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Unexpected symbolic link in knowledge/: ${rel}`);
+      }
+      if (entry.isDirectory()) {
+        if (!expectedDirs.has(rel)) {
+          throw new Error(`Unexpected directory in knowledge/: ${rel}`);
+        }
+        await walk(full);
+        continue;
+      }
+      if (!expectedFiles.has(rel)) {
+        throw new Error(`Unexpected file in knowledge/: ${rel}`);
+      }
+    }
+  }
+  await walk(knowledgeDir);
+}
+
+export async function checkKnowledgeBundle(repoRoot: string = root): Promise<{ checkedFiles: number }> {
+  assertNoTrackedKnowledgeFiles(repoRoot);
+
+  // Composition refuses staged or unstaged source changes and projects committed HEAD bytes in memory.
+  const composed = composeKnowledgeBundle(repoRoot);
+  const composedAgain = composeKnowledgeBundle(repoRoot);
+  if (JSON.stringify(composed) !== JSON.stringify(composedAgain)) {
+    throw new Error("Knowledge bundle composition is not deterministic for the current HEAD");
+  }
+
+  validateComposedBundle(composed);
+
+  const expectedFiles = new Set(composed.map((entry) => entry.output));
+  await assertLocalKnowledgeIsClean(repoRoot, expectedFiles);
 
   return { checkedFiles: composed.length };
 }
