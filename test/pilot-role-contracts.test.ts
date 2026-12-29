@@ -105,3 +105,16 @@ test('engineer implementation work requires implementation docs and a documentat
   assert.match(body, /skills\/documentation-impact\/SKILL\.md/);
   assert.match(body, /skills\/technical-documentation\/SKILL\.md/);
 });
+
+test('engineer contains the skill resolution reporting section identical to the implementer section', () => {
+  const heading = '## Skill resolution reporting';
+  const sectionOf = (text: string) => {
+    const start = text.indexOf(heading);
+    assert.ok(start >= 0, 'role source has the skill resolution reporting section');
+    return text.slice(start);
+  };
+  const implementerSection = sectionOf(source('implementer.md'));
+  const engineerSection = sectionOf(source('engineer.md'));
+  assert.equal(engineerSection, implementerSection);
+  assert.ok(source('engineer.md').includes(implementerSection));
+});

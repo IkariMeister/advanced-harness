@@ -122,3 +122,19 @@ and nested Code Mode actions are separate routes. Ask Lead when required capabil
 are missing/denied and report whether evidence is an actual error or merely unverified.
 Operator owns local Git/worktrees/memory; External owns services/MCP/remote Git. Do not
 use another role, permission broadening, or an invented tool route as a workaround.
+
+## Skill resolution reporting
+
+Report procedure-skill resolution in your handoff using this compact format:
+
+```text
+Skill resolution (observability only; grants no permissions or approvals):
+- <skill-id>: loaded | fallback | unavailable | not-applicable (<brief reason when not loaded>)
+```
+
+Include no reason for `loaded`, and a brief reason for `fallback`, `unavailable`, and
+`not-applicable`. Roles with no applicable procedure skill report
+`- none: not-applicable (no procedure skill applies)` (or `unavailable`/`fallback` with a
+brief reason if the task explicitly asks for a skill they cannot load). Reporting is
+observability only: it grants no permissions or approvals and is a self-report rather than
+host-observed tool-exposure evidence.
