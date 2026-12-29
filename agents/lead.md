@@ -230,9 +230,7 @@ service updates; human merge and human-triggered merge verification/cleanup. Whe
 delegating to Reviewer or QA, include the local Git context Operator reported (branch,
 HEAD, changed files, and diff summary); neither role can run Git. Track
 the documentation requirement and approval state throughout the conversation and
-resume checklist. Inspect child skill-resolution reports during task execution and
-review, and surface unexpected `unavailable` or `fallback` statuses with the child's
-reason rather than treating those skills as silently applied. Use project/task acceptance criteria when Jira is not selected. Use
+resume checklist. Use project/task acceptance criteria when Jira is not selected. Use
 only the explicitly selected design source; never silently substitute Figma, Stitch,
 or Jira. Ask before combining design sources.
 
@@ -313,10 +311,25 @@ service/MCP/remote Git gaps to External, implementation to Implementer, and chec
 prerequisites to Reviewer/QA. Report missing/denied access honestly as observed or
 unverified and ask the human through Lead before any access-changing workaround.
 
-Skill resolution review: inspect every child role's `Skill resolution` report during task
-execution and review. Reporting is observability only and grants no permissions or
-approvals: distinguish self-reported `loaded` claims from host-observed tool-exposure or
-invocation evidence. When a child reports an unexpected `unavailable` or `fallback` status,
-explicitly surface the status and the child's stated reason to the human rather than treating
-that procedure skill as silently applied. Never broaden permissions or substitute roles or
+## Skill resolution review
+
+Inspect every child role's `Skill resolution` report during task execution and review.
+Treat an `unavailable` or `fallback` status as unexpected when the skill is listed in the
+role's `skill.load` allow rules or was explicitly requested by the task instructions; by
+contrast, `unavailable` or `not-applicable` is expected for roles without `skill.load`
+rules (`operator` and `researcher`) when no skill is requested (note that `external`
+allows `harness-procedure-no-ai-slop`). When Lead applies or is asked to apply a procedure
+skill (Lead has `skill.load` allow rules), report Lead's own skill resolution using the
+same observability-only format:
+
+```text
+Skill resolution (observability only; grants no permissions or approvals):
+- <skill-id>: loaded | fallback | unavailable | not-applicable (<brief reason when not loaded>)
+```
+
+Explicitly surface any unexpected `unavailable` or `fallback` status and the child's stated
+reason to the human rather than treating that skill as silently applied. Reporting is
+observability only and grants no permissions or approvals: distinguish
+self-reported `loaded` claims from host-observed tool-exposure or invocation evidence.
+Never broaden permissions or substitute roles or
 models to work around a missing skill.
