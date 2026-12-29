@@ -262,6 +262,33 @@ export function diffModuleSelections(
   };
 }
 
+/** Directly prompt for a custom module list (skipping the preset prompt), seeded with `current.modules` (P1). */
+export async function askCustomModuleList(
+  ask: ModuleAsk,
+  current: InstallModuleSelection = defaultModuleSelection(),
+  notice: (message: string) => void = () => {}
+): Promise<InstallModuleSelection> {
+  const defaultList = current.modules.length > 0 ? current.modules.join(',') : 'none';
+  while (true) {
+    const rawModules = (await ask(`Modules to install (comma-separated: ${installModuleIds.join(', ')}, or "none")`, defaultList)).trim();
+    let parsed: InstallModuleId[];
+    try {
+      parsed = parseModuleList(rawModules || defaultList);
+    } catch (error) {
+      notice(error instanceof Error ? error.message : String(error));
+      continue;
+    }
+    const selected: InstallModuleSelection = { preset: 'custom', modules: parsed };
+    const validation = validateInstallModuleSelection(selected);
+    if (!validation.ok) {
+      for (const err of validation.errors) notice(err);
+      continue;
+    }
+    for (const warning of validation.warnings) notice(warning);
+    return selected;
+  }
+}
+
 /** Interactive prompt for selecting a preset (`minimal`, `standard`, `custom`) and optional module list. */
 export async function askModuleSelection(
   ask: ModuleAsk,
@@ -472,8 +499,10 @@ export function planRemovedModuleFiles(
 const codexLegacyWorkflowPattern = /[/\\]\.agents[/\\]skills[/\\](?:start-issue|review-pr|address-pr-feedback|report-defect|assess-debt|grill-me|document-agents|pr-merged)[/\\]SKILL\.md$/i;
 
   for (const ev of existingManagedFiles) {
-    const isLegacyCodexWorkflow = removedModules.includes('workflows') && ev.kind === 'skills' && codexLegacyWorkflowPattern.test(ev.path);
-    if ((!removedKinds.has(ev.kind) && !isLegacyCodexWorkflow) || 'absent' in ev.after) continue;
+    // Classify legacy Codex workflow SKILL.md entries BEFORE filtering so a skills-only removal never deletes them (P5).
+    const isLegacyCodexWorkflow = ev.kind === 'skills' && codexLegacyWorkflowPattern.test(ev.path);
+    const effectiveKind = isLegacyCodexWorkflow ? 'commands' : ev.kind;
+    if (!removedKinds.has(effectiveKind) || 'absent' in ev.after) continue;
     fs.assertSafePath(ev.path);
     if (!fs.exists(ev.path)) continue;
     const disk = fs.read(ev.path);
@@ -483,7 +512,7 @@ const codexLegacyWorkflowPattern = /[/\\]\.agents[/\\]skills[/\\](?:start-issue|
         ? disk.toString('utf8') === ev.after.content
         : ev.after.digest !== undefined && fs.sha256(disk) === ev.after.digest;
     if (matches) {
-      toRemove.push({ path: ev.path, kind: (isLegacyCodexWorkflow ? 'commands' : ev.kind) as ModuleRemovalCandidate['kind'], expected: disk });
+      toRemove.push({ path: ev.path, kind: effectiveKind as ModuleRemovalCandidate['kind'], expected: disk });
     } else {
       keptCustomized.push(ev.path);
     }

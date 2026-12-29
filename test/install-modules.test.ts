@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {
   MODULE_MANIFEST,
   MODULE_PRESETS,
+  askCustomModuleList,
   askModuleSelection,
   assertRemovedModuleFilesMatch,
   defaultModuleSelection,
@@ -284,4 +285,32 @@ test('planRemovedModuleFiles removes legacy Codex workflow SKILL.md entries reco
   assert.deepEqual(plan.toRemove.map(i => i.path), [ownedPath]);
   assert.equal(plan.toRemove[0]!.kind, 'commands');
   assert.deepEqual(plan.keptCustomized, [customPath]);
+
+  // P5: skills-only removal must NOT delete legacy Codex workflow SKILL.md entries recorded as `skills`
+  const skillsOnlyPlan = planRemovedModuleFiles(
+    [
+      { path: ownedPath, kind: 'skills', after: { content: 'owned-workflow' } },
+      { path: procPath, kind: 'skills', after: { content: 'procedure-skill' } },
+    ],
+    ['skills'],
+    {
+      assertSafePath: () => {},
+      exists: p => files.has(p),
+      read: p => files.get(p)!,
+      sha256: b => b.toString('hex'),
+    }
+  );
+  assert.deepEqual(skillsOnlyPlan.toRemove.map(i => i.path), [procPath]);
+});
+
+test('askCustomModuleList opens module list directly and preserves seeded receipt list on Enter (P1)', async () => {
+  const prompts: string[] = [];
+  const seeded = presetModuleSelection('minimal');
+  const result = await askCustomModuleList(
+    async q => { prompts.push(q); return ''; },
+    seeded
+  );
+  assert.equal(prompts.length, 1);
+  assert.ok(prompts[0]!.includes('Modules to install'));
+  assert.deepEqual(result, { preset: 'custom', modules: ['skills'] });
 });

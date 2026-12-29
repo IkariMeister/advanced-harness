@@ -329,3 +329,74 @@ test('smoke: Claude Code, Antigravity, and Codex standard -> minimal transitions
     assert.deepEqual(chain.head.receipt.modules, { preset: 'minimal', modules: ['skills'] });
   });
 });
+
+test('smoke: Claude Code global, Antigravity global downgrades and OpenCode minimal -> standard upgrade agree on disk and receipt (P2)', async () => {
+  const { discoverReceiptChain, isLineageReceipt } = await import('../src/receipt-lineage.ts');
+
+  // Claude Code (global)
+  await withTempWorkspace(async ({ home, project, recovery }) => {
+    const ccAsk = async (q: string) => {
+      if (/MCP server/i.test(q)) return 'none';
+      if (/Type yes to install/i.test(q)) return 'yes';
+      return '';
+    };
+    assert.equal(await runInstallerFlow({ host: 'claude-code', scope: 'global', preset: 'standard' }, { ask: ccAsk, output: () => {}, error: () => {}, home, recoveryDirectory: recovery, cwd: project }), 0);
+    const cmdFile = join(home, '.claude', 'commands', 'grill-me.md');
+    assert.equal(existsSync(cmdFile), true);
+
+    assert.equal(await runUpdateFlow({ host: 'claude-code', scope: 'global', preset: 'minimal' }, { ask: ccAsk, output: () => {}, error: () => {}, home, recoveryDirectory: recovery, cwd: project }), 0);
+    assert.equal(existsSync(cmdFile), false);
+    const chain = discoverReceiptChain(recovery, join(home, '.claude', 'settings.json'), 'claude-code');
+    assert.ok(chain.head && isLineageReceipt(chain.head.receipt));
+    assert.deepEqual(chain.head.receipt.modules, { preset: 'minimal', modules: ['skills'] });
+  });
+
+  // Antigravity (global)
+  await withTempWorkspace(async ({ home, project, recovery }) => {
+    const agAsk = async (q: string) => (/Type yes to install/i.test(q) ? 'yes' : '');
+    assert.equal(await runInstallerFlow({ host: 'antigravity', scope: 'global', preset: 'standard' }, { ask: agAsk, output: () => {}, error: () => {}, home, recoveryDirectory: recovery, cwd: project }), 0);
+    const skillCmd = join(home, '.gemini', 'config', 'skills', 'grill-me', 'SKILL.md');
+    assert.equal(existsSync(skillCmd), true);
+
+    assert.equal(await runUpdateFlow({ host: 'antigravity', scope: 'global', preset: 'minimal' }, { ask: agAsk, output: () => {}, error: () => {}, home, recoveryDirectory: recovery, cwd: project }), 0);
+    assert.equal(existsSync(skillCmd), false);
+    const chain = discoverReceiptChain(recovery, join(home, '.gemini', 'config', 'hooks.json'), 'antigravity');
+    assert.ok(chain.head && isLineageReceipt(chain.head.receipt));
+    assert.deepEqual(chain.head.receipt.modules, { preset: 'minimal', modules: ['skills'] });
+  });
+
+  // OpenCode (project) upgrade: minimal -> standard
+  await withTempWorkspace(async ({ home, project, recovery }) => {
+    const xdgConfigHome = join(home, '.config');
+    assert.equal(await runInstallerFlow(
+      { host: 'opencode', scope: 'project', project, preset: 'minimal' },
+      {
+        ask: async q => {
+          if (/live.*catalog|query/i.test(q)) return 'no';
+          if (/Type install/i.test(q)) return 'install';
+          if (/model/i.test(q) && /lead|operator|external|researcher|planner|implementer|reviewer|qa/i.test(q)) return 'openai/gpt-6-luna';
+          return 'no';
+        },
+        output: () => {}, error: () => {}, home, xdgConfigHome, recoveryDirectory: recovery, cwd: project,
+        discoverModels: async () => [],
+        verify: async () => ({ ok: true, checks: nativeRoles.map(role => ({ role, issues: [] })) }),
+      }
+    ), 0);
+    const cmdFile = join(project, '.opencode', 'commands', 'grill-me.md');
+    assert.equal(existsSync(cmdFile), false);
+
+    assert.equal(await runUpdateFlow(
+      { host: 'opencode', scope: 'project', project, preset: 'standard' },
+      {
+        ask: async q => (/Type update/i.test(q) ? 'update' : 'no'),
+        output: () => {}, error: () => {}, home, xdgConfigHome, recoveryDirectory: recovery, cwd: project,
+        discoverModels: async () => [],
+        verify: async () => ({ ok: true, checks: nativeRoles.map(role => ({ role, issues: [] })) }),
+      }
+    ), 0);
+    assert.equal(existsSync(cmdFile), true);
+    const chain = discoverReceiptChain(recovery, join(project, 'opencode.jsonc'), 'opencode');
+    assert.ok(chain.head && isLineageReceipt(chain.head.receipt));
+    assert.deepEqual(chain.head.receipt.modules, { preset: 'standard', modules: ['memory', 'git', 'preflight', 'skills', 'workflows'] });
+  });
+});

@@ -60,7 +60,7 @@ import {
 import { finishCanonicalHook, previewCanonicalHookRemoval, promptCanonicalHook } from './canonical-git-hook.ts';
 import { finishGitExclude, previewGitExclude } from './git-exclude.ts';
 import {
-  askModuleSelection,
+  askCustomModuleList,
   assertRemovedModuleFilesMatch,
   defaultModuleSelection,
   diffModuleSelections,
@@ -337,10 +337,29 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   const previousModules: InstallModuleSelection = history.head && isLineageReceipt(history.head.receipt) && history.head.receipt.modules
     ? history.head.receipt.modules
     : defaultModuleSelection();
-  // Defer `--preset custom` without `--modules` until receipt discovery so Enter keeps the active custom list (N3).
+  // Defer `--preset custom` without `--modules` until receipt discovery so Enter keeps the active custom list (N3/P1).
   const effectiveModules: InstallModuleSelection = deferCustomModulePrompt
-    ? await askModuleSelection(ask, previousModules, msg => output(msg))
+    ? await askCustomModuleList(ask, previousModules, msg => output(msg))
     : (requestedModules ?? previousModules);
+  if (project && deferCustomModulePrompt && !deferredSharedLocations && hasModule(effectiveModules, 'memory')) {
+    // Prepare shared locations after resolving the deferred custom selection when memory is included (P3).
+    const lookup = lookupGlobalDefaults({ home, environment: env, xdgConfigHome: deps.xdgConfigHome });
+    const notice = globalDefaultsNotice(lookup);
+    if (notice) output(notice);
+    const sharedDeps = {
+      ask,
+      output,
+      home,
+      globalDefaults: lookup.defaults,
+      backupParent,
+      changeLocations: options.changeSharedLocations,
+    };
+    if (deps.sharedLocations) {
+      await deps.sharedLocations(project, sharedDeps);
+    } else {
+      deferredSharedLocations = await prepareSharedLocationStep(project, sharedDeps);
+    }
+  }
   const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
   const workflowsEnabled = hasModule(effectiveModules, 'workflows');
   const skillsEnabled = hasModule(effectiveModules, 'skills');
@@ -711,12 +730,13 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     for (const item of moduleFilesToRemove) output(`    - remove owned file: ${item.path}`);
     for (const kept of moduleFilesKeptCustomized) output(`    = keep customized/modified file: ${kept}`);
   }
-  const excludeRemoval = moduleDiff.removed.includes('git') && project
+  // Retry git exclude / hook retirement whenever `git` is disabled so prior drift/failure is cleaned up on the next update (P4).
+  const excludeRemoval = !gitModuleEnabled && project
     ? previewGitExclude(project, 'opencode', output, { remove: true })
     : undefined;
   const canonicalHook = gitModuleEnabled
     ? await promptCanonicalHook(project, 'opencode', ask, output, { updateOnly: true })
-    : (moduleDiff.removed.includes('git') && project ? previewCanonicalHookRemoval(project, 'opencode', output) : undefined);
+    : (project ? previewCanonicalHookRemoval(project, 'opencode', output) : undefined);
 
   const confirm = await ask('Type update to apply these changes', 'cancel');
   if (confirm.trim() !== 'update') {

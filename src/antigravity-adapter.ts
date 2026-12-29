@@ -40,7 +40,7 @@ import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts
 import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, formatPartialRuntimeRecoveryMessage, isPreflightRuntimeUnchanged, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
 import { HOST_CAPABILITIES, HOST_MODEL_PRESETS, type HostRolePreset } from './host-registry.ts';
 import {
-  askModuleSelection,
+  askCustomModuleList,
   assertRemovedModuleFilesMatch,
   defaultModuleSelection,
   diffModuleSelections,
@@ -513,7 +513,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
     ? snapshot.head.receipt.modules
     : defaultModuleSelection();
   const effectiveModules: InstallModuleSelection = options.deferCustomModulePrompt
-    ? await askModuleSelection(ask, previousModules, msg => output(msg))
+    ? await askCustomModuleList(ask, previousModules, msg => output(msg))
     : (options.modules ?? previousModules);
   const selectionChanged = JSON.stringify(previousModules) !== JSON.stringify(effectiveModules);
   const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
@@ -653,12 +653,13 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   if (preferencePlan.writes.length) preferencePlan.writes.forEach(file => output(`  ${file.path} (${file.currentContent === undefined ? 'new' : 'update'}${file.currentContent === undefined ? '' : `; private before-state backup under ${backupParent}`})`));
   else output('  None (preferences already match).');
 
+  // Retry git exclude / hook retirement whenever `git` is disabled so prior drift/failure is cleaned up on the next update (P4).
   const exclude = gitModuleEnabled
     ? previewGitExclude(scope === 'project' ? project : undefined, 'antigravity', output)
-    : (scope === 'project' && moduleDiff.removed.includes('git') ? previewGitExclude(project, 'antigravity', output, { remove: true }) : undefined);
+    : (scope === 'project' ? previewGitExclude(project, 'antigravity', output, { remove: true }) : undefined);
   const canonicalHook = scope === 'project' && gitModuleEnabled
     ? await promptCanonicalHook(project, 'antigravity', ask, output)
-    : (scope === 'project' && moduleDiff.removed.includes('git') ? previewCanonicalHookRemoval(project, 'antigravity', output) : undefined);
+    : (scope === 'project' ? previewCanonicalHookRemoval(project, 'antigravity', output) : undefined);
   if (scope === 'project') {
     output('Note (project scope): generated .agents/agents/ files embed an absolute path under your home directory for the installed preflight runtime, which is machine-specific if committed for teammates or CI (ADR-014).');
   }
