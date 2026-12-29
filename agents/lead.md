@@ -314,22 +314,21 @@ unverified and ask the human through Lead before any access-changing workaround.
 ## Skill resolution review
 
 Inspect every child role's `Skill resolution` report during task execution and review.
-Treat an `unavailable` or `fallback` status as unexpected when the skill is listed in the
-role's `skill.load` allow rules or was explicitly requested by the task instructions; by
-contrast, `unavailable` or `not-applicable` is expected for roles without `skill.load`
-rules (`operator` and `researcher`) when no skill is requested (note that `external`
-allows `harness-procedure-no-ai-slop`). When Lead applies or is asked to apply a procedure
-skill (Lead has `skill.load` allow rules), report Lead's own skill resolution using the
-same observability-only format:
+`not-applicable` is never unexpected; `unavailable` or `fallback` is unexpected when the
+role's `skill.load` allow rules cover the skill (on hosts that map `skill.load`) or the
+task instructions request it; otherwise (`operator`, `researcher`, or a skill `external`
+does not allow) it is expected. When Lead applies or is asked to apply a procedure skill
+(on hosts that map `skill.load`, Lead has `skill.load` allow rules), report Lead's own
+skill resolution using the same observability-only format:
 
 ```text
 Skill resolution (observability only; grants no permissions or approvals):
 - <skill-id>: loaded | fallback | unavailable | not-applicable (<brief reason when not loaded>)
 ```
 
-Explicitly surface any unexpected `unavailable` or `fallback` status and the child's stated
-reason to the human rather than treating that skill as silently applied. Reporting is
-observability only and grants no permissions or approvals: distinguish
+Explicitly surface any unexpected `unavailable` or `fallback` status and the reporting role's
+stated reason to the human rather than treating that skill as silently applied. Reporting
+is observability only and grants no permissions or approvals: distinguish
 self-reported `loaded` claims from host-observed tool-exposure or invocation evidence.
 Never broaden permissions or substitute roles or
 models to work around a missing skill.
