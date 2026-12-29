@@ -15,7 +15,13 @@ export function buildRoleInvocation(options: {
   resultPath: string;
   workspaceRoot?: string | undefined;
 }): string[];
-export function listMcpServers(role: string, run: (args: string[]) => string): string[];
+/** `codex` names the binary in the missing-CLI message; `sandboxNote` is sandboxMarkerNote(env) for a host-permission failure. */
+export function listMcpServers(role: string, run: (args: string[]) => string, options?: { codex?: string | undefined; sandboxNote?: string | undefined }): string[];
+/** True when failure text matches the host-permission pattern ("Operation not permitted", EPERM). A classification, not a confirmed cause. */
+export function isHostPermissionFailure(text: string | null | undefined): boolean;
+export const sandboxMarkerNames: readonly string[];
+/** " Sandbox marker observed: ..." for each set sandbox marker (CODEX_SANDBOX, CODEX_SANDBOX_NETWORK_DISABLED), or "" when none is set. */
+export function sandboxMarkerNote(env?: NodeJS.ProcessEnv): string;
 export function readSelectedMcpServers(home: string): string[];
 export function threadBindingsPath(home: string): string;
 /** The temp name recordThread writes before linking a binding (`.tmp-<pid>-<16 hex>`); readThreadBindings ignores entries with this name. */
@@ -37,6 +43,7 @@ export function reportRun(options: {
   resultText?: string | undefined;
   stderrTail?: string | undefined;
   identity?: { top: string; gitDir: string; commonDir: string } | undefined;
+  sandboxNote?: string | undefined;
 }): { code: number; report: Record<string, unknown> };
 export function validateGitIdentity(identity: unknown): boolean;
 export function findCodexBinary(env?: NodeJS.ProcessEnv): string;

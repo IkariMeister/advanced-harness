@@ -4,7 +4,7 @@ title: "Advanced Harness Glossary"
 status: draft
 description: "Canonical terminology used across Advanced Harness documentation."
 sources:
-  - resource: "https://github.com/IkariMeister/advanced-harness/blob/97caa0676bbafc4de6d618911e8231463c85eb2c/docs/glossary.md"
+  - resource: "https://github.com/IkariMeister/advanced-harness/blob/48c5c701c3f522a8284c7c603b60bced8d215204/docs/glossary.md"
 ---
 # Glossary
 
@@ -42,7 +42,7 @@ To add or change a term, edit this file in the same change that first uses the n
 
 | Term | Meaning in this project | Not to be confused with |
 | --- | --- | --- |
-| **workflow command** | One of the human-invoked task workflows in [`commands/`](https://github.com/IkariMeister/advanced-harness/blob/e9fd911ffd5c64afb8b60239651fc6eaef918b3f/commands/README.md) (`/start-issue`, `/review-pr`, `/address-pr-feedback`, `/report-defect`, `/assess-debt`, `/grill-me`, `/document-agents`, `/pr-merged`). Some hosts emit them as `SKILL.md` files; they are still workflow commands. | Procedure skill. |
+| **workflow command** | One of the human-invoked task workflows in [`commands/`](https://github.com/IkariMeister/advanced-harness/blob/48c5c701c3f522a8284c7c603b60bced8d215204/commands/README.md) (`/start-issue`, `/review-pr`, `/address-pr-feedback`, `/report-defect`, `/assess-debt`, `/grill-me`, `/document-agents`, `/pr-merged`). Some hosts emit them as `SKILL.md` files; they are still workflow commands. | Procedure skill. |
 | **procedure skill** | A reusable, host-neutral procedure (from canonical `skills/`, BH-045) that roles invoke, such as `documentation-impact` or a validation skill. It grants no permissions and makes no decisions. | Workflow command emitted as `SKILL.md`. |
 | **validation skill** | A procedure skill describing a reproducible check (tests, static analysis, builds) and where its evidence goes. It does not decide whether results are acceptable. | QA role. |
 
@@ -117,7 +117,7 @@ To add or change a term, edit this file in the same change that first uses the n
 
 | Term | Meaning in this project | Not to be confused with |
 | --- | --- | --- |
-| **Lead status states** | Working, Checking, Ready, Needs your decision (see [`agents/lead.md`](https://github.com/IkariMeister/advanced-harness/blob/5e9874cae024842648f2f4ea9b7e4fa52c1ccb30/agents/lead.md)). | GitHub issue state. |
+| **Lead status states** | Working, Checking, Ready, Needs your decision (see [`agents/lead.md`](https://github.com/IkariMeister/advanced-harness/blob/48c5c701c3f522a8284c7c603b60bced8d215204/agents/lead.md)). | GitHub issue state. |
 | **approval** | An explicit human decision in the conversation. A conversational workflow rule, not an enforced security gate. | Host permission. |
 | **Plan approval gate (mandatory)** | The mandatory pause in which Lead presents the plan and smoke plan and waits for explicit conversational human approval before any implementation. User-provided scoping, design, or configuration clarifications and arguments never supply it, and no implementation edits or dependency installs may start until the human explicitly approves the presented plan. | Approval; host permission. |
 | **ADR status** | Proposed, Accepted, Rejected, or Superseded by ADR-NNN (see the [ADR lifecycle](https://github.com/IkariMeister/advanced-harness/blob/a30de2abe7b616ba818bd748732d09e5aa8ebb9a/docs/adr/README.md#status-lifecycle)). A Proposed ADR does not authorize implementation. | Issue status. |
