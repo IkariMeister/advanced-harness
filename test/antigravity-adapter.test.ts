@@ -38,8 +38,8 @@ test('planAntigravityDeployment produces expected project footprint', () => {
   try {
     const plan = planAntigravityDeployment('project', tempProject, tempHome, rolesDir, commandsDir);
     assert.equal(plan.targetConfig, join(tempProject, '.agents', 'hooks.json'));
-    // 1 lead rule + 7 child agents + 7 skills + merge-guard script + hooks.json + mcp_config.json = 18 files
-    assert.equal(plan.filesToDeploy.length, 18);
+    // 1 lead rule + 7 child agents + 8 skills + merge-guard script + hooks.json + mcp_config.json = 19 files
+    assert.equal(plan.filesToDeploy.length, 19);
 
     const leadRule = plan.filesToDeploy.find(f => f.relativePath === '.agents/rules/advanced-harness-lead.md');
     assert.ok(leadRule);
@@ -71,8 +71,8 @@ test('planAntigravityDeployment produces expected global footprint including wor
   try {
     const plan = planAntigravityDeployment('global', undefined, tempHome, rolesDir, commandsDir);
     assert.equal(plan.targetConfig, join(tempHome, '.gemini', 'config', 'hooks.json'));
-    // 1 lead rule + 7 child agents + 7 skills + merge-guard script + hooks.json + mcp_config.json = 18 files
-    assert.equal(plan.filesToDeploy.length, 18);
+    // 1 lead rule + 7 child agents + 8 skills + merge-guard script + hooks.json + mcp_config.json = 19 files
+    assert.equal(plan.filesToDeploy.length, 19);
 
     const leadRule = plan.filesToDeploy.find(f => f.relativePath === 'rules/advanced-harness-lead.md');
     assert.ok(leadRule);

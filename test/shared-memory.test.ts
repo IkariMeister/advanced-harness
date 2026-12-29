@@ -2408,6 +2408,118 @@ test('stale pruning: plan hash sensitivity, keep persistence without pre-write, 
   }
 });
 
+test('post-merge deferred AGENTS.md promotion: excluded from the ordered apply, personal promotion written, AGENTS.md byte-identical, deferred entry removed only by a separate memory-only step', (t) => {
+  const { projectRoot, memoryPath } = createFixture(t);
+  mkdirSync(projectRoot, { recursive: true });
+  const agentsPath = join(projectRoot, 'AGENTS.md');
+  const agentsText = '# Project Rules\n\n## Promoted Project Rules\n\n- Existing project rule.\n';
+  writeFileSync(agentsPath, agentsText, 'utf8');
+  const personalPath = resolvePersonalRulesPath(memoryPath);
+
+  const personalEntry: MemoryEntry = { source: 'Reviewer', scope: 'Style', confirmation: 'confirmed', fact: 'Personal style note for this project.', addedAtTask: 1, lastUsedAtTask: 1 };
+  const projectEntry: MemoryEntry = { source: 'Implementer', scope: 'Build', confirmation: 'confirmed', fact: 'Project build rule deferred until after merge.', addedAtTask: 1, lastUsedAtTask: 1 };
+  const initial = writeSharedMemorySerialized(memoryPath, [personalEntry, projectEntry], undefined, { taskCount: 1 });
+  const candidates = detectPruningCandidates({ memoryEntries: [personalEntry, projectEntry], currentTaskCount: 21 });
+  assert.deepEqual(candidates.map(c => c.kind), ['stale', 'stale']);
+
+  // Review: the personal promotion is approved; the project promotion is deferred, so it is not a disposition and stays out of the apply.
+  const plan = planMemoryPruning({
+    memoryEntries: [personalEntry, projectEntry],
+    candidates,
+    dispositions: [{ entry: personalEntry, disposition: 'personal', targetRuleText: 'Personal style note for this project.' }],
+    agentsText,
+    agentsPath,
+    currentTaskCount: 21,
+  });
+  assert.deepEqual(plan.promotedToAgents, []);
+  assert.equal(plan.updatedAgentsText, undefined);
+  assert.deepEqual(plan.promotedToPersonal, ['Personal style note for this project.']);
+  assert.deepEqual(plan.updatedMemoryEntries.map(e => e.fact), ['Project build rule deferred until after merge.']);
+
+  const applied = applyApprovedMemoryPruning({
+    plan,
+    approved: true,
+    memoryPath,
+    memoryBaselineHash: initial.hash,
+    personalBaselineHash: readPersonalRules(personalPath).hash,
+    expectedPlanHash: plan.planHash,
+    agentsPath,
+    agentsBaselineHash: plan.agentsBaselineHash,
+  });
+  assert.equal(applied.receipt.agentsWritten, false);
+  assert.equal(applied.receipt.personalWritten, true);
+  assert.equal(applied.receipt.memoryWritten, true);
+  assert.equal(readFileSync(agentsPath, 'utf8'), agentsText, 'AGENTS.md stays byte-identical');
+  assert.deepEqual(readPersonalRules(personalPath).rules, ['Personal style note for this project.']);
+  const afterApply = readSharedMemory(memoryPath);
+  assert.deepEqual(afterApply.entries.map(e => e.fact), ['Project build rule deferred until after merge.'], 'deferred entry is still in MEMORY.md after the apply');
+  assert.equal(afterApply.hash, applied.memoryHash);
+
+  // Separate memory-only removal: MEMORY.md is verified unchanged since the apply (baseline hash), then only the deferred entry is removed.
+  const removal = writeSharedMemorySerialized(
+    memoryPath,
+    afterApply.entries.filter(e => e.fact !== projectEntry.fact),
+    afterApply.hash,
+    { taskCount: afterApply.taskCount }
+  );
+  assert.equal(removal.success, true);
+  assert.deepEqual(readSharedMemory(memoryPath).entries, []);
+  assert.equal(readFileSync(agentsPath, 'utf8'), agentsText);
+  assert.deepEqual(readPersonalRules(personalPath).rules, ['Personal style note for this project.']);
+});
+
+test('keep rule: a kept stale candidate adds no reviewed-keep marker and restarts last-used-task, while a kept non-stale candidate gets its marker; unknown evidence is never proposed', (t) => {
+  const { memoryPath } = createFixture(t);
+  const staleEntry: MemoryEntry = { source: 'Implementer', scope: 'Build', confirmation: 'confirmed', fact: 'Stale build note kept after review.', addedAtTask: 1, lastUsedAtTask: 1 };
+  const missingRef: MemoryEntry = { source: 'Lead', scope: 'Workflow', confirmation: 'confirmed', fact: 'Follow issue #42 for the workflow change.', addedAtTask: 5, lastUsedAtTask: 5 };
+  const unknownRef: MemoryEntry = { source: 'Lead', scope: 'Workflow', confirmation: 'confirmed', fact: 'Follow issue #77 for the old flow.', addedAtTask: 5, lastUsedAtTask: 5 };
+  const initial = writeSharedMemorySerialized(memoryPath, [staleEntry, missingRef, unknownRef], undefined, { taskCount: 5 });
+  const checker = {
+    checkIssueExists: (ref: string): TriStateResult => (ref === '42' ? 'missing' : ref === '77' ? 'unknown' : 'exists'),
+  };
+
+  // Tri-state: only the verified missing issue is proposed as obsolete; the unknown one is never proposed.
+  const candidates = detectPruningCandidates({ memoryEntries: [staleEntry, missingRef, unknownRef], currentTaskCount: 21, externalChecker: checker });
+  assert.deepEqual(candidates.map(c => [c.entry.fact, c.kind]), [[staleEntry.fact, 'stale'], [missingRef.fact, 'obsolete']]);
+
+  const plan = planMemoryPruning({
+    memoryEntries: [staleEntry, missingRef, unknownRef],
+    candidates,
+    dispositions: [
+      { entry: staleEntry, disposition: 'keep' },
+      { entry: missingRef, disposition: 'keep' },
+    ],
+    currentTaskCount: 21,
+  });
+  const byFact = (fact: string) => plan.updatedMemoryEntries.find(e => e.fact === fact)!;
+  // Stale keep: restart last-used-task at 21 with no reviewed-keep marker.
+  assert.equal(byFact(staleEntry.fact).lastUsedAtTask, 21);
+  assert.equal(byFact(staleEntry.fact).confirmation, 'confirmed');
+  assert.doesNotMatch(byFact(staleEntry.fact).confirmation, /reviewed-keep/);
+  // Non-stale keep: reviewed-keep marker with evidence key; usage is not restarted.
+  assert.equal(byFact(missingRef.fact).lastUsedAtTask, 5);
+  assert.equal(byFact(missingRef.fact).confirmation, 'confirmed (reviewed-keep:obsolete:issue:42)');
+  assert.equal(byFact(unknownRef.fact).confirmation, 'confirmed');
+  assert.equal(plan.keptCount, 2);
+
+  const written = writeSharedMemorySerialized(memoryPath, plan.updatedMemoryEntries, initial.hash, { taskCount: 21 });
+  assert.equal(written.success, true);
+  const lines = readFileSync(memoryPath, 'utf8').split('\n');
+  const lineFor = (fact: string) => lines.find(line => line.includes(fact))!;
+  assert.doesNotMatch(lineFor(staleEntry.fact), /reviewed-keep/);
+  assert.match(lineFor(missingRef.fact), /\(reviewed-keep:obsolete:issue:42\)/);
+
+  // Stale keep is not proposed again until 20 more unused tasks (task 41); the non-stale marker suppresses its obsolete proposal.
+  const keptEntries = readSharedMemory(memoryPath).entries;
+  const at40 = detectPruningCandidates({ memoryEntries: keptEntries, currentTaskCount: 40, externalChecker: checker });
+  assert.equal(at40.some(c => c.entry.fact === staleEntry.fact), false);
+  assert.equal(at40.some(c => c.entry.fact === missingRef.fact && c.kind === 'obsolete'), false);
+  const at41 = detectPruningCandidates({ memoryEntries: keptEntries, currentTaskCount: 41, externalChecker: checker });
+  const staleAgain = at41.find(c => c.entry.fact === staleEntry.fact);
+  assert.equal(staleAgain?.kind, 'stale');
+  assert.equal(staleAgain?.evidenceKey, 'unused-since-21');
+});
+
 test('stale pruning: addedAtTask fallback and advanceMemoryTaskCount backfill/validation', () => {
   const addedOnly = {
     source: 'Implementer',

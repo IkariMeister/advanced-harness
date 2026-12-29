@@ -154,6 +154,15 @@ test('npm options before the script name are not read as script names', async t 
   ]);
 });
 
+test('pr and document slash-command references are checked against the workflow command list', async t => {
+  const root = await docsFixture(t);
+  await writeFile(join(root, 'README.md'), '# Root\n\n`/pr-merged` and `/document-agents` are known.\n\n`/pr-merge` and `/document-agentz` are not.\n');
+  assert.deepEqual(summary(root), [
+    'README.md:5: Unknown native workflow command: /document-agentz',
+    'README.md:5: Unknown native workflow command: /pr-merge',
+  ]);
+});
+
 test('backticked e2e repository paths are checked like the other top-level directories', async t => {
   const root = await docsFixture(t);
   await mkdir(join(root, 'e2e', 'support'), { recursive: true });

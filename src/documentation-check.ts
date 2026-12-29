@@ -139,7 +139,7 @@ export function checkDocumentation(rootPath = process.cwd()): DocumentationDiagn
     lines.forEach((line, index) => {
       const { delimiter, fence } = states[index]!;
       if (delimiter || (fence && !commandFenceLanguages.has(fence.language))) return;
-      for (const m of line.matchAll(/`\/(start|review|address|report|assess|grill)-([a-z][a-z0-9-]*)`/g)) {
+      for (const m of line.matchAll(/`\/(start|review|address|report|assess|grill|pr|document)-([a-z][a-z0-9-]*)`/g)) {
         const command = `${m[1]}-${m[2]}`;
         if (!commandNames.has(command)) report(index, `Unknown native workflow command: /${command}`);
       }
