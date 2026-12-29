@@ -9,6 +9,7 @@ version between releases.
 ### Fixed
 
 - `harness:update` and a rerun of `harness:install` can relocate an installer-owned, misordered `* *` deny ahead of earlier unowned `allow`/`ask` rules that exactly match a current native role rule (#334). Unowned matches stay unowned and are kept on uninstall. A matching rule the receipt owns stays owned and is listed as `(harness-owned)`. The preview lists each one as `! now live` before the typed confirmation. Other unowned rules, duplicates, identity conflicts, non-matching integration-owned rules, and deny-shadowed rules still block with no writes, and placing a new `* *` deny or an ask-to-deny transition still blocks on unowned exact native matches. Upgrade: run `npm run harness:update` (or a rerun of `npm run harness:install`) for each OpenCode install.
+- Codex role launches report host-permission and missing-binary failures clearly (#340, reported in ChatGPT Work Mode on macOS, not verified). A missing Codex binary now stops the MCP listing with "The Codex CLI was not found (ENOENT; binary: ...)" and asks you to set `CODEX_BIN`. A listing refused with "Operation not permitted" or an EPERM error keeps Codex's reason and says the launcher may be running in a sandbox that cannot grant host permission. A failed run gets the same hint in its details only when no role session started and its stderr shows that refusal. The listing-step failures start no role, and the launcher does not make Work Mode work. Upgrade with `npm run harness:update -- --host codex`.
 
 ## v0.5.1 — 2026-12-21
 
