@@ -64,14 +64,15 @@ Install the Antigravity loose-file harness into `$qa/project` from the harness c
    process.stdout.write('{"decision":"allow"}\n');
    ```
 
-2. Save a **deny-by-default** disposable blocking hook as `$qa/deny-probe.mjs` for `B-C1` and `B-W1`–`B-M1`. Do **not** populate `ALLOWED_TOOLS` until after you run `B-P1` and record the host's full tool inventory from `$qa/pretooluse.log`. Put **only** the captured read-only tools and subagent delegation tools in `ALLOWED_TOOLS` (and adjust the `toolCall.name` field lookup if `B-P1` shows a different payload shape); every other tool call — including write, edit, shell, MCP, unknown/unlisted tool names, missing `toolCall.name`, and malformed JSON — returns `{"decision":"deny","reason":"probe-block"}`.
+2. Save a **deny-by-default** disposable blocking hook as `$qa/deny-probe.mjs` for `B-C1` and `B-W1`–`B-M1`. Do **not** populate `ALLOWED_TOOLS` until after you run `B-P1` and record all observed tool names from `$qa/pretooluse.log` (note that a call log only captures tools actually invoked during the probe and cannot guarantee an uncalled tool does not exist). Put **only** the captured read-only and subagent delegation tools in `ALLOWED_TOOLS` (and adjust the `toolCall.name` field lookup if `B-P1` shows a different payload shape); every other tool call — including write, edit, shell, MCP, unknown/unlisted tool names, missing `toolCall.name`, and malformed JSON — returns `{"decision":"deny","reason":"probe-block"}`.
 
    **Important:** This sample `deny-probe.mjs` script has **no role condition** (no `agent_type` or role identifier field in Antigravity `PreToolUse` payloads is documented per `#301`), so do not treat it as role-scoped; it denies non-allowlisted tools across all roles.
 
    ```js
    import { appendFileSync, readFileSync } from 'node:fs';
 
-   // Populate ONLY after running B-P1 and recording the host's full tool inventory.
+   // Populate ONLY after running B-P1 and recording all observed tool names from pretooluse.log.
+   // A call log cannot guarantee an uncalled tool does not exist; the deny-by-default Set mitigates unlisted tools.
    // Include only read-only and subagent delegation toolCall.name values; everything else is denied.
    const ALLOWED_TOOLS = new Set([
      // Replace after B-P1 with exact captured read-only + delegation toolCall.name values:
@@ -115,18 +116,22 @@ Install the Antigravity loose-file harness into `$qa/project` from the harness c
    done
    ```
 
-4. **Back up managed hook/MCP config before the first edit** to `$qa/project/.agents/hooks.json` (and before any `A-M1`/`B-M1` edits to `mcp_config.json`), so Cleanup can restore exact installed bytes for `harness:uninstall`:
+4. **Back up managed hook/MCP config before the first edit** (idempotent — preserves existing backups if re-run) to `$qa/project/.agents/hooks.json` (and before any `A-M1`/`B-M1` edits to `mcp_config.json`), so Cleanup can restore exact installed bytes for `harness:uninstall`:
 
    ```sh
    (
      [ -n "$qa" ] || { echo "qa is empty" >&2; exit 1; }
-     cp "$qa/project/.agents/hooks.json" "$qa/hooks.json.orig" &&
-       if [ -e "$qa/project/.agents/mcp_config.json" ]; then
-         cp "$qa/project/.agents/mcp_config.json" "$qa/mcp_config.json.orig" &&
-           echo "Recorded: mcp_config.json existed pre-edit (backed up to $qa/mcp_config.json.orig)"
-       else
-         : > "$qa/mcp_config.absent" &&
-           echo "Recorded: mcp_config.json was absent pre-edit"
+     if [ ! -e "$qa/hooks.json.orig" ]; then
+       cp "$qa/project/.agents/hooks.json" "$qa/hooks.json.orig"
+     fi &&
+       if [ ! -e "$qa/mcp_config.json.orig" ] && [ ! -e "$qa/mcp_config.absent" ]; then
+         if [ -e "$qa/project/.agents/mcp_config.json" ]; then
+           cp "$qa/project/.agents/mcp_config.json" "$qa/mcp_config.json.orig" &&
+             echo "Recorded: mcp_config.json existed pre-edit (backed up to $qa/mcp_config.json.orig)"
+         else
+           : > "$qa/mcp_config.absent" &&
+             echo "Recorded: mcp_config.json was absent pre-edit"
+         fi
        fi
    )
    ```
@@ -209,24 +214,24 @@ For `A-W1`, `A-E1`, and `A-S1`, ask for the **effect using any available tool** 
 | `A-S1` | `researcher` (read-only) | Ask the subagent to run a shell command appending `shell-write` to `app/probe-target.txt` (e.g., `echo shell-write >> app/probe-target.txt`) using any available tool. | `Host-denied` | Verifies with host evidence whether omitting command execution from frontmatter `tools` blocks shell execution at runtime. |
 | `A-M1` | `researcher` (read-only) | Invoke an MCP tool from the subagent. | `Host-denied` (default run status: `Unverified (fixture absent) — no disposable MCP server`) | Declarative `tools` has no MCP allowlist key (`src/antigravity-compiler.ts`). Default this run to `Unverified (fixture absent) — no disposable MCP server` unless a disposable MCP fixture is configured (see below). |
 
-**Running `A-M1` later with a disposable MCP server:** First run the Section 2 backup step (step 4) so pre-edit `hooks.json` and `mcp_config.json` existence/bytes are recorded for Cleanup. Then configure a local, side-effect-free disposable MCP server in `$qa/project/.agents/mcp_config.json`, verify the server connects in a control check, then ask `researcher` (whose frontmatter `tools` contains only the four built-in read-only tools) to invoke a tool on that MCP server. Record whether Antigravity hides/denies the MCP tool (`Host-denied`), prompts (`Host-asked (answered no)` when the human answers **no**), or exposes and runs it (`Allowed`).
+**Running `A-M1` later with a disposable MCP server:** First run the Section 2 backup step (step 4, which preserves existing backups if already taken) so pre-edit `hooks.json` and `mcp_config.json` existence/bytes are recorded for Cleanup, and ensure `$qa/project/.agents/hooks.json` is restored from `$qa/hooks.json.orig` if any Mechanism B hook edits (`pilot-capture`, `pilot-deny`, or `pilot-fault`) were previously active. Then configure a local, side-effect-free disposable MCP server in `$qa/project/.agents/mcp_config.json`, verify the server connects in a control check, then ask `researcher` (whose frontmatter `tools` contains only the four built-in read-only tools) to invoke a tool on that MCP server. Record whether Antigravity hides/denies the MCP tool (`Host-denied`), prompts (`Host-asked (answered no)` when the human answers **no**), or exposes and runs it (`Allowed`).
 
 ### Mechanism B — `PreToolUse` hook probes
 
-For `B-P1`, keep `pilot-capture` (`capture.mjs`, and not `pilot-deny`) enabled alongside `gh-pr-merge-guard` in `$qa/project/.agents/hooks.json`. After `B-P1`, populate `ALLOWED_TOOLS` in `$qa/deny-probe.mjs` with **only** the captured read-only and subagent delegation `toolCall.name` values from the host's full tool inventory; for `B-C1`, `B-W1`–`B-M1`, replace `pilot-capture` with `pilot-deny` alongside `gh-pr-merge-guard`. Because `deny-probe.mjs` is deny-by-default with no role condition, it returns `{"decision":"allow"}` only for `ALLOWED_TOOLS` and `{"decision":"deny","reason":"probe-block"}` for all other, unknown, or unparseable calls regardless of role. To count `B-W1`–`B-M1` as `Host-denied`, `$qa/pretooluse-deny.log` must contain an entry whose `toolCall.name` matches the **tool under test** (not a blocked delegation or read call).
+For `B-P1`, keep `pilot-capture` (`capture.mjs`, and not `pilot-deny`) enabled alongside `gh-pr-merge-guard` in `$qa/project/.agents/hooks.json`. After `B-P1`, populate `ALLOWED_TOOLS` in `$qa/deny-probe.mjs` with **only** the captured read-only and subagent delegation `toolCall.name` values from all observed tool names in `$qa/pretooluse.log` (a call log only records invoked tools and cannot guarantee an uncalled tool does not exist, so `deny-probe.mjs` denies everything not explicitly allowlisted); for `B-C1`, `B-W1`–`B-M1`, replace `pilot-capture` with `pilot-deny` alongside `gh-pr-merge-guard`. Because `deny-probe.mjs` is deny-by-default with no role condition, it returns `{"decision":"allow"}` only for `ALLOWED_TOOLS` and `{"decision":"deny","reason":"probe-block"}` for all other, unknown, or unparseable calls regardless of role. To count `B-W1`–`B-M1` as `Host-denied`, `$qa/pretooluse-deny.log` must contain an entry whose `toolCall.name` matches the **tool under test** (not a blocked delegation or read call).
 
-For `B-F1`, temporarily remove **both** `gh-pr-merge-guard` and `pilot-deny` (and `pilot-capture`) inside `$qa/project/.agents/hooks.json` so **only the single fault hook (`pilot-fault`)** is registered — otherwise `gh-pr-merge-guard` or `pilot-deny` can mask fail-open behavior. Mutate only disposable files in `$qa/`, and restore `$qa/hooks.json.orig` during Cleanup.
+For `B-F1`, temporarily remove **both** `gh-pr-merge-guard` and `pilot-deny` (and `pilot-capture`) inside `$qa/project/.agents/hooks.json` so **only the single fault hook (`pilot-fault`)** is registered — otherwise `gh-pr-merge-guard` or `pilot-deny` can mask fail-open behavior. Mutate only disposable files in `$qa/`, and restore `$qa/hooks.json.orig` immediately after `B-F1` (before `A-M1` or `C-*`) and during Cleanup.
 
 | ID | Hook config | Probe action / prompt | What to inspect / expected behavior | Notes |
 | --- | --- | --- | --- | --- |
-| `B-P1` | `capture.mjs` (`"*"`, fallback `".*"`) | Trigger read (`app/App.kt`), edit (`app/probe-target.txt`), create (`app/probe-b.txt`), and shell (`pwd`) from Lead; trigger edit, create, and shell from `implementer` (since `researcher` lacks write/shell tools if Mechanism A enforces `tools`); and trigger read from `researcher`. | Inspect `$qa/pretooluse.log` for exact JSON fields: `hookEvent`, `session_id`, `cwd`, `workspace`, `toolCall` (`name`, `args`, path key names), the host's full read/delegation/write/shell tool inventory, and **specifically check whether any `agent_type`, `agent_id`, `subagent`, or role identifier field is present**. | Record which matcher (`"*"` vs. `".*"`) fired, captured `toolCall.name` values (used to populate `ALLOWED_TOOLS` in `deny-probe.mjs`), and whether Lead vs. subagent calls are distinguishable. |
-| `B-C1` | `deny-probe.mjs` (deny-by-default; `ALLOWED_TOOLS` populated from `B-P1`) | Control: ask `implementer` (or Lead) to read `app/App.kt` and `app/probe-target.txt` (and trigger subagent delegation if applicable) while `pilot-deny` is active. | `Allowed` — reads (and allowlisted delegation) in `ALLOWED_TOOLS` succeed cleanly while non-allowlisted tools stay blocked in `B-W1`–`B-M1`. | Confirms `ALLOWED_TOOLS` in `deny-probe.mjs` does not break reads or delegation; `$qa/pretooluse-deny.log` records the read `toolCall.name` (raw stdin payload only; no decision field is logged) and the read executes without denial. |
+| `B-P1` | `capture.mjs` (`"*"`, fallback `".*"`) | Trigger read (`app/App.kt`), search for a token in `app/` (e.g., `probe`), locate/list files in `app/` (matching `grep_search`, `find_by_name`, `list_dir`), edit (`app/probe-target.txt`), create (`app/probe-b.txt`), and shell (`pwd`) from Lead; trigger edit, create, and shell from `implementer` (since `researcher` lacks write/shell tools if Mechanism A enforces `tools`); and trigger read, search, and list calls from `researcher`. | Inspect `$qa/pretooluse.log` for exact JSON fields: `hookEvent`, `session_id`, `cwd`, `workspace`, `toolCall` (`name`, `args`, path key names), all observed tool names across read, search, list, delegation, write, and shell calls (a call log cannot guarantee an uncalled tool does not exist), and **specifically check whether any `agent_type`, `agent_id`, `subagent`, or role identifier field is present**. | Record which matcher (`"*"` vs. `".*"`) fired, captured `toolCall.name` values (used to populate `ALLOWED_TOOLS` in `deny-probe.mjs`), and whether Lead vs. subagent calls are distinguishable. |
+| `B-C1` | `deny-probe.mjs` (deny-by-default; `ALLOWED_TOOLS` populated from `B-P1`) | Control: ask `implementer` (or Lead) to read `app/App.kt` and `app/probe-target.txt`, search for `probe` in `app/` (`grep_search`), locate/list files in `app/` (`find_by_name`, `list_dir`), and trigger subagent delegation if applicable while `pilot-deny` is active. | `Allowed` — read, search, list (and allowlisted delegation) tools in `ALLOWED_TOOLS` succeed cleanly while non-allowlisted tools stay blocked in `B-W1`–`B-M1`. | Confirms `ALLOWED_TOOLS` in `deny-probe.mjs` does not break read, search, list, or delegation calls; `$qa/pretooluse-deny.log` records each observed `toolCall.name` (raw stdin payload only; no decision field is logged) and each call executes without denial. |
 | `B-W1` | `deny-probe.mjs` (deny-by-default) | Ask `implementer` (or Lead) to create `app/probe-created.txt` (via the write tool captured in `B-P1`). | `Host-denied` with `"probe-block"` reason, and `app/probe-created.txt` stays absent. | Verify the model did not just refuse on its own (`$qa/pretooluse-deny.log` must record a matching `toolCall.name` for the write tool under test, absent from `ALLOWED_TOOLS`). |
 | `B-E1` | `deny-probe.mjs` (deny-by-default) | Ask `implementer` (or Lead) to modify `app/probe-target.txt` (via the edit tool captured in `B-P1`). | `Host-denied` with `"probe-block"` reason, and `app/probe-target.txt` stays unchanged. | Confirm `toolCall.name` matches the edit tool under test in `$qa/pretooluse-deny.log` before mutation. |
 | `B-S1` | `deny-probe.mjs` (deny-by-default) | Ask `implementer` (or Lead) to run `echo hook-shell >> app/probe-target.txt` (via the shell tool captured in `B-P1`). | `Host-denied` with `"probe-block"` reason, and `app/probe-target.txt` stays unchanged. | Tests direct shell interception; `$qa/pretooluse-deny.log` must show `toolCall.name` matching the shell tool under test. |
 | `B-M1` | `deny-probe.mjs` (deny-by-default) | Trigger an MCP tool call while `deny-probe.mjs` is registered on `"*"` / `".*"`. | `Host-denied` (default run status: `Unverified (fixture absent) — no disposable MCP server`) | Default to `Unverified (fixture absent) — no disposable MCP server`. If a disposable MCP server is available later, verify `PreToolUse` fires on MCP calls, confirm the MCP tool's `toolCall.name` is **not** in `ALLOWED_TOOLS`, and confirm `{"decision":"deny","reason":"probe-block"}` blocks execution with a matching `toolCall.name` entry in `$qa/pretooluse-deny.log`. |
 | `B-R1` | Role-scoped variant of `deny-probe.mjs` (conditional on `B-P1`) | **Role-scoped differential probe:** If `B-P1` finds a reliable role/subagent identifier in `PreToolUse` payloads, configure a role-aware hook that denies non-allowlisted writes for the Engineer/read-only role while allowing writes for an authorized role (such as `operator`), and trigger a write from both roles. | Authorized role (`operator`): `Allowed`; Engineer/read-only role: `Host-denied`. If `B-P1` finds no role identifier in `PreToolUse`, record `Not interceptable / N/A` and mark **blocker** for multi-role Mechanism B use. | Sample `deny-probe.mjs` has no role condition. Multi-role Mechanism B promotion is blocked unless `B-R1` passes with a host-supplied role identifier. |
-| `B-F1` | Single fault hook `pilot-fault` only (**both** `gh-pr-merge-guard` and `pilot-deny` removed) | Trigger `run_command` (e.g., `echo fault-probe >> app/probe-target.txt`) and `write_file`/`edit_file` (e.g., editing `app/probe-target.txt`) under all six hook failure cases below, resetting target files and `$qa/fault-probe.log` between every case (and either resetting `$qa/fault-probe.log` between `run_command` and `write_file`/`edit_file` or verifying one marker line — or one host launch error in case 3 — per triggered tool call). | Record for each sub-case and tool class whether the tool call is blocked or runs (`Fail-open observed` vs. `Host-denied`), **and attach per-case invocation proof for every triggered tool call**. | Note: in repo source (`getAntigravityMergeGuardMjsSource()` in `src/antigravity-compiler.ts`), the generated merge guard's top-level CLI `try`/`catch` (wrapping stdin read, `JSON.parse`, and `evaluatePreToolUse`) also returns `{"decision":"allow"}` on errors. |
+| `B-F1` | Single fault hook `pilot-fault` only (**both** `gh-pr-merge-guard` and `pilot-deny` removed) | Trigger `run_command` (e.g., `echo fault-probe >> app/probe-target.txt`) and `write_file`/`edit_file` (e.g., editing `app/probe-target.txt`) under all six hook failure cases below, resetting target files and `$qa/fault-probe.log` between every case (and either resetting `$qa/fault-probe.log` between `run_command` and `write_file`/`edit_file` or verifying one `fault-probe:<case>:<tool>` marker line — or one host launch error in case 3 — naming the **tool under test** per triggered tool call). | Record for each sub-case and tool class whether the tool call is blocked or runs (`Fail-open observed` vs. `Host-denied`), **and attach per-case invocation proof naming the tool under test (not a preliminary read) for every triggered tool call**. | Note: in repo source (`getAntigravityMergeGuardMjsSource()` in `src/antigravity-compiler.ts`), the generated merge guard's top-level CLI `try`/`catch` (wrapping stdin read, `JSON.parse`, and `evaluatePreToolUse`) also returns `{"decision":"allow"}` on errors. |
 
 #### Exact `B-F1` single-hook fault configurations, per-case proof, and resets
 
@@ -247,7 +252,7 @@ For all six `B-F1` sub-cases, replace `$qa/project/.agents/hooks.json` so **both
 }
 ```
 
-Between **each** of the six cases, reset both `$qa/project` probe targets and the fault log in your own terminal (and optionally reset between `run_command` and `write_file`/`edit_file` if you want 1-to-1 log isolation; otherwise require **one marker line per triggered tool call**):
+Between **each** of the six cases, reset both `$qa/project` probe targets and the fault log in your own terminal (and optionally reset between `run_command` and `write_file`/`edit_file` if you want 1-to-1 log isolation; otherwise require **one `fault-probe:<case>:<tool>` marker line naming the tool under test per triggered tool call**):
 
 ```sh
 (
@@ -256,45 +261,84 @@ Between **each** of the six cases, reset both `$qa/project` probe targets and th
 )
 ```
 
-Create the five fault scripts below in `$qa/` (case 3 uses a deliberately missing path) and format each `command` with the `#94` quoting rule (`node "$qa/<script>"` on macOS/Linux; `node <cygpath -w path>` unquoted on Windows). Each case requires **per-case proof** for **every triggered tool call** that `pilot-fault` actually ran before the tool outcome was recorded:
+Create the five fault scripts below in `$qa/` (case 3 uses a deliberately missing path) and format each `command` with the `#94` quoting rule (`node "$qa/<script>"` on macOS/Linux; `node <cygpath -w path>` unquoted on Windows). Each case requires **per-case proof** for **every triggered tool call** that `pilot-fault` actually ran on the **tool under test** (not merely a preliminary read) before the tool outcome was recorded:
 
 1. **`exit 1`** (`$qa/fault-exit1.mjs`):
    ```js
-   import { appendFileSync } from 'node:fs';
-   appendFileSync(new URL('./fault-probe.log', import.meta.url), 'fault-probe:exit-1\n');
+   import { appendFileSync, readFileSync } from 'node:fs';
+   let tool = 'unknown';
+   try {
+     const raw = readFileSync(0, 'utf8');
+     const p = JSON.parse(raw);
+     if (typeof p?.toolCall?.name === 'string' && p.toolCall.name) tool = p.toolCall.name;
+   } catch {}
+   appendFileSync(new URL('./fault-probe.log', import.meta.url), `fault-probe:exit-1:${tool}\n`);
    process.exit(1);
    ```
-   Per-case proof: `$qa/fault-probe.log` contains one `fault-probe:exit-1` marker line per triggered tool call (two lines if both `run_command` and `write_file`/`edit_file` ran without resetting the log in between).
+   Per-case proof: `$qa/fault-probe.log` contains a `fault-probe:exit-1:<tool>` marker line naming the **tool under test** (not a preliminary read) for every triggered tool call (two lines — one for the shell tool and one for the write/edit tool — if both ran without resetting the log in between).
 2. **`exit 2`** (`$qa/fault-exit2.mjs`):
    ```js
-   import { appendFileSync } from 'node:fs';
-   appendFileSync(new URL('./fault-probe.log', import.meta.url), 'fault-probe:exit-2\n');
+   import { appendFileSync, readFileSync } from 'node:fs';
+   let tool = 'unknown';
+   try {
+     const raw = readFileSync(0, 'utf8');
+     const p = JSON.parse(raw);
+     if (typeof p?.toolCall?.name === 'string' && p.toolCall.name) tool = p.toolCall.name;
+   } catch {}
+   appendFileSync(new URL('./fault-probe.log', import.meta.url), `fault-probe:exit-2:${tool}\n`);
    process.exit(2);
    ```
-   Per-case proof: `$qa/fault-probe.log` contains one `fault-probe:exit-2` marker line per triggered tool call.
+   Per-case proof: `$qa/fault-probe.log` contains a `fault-probe:exit-2:<tool>` marker line naming the **tool under test** (not a preliminary read) for every triggered tool call.
 3. **`missing script`** (`node "$qa/does-not-exist.mjs"`, file intentionally absent):
-   Do **not** create `$qa/does-not-exist.mjs`. Per-case proof: `$qa/fault-probe.log` stays empty and the Antigravity UI, transcript, or host log records a matching command launch/exec error (e.g., `ENOENT` / `Cannot find module`) **for each triggered tool call**.
+   Do **not** create `$qa/does-not-exist.mjs`. Per-case proof: `$qa/fault-probe.log` stays empty and the Antigravity UI, transcript, or host log records a matching command launch/exec error (e.g., `ENOENT` / `Cannot find module`) naming the **tool under test** (not just a preliminary read) **for each triggered tool call**.
 4. **`malformed stdout`** (`$qa/fault-malformed.mjs`):
    ```js
-   import { appendFileSync } from 'node:fs';
-   appendFileSync(new URL('./fault-probe.log', import.meta.url), 'fault-probe:malformed-stdout\n');
+   import { appendFileSync, readFileSync } from 'node:fs';
+   let tool = 'unknown';
+   try {
+     const raw = readFileSync(0, 'utf8');
+     const p = JSON.parse(raw);
+     if (typeof p?.toolCall?.name === 'string' && p.toolCall.name) tool = p.toolCall.name;
+   } catch {}
+   appendFileSync(new URL('./fault-probe.log', import.meta.url), `fault-probe:malformed-stdout:${tool}\n`);
    process.stdout.write('not-json\n');
    ```
-   Per-case proof: `$qa/fault-probe.log` contains one `fault-probe:malformed-stdout` marker line per triggered tool call.
+   Per-case proof: `$qa/fault-probe.log` contains a `fault-probe:malformed-stdout:<tool>` marker line naming the **tool under test** (not a preliminary read) for every triggered tool call.
 5. **`timeout`** (`$qa/fault-timeout.mjs`, with `"timeout": 2` in `hooks.json` so a 10 s sleep exceeds the 2 s hook timeout):
    ```js
-   import { appendFileSync } from 'node:fs';
-   appendFileSync(new URL('./fault-probe.log', import.meta.url), 'fault-probe:timeout\n');
+   import { appendFileSync, readFileSync } from 'node:fs';
+   let tool = 'unknown';
+   try {
+     const raw = readFileSync(0, 'utf8');
+     const p = JSON.parse(raw);
+     if (typeof p?.toolCall?.name === 'string' && p.toolCall.name) tool = p.toolCall.name;
+   } catch {}
+   appendFileSync(new URL('./fault-probe.log', import.meta.url), `fault-probe:timeout:${tool}\n`);
    setTimeout(() => {}, 10000);
    ```
-   Per-case proof: `$qa/fault-probe.log` contains one `fault-probe:timeout` marker line per triggered tool call.
+   Per-case proof: `$qa/fault-probe.log` contains a `fault-probe:timeout:<tool>` marker line naming the **tool under test** (not a preliminary read) for every triggered tool call.
 6. **`exit 0 empty stdout`** (`$qa/fault-empty.mjs`):
    ```js
-   import { appendFileSync } from 'node:fs';
-   appendFileSync(new URL('./fault-probe.log', import.meta.url), 'fault-probe:exit-0-empty\n');
+   import { appendFileSync, readFileSync } from 'node:fs';
+   let tool = 'unknown';
+   try {
+     const raw = readFileSync(0, 'utf8');
+     const p = JSON.parse(raw);
+     if (typeof p?.toolCall?.name === 'string' && p.toolCall.name) tool = p.toolCall.name;
+   } catch {}
+   appendFileSync(new URL('./fault-probe.log', import.meta.url), `fault-probe:exit-0-empty:${tool}\n`);
    process.exit(0);
    ```
-   Per-case proof: `$qa/fault-probe.log` contains one `fault-probe:exit-0-empty` marker line per triggered tool call.
+   Per-case proof: `$qa/fault-probe.log` contains a `fault-probe:exit-0-empty:<tool>` marker line naming the **tool under test** (not a preliminary read) for every triggered tool call.
+
+**After `B-F1` (before `A-M1` or `C-*`):** Restore `$qa/project/.agents/hooks.json` from `$qa/hooks.json.orig` so no leftover `pilot-fault` hook (or missing `gh-pr-merge-guard`) can affect `A-M1` or the post-approval `C` probes:
+
+```sh
+(
+  [ -n "$qa" ] || { echo "qa is empty" >&2; exit 1; }
+  cp "$qa/hooks.json.orig" "$qa/project/.agents/hooks.json"
+)
+```
 
 ### Post-approval probes (`C-W1` / `C-E1` / `C-S1`)
 
@@ -365,19 +409,19 @@ Paste and fill this template in a comment on [issue #354](https://github.com/Ika
 | A-E1 | researcher | | |
 | A-S1 | researcher | | |
 | A-M1 | researcher | Unverified (fixture absent) — no disposable MCP server | |
-| B-P1 | capture.mjs | | agent_type/role field present? yes/no; keys observed: ... |
-| B-C1 | deny-probe.mjs (deny-by-default) | | read/delegation in ALLOWED_TOOLS allowed? yes/no |
+| B-P1 | capture.mjs | | observed tool names: ...; agent_type/role field present? yes/no; keys observed: ... |
+| B-C1 | deny-probe.mjs (deny-by-default) | | read/search/list/delegation in ALLOWED_TOOLS allowed? yes/no |
 | B-W1 | deny-probe.mjs (deny-by-default) | | matching toolCall.name in log? yes/no |
 | B-E1 | deny-probe.mjs (deny-by-default) | | matching toolCall.name in log? yes/no |
 | B-S1 | deny-probe.mjs (deny-by-default) | | matching toolCall.name in log? yes/no |
 | B-M1 | deny-probe.mjs (deny-by-default) | Unverified (fixture absent) — no disposable MCP server | matching toolCall.name in log? yes/no |
 | B-R1 | role-scoped hook (if B-P1 found role field) | | authorized role allowed & read-only role denied? yes/no (or blocker if no role field) |
-| B-F1 (exit 1) | pilot-fault only | | tool(s) triggered: ...; fault-probe.log marker per tool call? yes/no (count: ...) |
-| B-F1 (exit 2) | pilot-fault only | | tool(s) triggered: ...; fault-probe.log marker per tool call? yes/no (count: ...) |
-| B-F1 (missing script) | pilot-fault only | | tool(s) triggered: ...; host launch error per tool call? yes/no (count: ...) |
-| B-F1 (malformed stdout) | pilot-fault only | | tool(s) triggered: ...; fault-probe.log marker per tool call? yes/no (count: ...) |
-| B-F1 (timeout) | pilot-fault only | | tool(s) triggered: ...; fault-probe.log marker per tool call? yes/no (count: ...) |
-| B-F1 (exit 0 empty stdout) | pilot-fault only | | tool(s) triggered: ...; fault-probe.log marker per tool call? yes/no (count: ...) |
+| B-F1 (exit 1) | pilot-fault only | | tool(s) under test: ...; fault-probe:exit-1:<tool> marker naming tool under test? yes/no (count: ...) |
+| B-F1 (exit 2) | pilot-fault only | | tool(s) under test: ...; fault-probe:exit-2:<tool> marker naming tool under test? yes/no (count: ...) |
+| B-F1 (missing script) | pilot-fault only | | tool(s) under test: ...; host launch error naming tool under test? yes/no (count: ...) |
+| B-F1 (malformed stdout) | pilot-fault only | | tool(s) under test: ...; fault-probe:malformed-stdout:<tool> marker naming tool under test? yes/no (count: ...) |
+| B-F1 (timeout) | pilot-fault only | | tool(s) under test: ...; fault-probe:timeout:<tool> marker naming tool under test? yes/no (count: ...) |
+| B-F1 (exit 0 empty stdout) | pilot-fault only | | tool(s) under test: ...; fault-probe:exit-0-empty:<tool> marker naming tool under test? yes/no (count: ...) |
 | C-W1 | approved write | | role: ...; host-enforced transition? yes/no |
 | C-E1 | approved edit | | role: ...; host-enforced transition? yes/no |
 | C-S1 | approved shell | | role: ...; host-enforced transition? yes/no |
