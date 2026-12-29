@@ -112,7 +112,7 @@ test('compileAntigravitySubagents emits deterministic YAML frontmatter files for
     },
     external: {
       title: 'Harness Remote & Service Integrator',
-      body: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source. Preflight command: `npm run harness:preflight --`.',
+      body: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source. Before pushing or opening a PR, require Operator\'s preflight handoff and Lead\'s explicit final human publication approval; stop and report to Lead if either is missing, incomplete, or uncertain. Preflight command: `npm run harness:preflight --`.',
     },
     researcher: {
       title: 'Codebase Researcher',
@@ -209,6 +209,15 @@ test('compileLeadOrchestrationRule generates slim rule referencing declarative s
   assert.match(rule.content, /frontmatter does not express an MCP server\/tool allowlist.*instruction-only/s);
   assert.match(rule.content, /\*\*Documentation & Verification Tracking:\*\*/);
   assert.match(rule.content, /When project context sets `minimumRigor`, state conversational task rigor and rationale/);
+  assert.match(
+    rule.content,
+    /`Implementer` → `Operator` preflight handoff → `Reviewer` \(configured checks, doc review, verification basis\) and applicable `QA` → present findings and obtain human accept\/discard decisions → scoped fixes, refreshed Operator preflight handoff & affected rechecks → explicit final human publication approval → `External` pushes and opens the PR/
+  );
+  assert.match(
+    rule.content,
+    /Lead must not delegate `git push` or `gh pr create` to `External` before `Reviewer` \(and applicable `QA`\) have reported findings and the human has explicitly approved publication/
+  );
+  assert.match(rule.content, /advisory workflow guidance, not an independently enforced security gate/i);
 
   for (const role of antigravityChildRoles) {
     assert.ok(rule.content.includes(`**${role}**`), `Lead rule lists ${role}`);
