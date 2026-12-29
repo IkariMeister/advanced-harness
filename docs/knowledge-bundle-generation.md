@@ -41,6 +41,25 @@ When reading the bundle, distinguish the current workflow
 Proposed architecture decision (`knowledge/architecture/0003-multi-methodology-development-architecture.md`,
 `type: architecture-decision`, which remains Proposed pending its pilot). Canonical
 documents under `docs/` remain authoritative. Run `npm run knowledge:check` to
-verify OKF v0.2 conformance. That command runs the generator first and then the
-check, so it verifies the bundle it has just generated from `HEAD` rather than a
-previously generated copy; a stale local copy is therefore replaced, not reported.
+verify OKF v0.2 conformance. The check is read-only: it does not run the generator
+and never writes files, creates a `knowledge/` directory, or replaces a local copy.
+A local copy that is out of date with `HEAD` is therefore not reported; run
+`npm run knowledge:generate` to refresh it.
+
+## Checking the bundle
+
+`npm run knowledge:check` validates the bundle composed in memory from committed
+`HEAD` bytes, using the same composition as the generator:
+
+- Git must not track any file under `knowledge/` (`git ls-files -- knowledge`, run in
+  the repository root). Force-added or merge-reintroduced files fail the check.
+- The composed `knowledge/index.md` and each projected resource must satisfy the
+  OKF v0.2 frontmatter and link conformance rules.
+- Composing twice from the same `HEAD` must produce identical output.
+- Composition refuses staged or unstaged changes to any canonical source, so
+  commit or discard source edits before checking.
+
+A missing `knowledge/` directory is normal and passes, because the bundle is not
+tracked. If a local `knowledge/` directory exists, the check rejects unexpected
+directories, files, and symbolic links in it, but it does not compare the contents
+of its files with the composed output.

@@ -12,7 +12,7 @@ version between releases.
 
 ### Changed
 
-- Knowledge bundle is no longer tracked in Git: `/knowledge/` is ignored, so the `knowledge/` projection is generated locally with `npm run knowledge:generate`, and you run it before reading `knowledge/index.md`. `npm run knowledge:check` now runs the generator and then the check. The test suite builds its bundles in temporary repositories instead of reading `knowledge/`. See [bundle generation](docs/knowledge-bundle-generation.md).
+- Knowledge bundle is no longer tracked in Git: `/knowledge/` is ignored, so the `knowledge/` projection is generated locally with `npm run knowledge:generate`, and you run it before reading `knowledge/index.md`. `npm run knowledge:check` validates the bundle in memory without writing files, passes when `knowledge/` is absent, and fails if Git tracks any file under `knowledge/`. The test suite builds its bundles in temporary repositories instead of reading `knowledge/`. See [bundle generation](docs/knowledge-bundle-generation.md).
 
 ### Fixed
 
