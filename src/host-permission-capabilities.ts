@@ -41,8 +41,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
     capabilities: {
       approvalTransition: {
         status: 'unverified',
-        scope: 'Separate Researcher/Implementer roles remain the baseline; the same-role approval transition has no recorded enforcement evidence. Issue #301 notes plugin hooks are unverified live and keeps the plan-approval gate conversational.',
-        evidence: [doc('docs/adr/0002-consolidate-agent-responsibilities.md'), doc('docs/opencode-native-workflow.md'), doc('docs/plan-approval-guard-investigation.md')],
+        scope: 'Separate Researcher/Implementer roles remain the baseline; the same-role approval transition has no recorded enforcement evidence. Issue #301 notes plugin hooks are unverified live and keeps the plan-approval gate conversational. The OpenCode probe design is in the approval-transition note; no live run is recorded.',
+        evidence: [doc('docs/adr/0002-consolidate-agent-responsibilities.md'), doc('docs/opencode-native-workflow.md'), doc('docs/plan-approval-guard-investigation.md'), doc('docs/opencode-engineer-approval-transition.md')],
       },
       localRemoteIsolation: {
         status: 'advisory',
