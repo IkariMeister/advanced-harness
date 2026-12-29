@@ -90,14 +90,19 @@ export function isHostPermissionFailure(text) {
 /** Sandbox marker names Codex sets inside a sandbox. Their values are only reported, never trusted. */
 export const sandboxMarkerNames = ['CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'];
 
+/** One marker value for the note: whitespace and control characters become single spaces, then at most 128 characters (code points) are kept. */
+const cleanMarkerValue = value => Array.from(String(value).replace(/[\s\p{Cc}]+/gu, ' ').trim()).slice(0, 128).join('');
+
 /**
- * The note for a host-permission failure when a sandbox marker is set (non-empty). It names the marker and says it is unverified for
- * this Codex version. It never blocks, never causes a failure, and has no effect on success.
+ * The note for a host-permission failure when a sandbox marker is set (non-empty). Each value is cleaned by cleanMarkerValue; a value
+ * that is set but blank after cleaning is shown as `(blank)`, so the note never shows an empty `NAME=`. It names the markers and says
+ * they are unverified for this Codex version. It never blocks, never causes a failure, and has no effect on success.
  */
 export function sandboxMarkerNote(env = {}) {
   const seen = sandboxMarkerNames.filter(name => env[name]);
   if (seen.length === 0) return '';
-  return ` Sandbox marker observed: ${seen.map(name => `${name}=${env[name]}`).join(', ')} (unverified for this Codex version; it does not confirm the cause).`;
+  const shown = seen.map(name => `${name}=${cleanMarkerValue(env[name]) || '(blank)'}`);
+  return ` Sandbox marker observed: ${shown.join(', ')} (unverified for this Codex version; it does not confirm the cause).`;
 }
 
 /** The host-permission hint shared by the listing and run phases. `sandboxNote` comes from sandboxMarkerNote. */
@@ -118,9 +123,10 @@ export function listMcpServers(role, run, { codex = 'codex', sandboxNote = '' } 
   try { stdout = run(['-p', `harness-${role}`, '--disable', 'plugins', 'mcp', 'list', '--json']); }
   catch (error) {
     if (error?.code === 'ENOENT') throw new Error(`The Codex CLI was not found (ENOENT; binary: ${codex}); no role was launched. Set CODEX_BIN to the Codex executable and rerun.`);
+    const message = error instanceof Error ? error.message : String(error);
     const stderr = String(error?.stderr ?? '').trim();
-    const reason = stderr || (error instanceof Error ? error.message : String(error));
-    const failureText = `${stderr}\n${error instanceof Error ? error.message : ''}`;
+    const reason = stderr || message;
+    const failureText = `${stderr}\n${message}`;
     if (error?.code === 'EPERM' || isHostPermissionFailure(failureText)) {
       throw new Error(`Codex could not list the MCP servers for role ${role}; no role was launched. Codex said: ${withoutFinalPeriod(reason)}. ${permissionHint(sandboxNote)}`);
     }
@@ -273,10 +279,11 @@ export function boundedStderrTail(text) {
  * Turns a finished child run into Lead's report and the launcher exit code. A new thread that cannot be
  * recorded is reported, never thrown: the child has already done its work, so its thread ID, exit status
  * and result are kept and the outcome needs a human decision rather than a blind retry.
- * With no parseable status report and a non-zero exit, the bounded stderr tail becomes the details; when that tail is a
- * host-permission failure and no role session started (no thread.started id in this run's stdout, startedId === undefined),
- * the host-permission hint follows it (sandboxNote is sandboxMarkerNote(env)). A run that started a session keeps its tail
- * unchanged. A host-permission failure with no session started records no thread.
+ * With no parseable status report and a non-zero exit, the bounded stderr tail becomes the details. The host-permission hint follows
+ * that tail only when all of these hold: the run is new (resumeId === undefined), it exited non-zero, no role session started (no
+ * thread.started id in this run's stdout, startedId === undefined), and the tail is a host-permission failure. sandboxNote is
+ * sandboxMarkerNote(env). A resumed run, or a run that started a session, keeps its tail unchanged. A host-permission failure with
+ * no session started records no thread.
  */
 export function reportRun({ role, resumeId, bindingsPath, stdout, exitCode, resultText, stderrTail, identity, sandboxNote = '' }) {
   const startedId = (stdout ?? '').split(/\r?\n/).map(line => { try { return JSON.parse(line); } catch { return undefined; } })
@@ -286,7 +293,7 @@ export function reportRun({ role, resumeId, bindingsPath, stdout, exitCode, resu
   catch {
     const tail = stderrTail ?? '';
     let details = exitCode !== 0 ? tail : '';
-    if (exitCode !== 0 && startedId === undefined && isHostPermissionFailure(tail)) details = `${withoutFinalPeriod(tail)}. ${permissionHint(sandboxNote)}`;
+    if (resumeId === undefined && exitCode !== 0 && startedId === undefined && isHostPermissionFailure(tail)) details = `${withoutFinalPeriod(tail)}. ${permissionHint(sandboxNote)}`;
     result = { status: 'Needs your decision', summary: 'The role ended without a parseable status report.', details };
   }
   const threadId = startedId ?? resumeId;

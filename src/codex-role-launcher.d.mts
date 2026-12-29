@@ -16,7 +16,7 @@ export function buildRoleInvocation(options: {
   workspaceRoot?: string | undefined;
 }): string[];
 /** `codex` names the binary in the missing-CLI message; `sandboxNote` is sandboxMarkerNote(env) for a host-permission failure. */
-export function listMcpServers(role: string, run: (args: string[]) => string, options?: { codex?: string; sandboxNote?: string }): string[];
+export function listMcpServers(role: string, run: (args: string[]) => string, options?: { codex?: string | undefined; sandboxNote?: string | undefined }): string[];
 /** True when failure text matches the host-permission pattern ("Operation not permitted", EPERM). A classification, not a confirmed cause. */
 export function isHostPermissionFailure(text: string | null | undefined): boolean;
 export const sandboxMarkerNames: readonly string[];
