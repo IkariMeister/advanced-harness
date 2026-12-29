@@ -773,10 +773,21 @@ export async function installCodex(options: {
   const snapshot = discoverReceiptChain(backupParent, statePath, 'codex');
   if (stateBefore !== undefined && !snapshot.head) throw new Error(`Codex state manifest exists without a matching recovery receipt: ${statePath}. Resolve recovery before updating.`);
     const priorFiles = snapshot.head && isLineageReceipt(snapshot.head.receipt) ? snapshot.head.receipt.managedFiles ?? [] : [];
+  const previousModules: InstallModuleSelection = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.modules
+    ? snapshot.head.receipt.modules
+    : defaultModuleSelection();
+  const effectiveModules: InstallModuleSelection = options.modules ?? previousModules;
+  const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
+  const removalPlan = planRemovedModuleFiles(priorFiles, moduleDiff.removed, {
+    assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
+    exists: existsSync,
+    read: p => readFileSync(p),
+    sha256: buf => createHash('sha256').update(buf).digest('hex'),
+  });
   // Read-only runtime planning before any prompt (ADR-014 D5). Install refuses a locally modified or unowned file here;
   // update reports it as a replacement candidate that needs an explicit yes (#265 H2).
-  const preflightEnabled = hasModule(options.modules, 'preflight');
-  const workflowsEnabled = hasModule(options.modules, 'workflows');
+  const preflightEnabled = hasModule(effectiveModules, 'preflight');
+  const workflowsEnabled = hasModule(effectiveModules, 'workflows');
   const runtimeDeployment: PreflightRuntimeDeployment | undefined = preflightRuntime && preflightEnabled
     ? planPreflightRuntimeDeployment(preflightRuntime.plan, harnessRoot, preflightRuntime.folder, priorFiles, { mode: updating ? 'update' : 'install' })
     : undefined;
@@ -802,7 +813,7 @@ export async function installCodex(options: {
   try { catalog = await chooseCodexCatalog(options.discoverModels, ask, output); }
   catch { throw new Error('Codex installation cancelled because an interactive prompt was rejected or closed; no changes made.'); }
   // The role text names the installed Operator command in role-process mode (ADR-014 D7); shared-agents keeps the default.
-  const definitions = loadRoleDefinitions(options.agentsDirectory ?? fileURLToPath(new URL('../agents/', import.meta.url)), preflightRuntime?.command, options.modules);
+  const definitions = loadRoleDefinitions(options.agentsDirectory ?? fileURLToPath(new URL('../agents/', import.meta.url)), preflightRuntime?.command, effectiveModules);
   const policies = codexRolePolicies(definitions);
   const roleTarget = (role: NativeRole) => roleProcesses ? join(base, `${codexProfileName(role as typeof codexChildRoles[number])}.config.toml`) : join(base, 'agents', `${role}.toml`);
   const roles: readonly NativeRole[] = roleProcesses ? codexChildRoles : nativeRoles;
@@ -877,7 +888,7 @@ export async function installCodex(options: {
     files.push({ path: schemaPath, content: compileCodexRoleStatusSchema(), before: read(schemaPath), kind: 'rules' });
     files.push({ path: leadPath, content: mergeCodexLeadBlock(read(leadPath), compileCodexLeadBlock(policies, launcherPath, definitions.lead.instructions)), before: read(leadPath), kind: 'instructions' });
   }
-  const commands = workflowsEnabled ? loadWorkflowCommands(options.commandsDirectory ?? fileURLToPath(new URL('../commands/', import.meta.url)), options.modules) : undefined;
+  const commands = workflowsEnabled ? loadWorkflowCommands(options.commandsDirectory ?? fileURLToPath(new URL('../commands/', import.meta.url)), effectiveModules) : undefined;
   if (workflowsEnabled && commands) for (const id of workflowCommandIds) {
     const target = join(scope === 'project' ? (project ?? '') : home, '.agents', 'skills', id, 'SKILL.md');
     assertSafeFilesystemPath(target, 'file');
@@ -959,6 +970,11 @@ export async function installCodex(options: {
     runtimeReplaceCandidates = runtimeConfirm.replaceCandidates;
   }
 
+  if (removalPlan.toRemove.length > 0 || removalPlan.keptCustomized.length > 0) {
+    output('\nModule removal preview:');
+    for (const item of removalPlan.toRemove) output(`  - remove owned file (${item.kind}): ${item.path}`);
+    for (const kept of removalPlan.keptCustomized) output(`  = keep customized/modified file: ${kept}`);
+  }
   if ((await ask('Type install to apply these changes', 'cancel')) !== 'install') { output('Cancelled. No files, backups, or receipts were written.'); return 0; }
   for (const file of selectedFiles) {
     if (file.before === file.content) continue;
@@ -989,29 +1005,18 @@ export async function installCodex(options: {
   const priorLead = priorFiles.find(file => canonicalPath(file.path) === canonicalPath(leadPath))?.before;
   const leadOriginal = priorLead === undefined ? leadFile?.before : 'absent' in priorLead ? undefined : 'content' in priorLead ? priorLead.content : leadFile?.before;
   const leadBlock = leadFile ? { leadBlock: codexLeadBlockRecord(leadOriginal, leadFile.content, stateValue.leadBlock as CodexLeadBlockRecord | undefined) } : {};
+  // Apply removal evidence BEFORE serializing nextState so nextState.managed and the receipt agree (N9).
+  for (const ev of removalPlan.toRemove) {
+    const existing = combinedEvidence.find(m => canonicalPath(m.path) === canonicalPath(ev.path));
+    if (existing) existing.after = { absent: true };
+  }
   const nextState = JSON.stringify({ ...stateValue, host: 'codex', ...(roleProcesses ? { mode: 'role-processes' } : {}), ...configEdits, ...leadBlock, selectedMcpServers: selected, disabledTools: selectedTools, managed: combinedEvidence.map(item => ({ path: item.path, after: item.after })) }, null, 2) + '\n';
-  if (changed.length === 0 && nextState === stateBefore && !runtimeChanged) {
+  if (changed.length === 0 && nextState === stateBefore && !runtimeChanged && removalPlan.toRemove.length === 0) {
     output(omittedRoles.length
       ? 'Nothing was written: the selected files are already current, but the requested role assignments were not applied because existing role profiles were preserved.'
       : 'Codex configuration is already current; no files, backups, or receipts written.');
     return omittedRoles.length ? 1 : 0;
   }
-  const previousModules: InstallModuleSelection = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.modules
-    ? snapshot.head.receipt.modules
-    : defaultModuleSelection();
-  const effectiveModules: InstallModuleSelection = options.modules ?? previousModules;
-  const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
-  const removalPlan = planRemovedModuleFiles(priorFiles, moduleDiff.removed, {
-    assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
-    exists: existsSync,
-    read: p => readFileSync(p),
-    sha256: buf => createHash('sha256').update(buf).digest('hex'),
-  });
-  for (const ev of removalPlan.toRemove) {
-    const existing = combinedEvidence.find(m => canonicalPath(m.path) === canonicalPath(ev.path));
-    if (existing) existing.after = { absent: true };
-  }
-  for (const kept of removalPlan.keptCustomized) output(`Keeping customized/modified file for removed module: ${kept}`);
   const receipt = createSuccessorReceipt(snapshot, stateBefore, nextState, {}, options.harnessVersion, { host: 'codex', managedFiles: combinedEvidence, modules: effectiveModules });
   const pending = writePendingSuccessor(snapshot, receipt);
   const backups: string[] = [];
@@ -1020,6 +1025,7 @@ export async function installCodex(options: {
   const attempted: PlannedFile[] = [];
   let stateAttempted = false;
   let runtimeWriteStarted = false;
+  let moduleRemovalStarted = false;
   let runtimeWrittenCount = 0;
   const createdDirectories: string[] = [];
   const madeBackups = new Map<string, string>();
@@ -1096,15 +1102,15 @@ export async function installCodex(options: {
       if (!existsSync(item.path) || !readFileSync(item.path).equals(item.expected)) {
         throw new Error(`File for removed module changed during update: ${item.path}. Pending receipt retained for recovery.`);
       }
-      runtimeWriteStarted = true;
+      moduleRemovalStarted = true;
       unlinkSync(item.path);
       output(`Removed file for unselected module (${item.kind}): ${item.path}`);
     }
     finalizeSuccessor(pending, nextState);
     completed = true;
   } catch (error) {
-    // Runtime files are outside the rollback set, so if any runtime file was already written, keep pending evidence instead of rolling back.
-    if (!isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted)) {
+    // Runtime files and removed module files are outside the rollback set, so if either started, keep pending evidence instead of rolling back (N8).
+    if (moduleRemovalStarted || !isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted)) {
       options.error(formatPartialRuntimeRecoveryMessage('Codex configuration, artifact, or preflight runtime', preflightRuntime?.folder ?? 'unknown', pending.path));
       throw error;
     }

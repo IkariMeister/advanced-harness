@@ -469,6 +469,17 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const priorManagedFiles = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.managedFiles
     ? snapshot.head.receipt.managedFiles
     : [];
+  const previousModules: InstallModuleSelection = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.modules
+    ? snapshot.head.receipt.modules
+    : defaultModuleSelection();
+  const effectiveModules: InstallModuleSelection = options.modules ?? previousModules;
+  const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
+  const removalPlan = planRemovedModuleFiles(priorManagedFiles, moduleDiff.removed, {
+    assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
+    exists: existsSync,
+    read: p => readFileSync(p),
+    sha256: buf => createHash('sha256').update(buf).digest('hex'),
+  });
   const installedMcp = installedClaudeMcp(target, snapshot.head);
 
   const settingsPath = join(target.claudeDirectory, 'settings.json');
@@ -479,7 +490,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   let plan: ReturnType<typeof planClaudeDeployment>;
   try {
     // Plan once with the installed models and MCP selection so malformed targets stop before any prompt.
-    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, undefined, installedMcp, settingsPrior, preflightRuntime.command, options.modules);
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, undefined, installedMcp, settingsPrior, preflightRuntime.command, effectiveModules);
   } catch (err) {
     error(err instanceof Error ? err.message : String(err));
     return 2;
@@ -512,7 +523,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const mcpChanged = JSON.stringify(mcpSelection) !== JSON.stringify(plan.mcp);
   if (mcpChanged || nativeRoles.some(role => models[role] !== plan.models[role])) {
     try {
-      plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, mcpSelection, settingsPrior, preflightRuntime.command, options.modules);
+      plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, mcpSelection, settingsPrior, preflightRuntime.command, effectiveModules);
     } catch (err) {
       error(err instanceof Error ? err.message : String(err));
       return 2;
@@ -558,7 +569,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   if (externalKept) {
     // External's tools live in the kept file, so the new selection must not reach any other file or the receipt.
     mcpSelection = installedMcp;
-    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, settingsPrior, preflightRuntime.command, options.modules);
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, settingsPrior, preflightRuntime.command, effectiveModules);
     const acceptedCustomized = new Set(selectedFilesToWrite.filter(f => f.status === 'customized').map(f => canonical(f.absolutePath)));
     selectedFilesToWrite.length = 0;
     for (const f of plan.files) {
@@ -587,8 +598,8 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
 
   // ADR-014 (#265): the installed Operator runtime is listed before the final confirmation. Replacing a locally
   // modified or unowned runtime file needs an explicit yes (default No); declining stops the whole update, with no writes.
-  const preflightEnabled = hasModule(options.modules, 'preflight');
-  const gitModuleEnabled = hasModule(options.modules, 'git');
+  const preflightEnabled = hasModule(effectiveModules, 'preflight');
+  const gitModuleEnabled = hasModule(effectiveModules, 'git');
   let runtimeConfirm: Awaited<ReturnType<typeof confirmPreflightRuntimeUpdate>> = { proceed: true, hasWrites: false, replaceCandidates: false };
   if (preflightEnabled) {
     try {
@@ -648,6 +659,11 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   for (const entry of plan.settings.tidied) output(`Tidied settings.json allow rule (repeated or padded copies replaced by one clean copy on confirm): ${entry}`);
   for (const entry of plan.settings.notAttributed) output(`settings.json: not attributed; kept: ${entry}`);
 
+  if (removalPlan.toRemove.length > 0 || removalPlan.keptCustomized.length > 0) {
+    output('\nModule removal preview:');
+    for (const item of removalPlan.toRemove) output(`  - remove owned file (${item.kind}): ${item.path}`);
+    for (const kept of removalPlan.keptCustomized) output(`  = keep customized/modified file: ${kept}`);
+  }
   if (options.harnessVersion) output(`Harness version: ${formatVersionStamp(options.harnessVersion)}`);
   // Enter does not apply a default here: only an explicit yes writes files.
   const confirm = (await ask('Type yes to install the Claude Code harness configuration listed above (yes/no)', 'no')).trim().toLowerCase();
@@ -718,22 +734,10 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   if (settingsEvidence) settingsEvidence.after = { content: targetFinal, digest: hash(targetFinal) };
   const claudeSettings: ClaudeSettingsOwnership | undefined = settingsEvidence ? plan.settings.ownership : undefined;
 
-  const previousModules: InstallModuleSelection = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.modules
-    ? snapshot.head.receipt.modules
-    : defaultModuleSelection();
-  const effectiveModules: InstallModuleSelection = options.modules ?? previousModules;
-  const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
-  const removalPlan = planRemovedModuleFiles(priorManagedFiles, moduleDiff.removed, {
-    assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
-    exists: existsSync,
-    read: p => readFileSync(p),
-    sha256: buf => createHash('sha256').update(buf).digest('hex'),
-  });
   for (const ev of removalPlan.toRemove) {
     const existing = combinedManagedFiles.find(m => canonical(m.path) === canonical(ev.path));
     if (existing) existing.after = { absent: true };
   }
-  for (const kept of removalPlan.keptCustomized) output(`Keeping customized/modified file for removed module: ${kept}`);
   const successor = createSuccessorReceipt(
     snapshot,
     targetInitial,

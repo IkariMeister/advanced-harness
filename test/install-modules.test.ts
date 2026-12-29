@@ -149,6 +149,21 @@ test('gateTextForModules preserves standard output verbatim and gates absent mod
   assert.ok(coreOnlyRoles.lead.instructions.includes('The canonical checkout receives only remote updates: read-only'));
   assert.ok(coreOnlyRoles.lead.instructions.includes('branch/worktree collides.'));
 
+  // Regression test (N2): External's unexpected-remote-state and uncertain-write instructions survive when preflight is omitted
+  const noPreflight = { preset: 'custom' as const, modules: ['memory', 'git'] as ('memory' | 'git')[] };
+  const noPreflightRoles = loadRoleDefinitions(agentsDir, undefined, noPreflight);
+  assert.ok(noPreflightRoles.external.instructions.includes('Stop on unexpected remote/head/feedback/local state or uncertainty.'));
+  assert.ok(noPreflightRoles.external.instructions.includes('Inspect uncertain writes read-only; never retry automatically.'));
+  assert.ok(noPreflightRoles.external.instructions.includes('Final human publication approval remains separate.'));
+
+  // Regression test (N4): all 8 commands compile and pass post-gating placeholder check with workflows enabled and skills omitted
+  const workflowsNoSkills = { preset: 'custom' as const, modules: ['memory', 'git', 'preflight', 'workflows'] as ('memory' | 'git' | 'preflight' | 'workflows')[] };
+  const compiledNoSkills = loadWorkflowCommands(commandsDir, workflowsNoSkills);
+  assert.equal(Object.keys(compiledNoSkills).length, 8);
+  for (const [id, cmd] of Object.entries(compiledNoSkills)) {
+    assert.deepEqual(detectDisallowedModuleReferences(cmd.body, workflowsNoSkills), [], `command ${id} references omitted skills module`);
+  }
+
   // Regression test (review finding #7): critical guardrail phrases remain present on every role under minimal and core-only
   const guardPhrases = ['gh pr merge', 'force-push', 'git reset --hard', 'git clean'];
   for (const [role, def] of Object.entries(minimalRoles)) {

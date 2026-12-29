@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline/promises';
 import { runUpdateFlow } from '../src/update-cli-flow.ts';
 import type { Ask } from '../src/native-installer.ts';
 import { askHostSelection } from '../src/host-registry.ts';
-import { askModuleSelection, resolveInstallModules, validateInstallModuleSelection } from '../src/install-modules.ts';
+import { resolveInstallModules, validateInstallModuleSelection } from '../src/install-modules.ts';
 
 const args = process.argv.slice(2);
 if (args.includes('--help')) {
@@ -39,11 +39,10 @@ if (args.includes('--help')) {
   try {
     const host = options['--host'] ? String(options['--host']) : await askHostSelection(ask, 'opencode', message => console.error(message));
     const hasExplicitModuleFlags = options['--preset'] !== undefined || options['--modules'] !== undefined;
-    const selectedModules = (options['--preset'] === 'custom' && !options['--modules'])
-      ? await askModuleSelection(ask, undefined, message => console.error(message))
-      : hasExplicitModuleFlags
-        ? resolveInstallModules({ preset: options['--preset'] ? String(options['--preset']) : undefined, modules: options['--modules'] ? String(options['--modules']) : undefined })
-        : undefined;
+    const deferCustomPrompt = options['--preset'] === 'custom' && !options['--modules'];
+    const selectedModules = (!deferCustomPrompt && hasExplicitModuleFlags)
+      ? resolveInstallModules({ preset: options['--preset'] ? String(options['--preset']) : undefined, modules: options['--modules'] ? String(options['--modules']) : undefined })
+      : undefined;
     const moduleCheck = selectedModules ? validateInstallModuleSelection(selectedModules) : { ok: true, errors: [] as string[], warnings: [] as string[] };
     if (!moduleCheck.ok) {
       for (const err of moduleCheck.errors) console.error(err);
@@ -56,7 +55,7 @@ if (args.includes('--help')) {
           ...(options['--config'] ? { config: String(options['--config']) } : {}),
           ...(options['--context'] ? { context: String(options['--context']) } : {}),
           ...(options['--opencode'] ? { opencode: String(options['--opencode']) } : {}),
-          ...(selectedModules ? { preset: selectedModules.preset } : {}),
+          ...(deferCustomPrompt ? { preset: 'custom' } : selectedModules ? { preset: selectedModules.preset } : {}),
           ...(selectedModules?.preset === 'custom' ? { modules: selectedModules.modules.length > 0 ? selectedModules.modules.join(',') : 'none' } : {}),
           ...(options['--check-remote'] ? { checkRemote: true } : {}),
           ...(options['--change-shared-locations'] ? { changeSharedLocations: true } : {}),
