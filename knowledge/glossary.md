@@ -4,7 +4,7 @@ title: "Advanced Harness Glossary"
 status: draft
 description: "Canonical terminology used across Advanced Harness documentation."
 sources:
-  - resource: "https://github.com/IkariMeister/advanced-harness/blob/4c108911054a1a78c1c2ade775cfe6c400f265f8/docs/glossary.md"
+  - resource: "https://github.com/IkariMeister/advanced-harness/blob/ce29cc6cbb65944e2a28dcf21793e0f64f46a6c8/docs/glossary.md"
 ---
 # Glossary
 
