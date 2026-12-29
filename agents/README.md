@@ -62,7 +62,7 @@ and [troubleshooting guide](../docs/tool-troubleshooting.md).
 
 ## Pilot role contracts (not installed)
 
-`agents/engineer.md` is the ADR-002 pilot Engineer contract. The loader excludes it from load, compile, and install on every host (`pilotRoleSources` in `src/role-definitions.ts`), so it is not one of the eight canonical role files and is not part of the eight-role setup. Its static policy covers only the pre-approval read-only phase; write and execute after approval depend on a host mechanism evidenced per host. Enabling it on any host needs that host's per-host evidence first. Until then Researcher and Implementer remain. Lead still delegates only to the seven named roles, and the eight-role wording above is unchanged.
+`agents/engineer.md` is the ADR-002 pilot Engineer contract. The loader excludes it from load, compile, and install on every host (`pilotRoleSources` in `src/role-definitions.ts`), so it is not one of the eight canonical role files and is not part of the eight-role setup. Its static policy covers only the pre-approval read-only phase; write and execute after approval depend on a host mechanism evidenced per host. Enabling it on any host needs that host's per-host evidence first. Until then Researcher and Implementer remain. Once that evidence exists, the pilot installs Engineer alongside Researcher and Implementer, not instead of them, until a separate approved rollout plan changes defaults. Lead still delegates only to the seven named roles, and the eight-role wording above is unchanged.
 
 ## Installation
 

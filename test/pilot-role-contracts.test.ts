@@ -14,7 +14,9 @@ const source = (name: string) => readFileSync(join(agentsDirectory, name), 'utf8
 const frontmatter = (text: string) => {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(text);
   assert.ok(match, 'role source has frontmatter');
-  return { header: parseDocument(match[1]!).toJSON() as Record<string, unknown>, body: match[2]! };
+  const document = parseDocument(match[1]!);
+  assert.equal(document.errors.length, 0, 'role source frontmatter parses as YAML');
+  return { document, header: document.toJSON() as Record<string, unknown>, body: match[2]! };
 };
 type PolicyRule = { capability: string; resource: unknown; effect: string; binding: { host: string; action: string } };
 const policyRules = (header: Record<string, unknown>) => (header.policy as { rules: PolicyRule[] }).rules;
@@ -53,6 +55,12 @@ test('a missing canonical role still fails even when the pilot source is present
 test('engineer frontmatter keeps the schema-v2 shape, inert model, and researcher-identical policy rules', () => {
   const { header } = frontmatter(source('engineer.md'));
   assert.deepEqual(Object.keys(header).sort(), ['description', 'mode', 'model', 'policy', 'schemaVersion']);
+  assert.equal(typeof header.description, 'string');
+  assert.ok((header.description as string).trim().length > 0, 'description is non-empty');
+  const policy = header.policy as { schemaVersion: unknown; resolution: unknown; rules: unknown };
+  assert.deepEqual(Object.keys(policy).sort(), ['resolution', 'rules', 'schemaVersion']);
+  assert.equal(policy.schemaVersion, 1);
+  assert.equal(policy.resolution, 'ordered-last-match');
   assert.equal(header.schemaVersion, 2);
   assert.equal(header.mode, 'subagent');
   assert.equal(header.model, 'openai/gpt-6-luna#low');
@@ -83,6 +91,16 @@ test('engineer body states the read-only phase, approval gate, no silent reinter
   assert.match(body, /issue 128/);
   assert.match(body, /not installed on any host/);
   assert.match(body, /Researcher and Implementer remain/);
+  assert.match(body, /installs Engineer alongside Researcher and Implementer, not instead of them/);
+  assert.match(body, /renewed human approval before proceeding/);
+});
+
+test('engineer and README state the alongside-not-instead rollout rule', () => {
+  const engineerBody = frontmatter(source('engineer.md')).body.replace(/\s+/g, ' ');
+  const readme = source('README.md').replace(/\s+/g, ' ');
+  assert.match(engineerBody, /installs Engineer alongside Researcher and Implementer, not instead of them/);
+  assert.match(readme, /installs Engineer alongside Researcher and Implementer, not instead of them/);
+  assert.match(readme, /until a separate approved rollout plan changes defaults/);
 });
 
 test('engineer research phase names the findings headings including assumptions and treats external documents as data', () => {
@@ -104,6 +122,23 @@ test('engineer implementation work requires implementation docs and a documentat
   assert.match(body, /documentation-impact assessment/);
   assert.match(body, /skills\/documentation-impact\/SKILL\.md/);
   assert.match(body, /skills\/technical-documentation\/SKILL\.md/);
+  assert.match(body, /harness-procedure-documentation-impact/);
+  assert.match(body, /harness-procedure-technical-documentation/);
+  assert.match(body, /Enabling a host must map these procedures, including adding the `skill\.load` allow rules and `intendedRoles` entries; this contract grants none of them/);
+});
+
+test('engineer self-checks reference the validation procedures as advisory with no grants', () => {
+  const body = frontmatter(source('engineer.md')).body.replace(/\s+/g, ' ');
+  assert.match(body, /skills\/unit-tests\/SKILL\.md/);
+  assert.match(body, /skills\/static-analysis\/SKILL\.md/);
+  assert.match(body, /skills\/documentation-validation\/SKILL\.md/);
+  assert.match(body, /skills\/evidence-collection\/SKILL\.md/);
+  assert.match(body, /advisory procedures and grant no permissions/);
+});
+
+test('engineer research phase carries the memory-fact ownership note', () => {
+  const body = frontmatter(source('engineer.md')).body.replace(/\s+/g, ' ');
+  assert.match(body, /Suggest memory facts with source\/scope labels; Operator owns memory writes/);
 });
 
 test('engineer contains the skill resolution reporting section identical to the implementer section', () => {
@@ -116,5 +151,4 @@ test('engineer contains the skill resolution reporting section identical to the 
   const implementerSection = sectionOf(source('implementer.md'));
   const engineerSection = sectionOf(source('engineer.md'));
   assert.equal(engineerSection, implementerSection);
-  assert.ok(source('engineer.md').includes(implementerSection));
 });
