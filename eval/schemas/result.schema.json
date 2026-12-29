@@ -118,6 +118,7 @@
         "tokenCostUsd": { "type": "number", "minimum": 0 },
         "skillResolution": {
           "type": "object",
+          "description": "Optional observability-only skill resolution telemetry. The invariant that counts[status] equals the tally of entries with that status is enforced in code (validateResult) because JSON Schema cannot express cross-field entry tallies.",
           "additionalProperties": false,
           "required": ["counts", "entries"],
           "properties": {
