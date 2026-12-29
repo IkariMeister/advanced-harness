@@ -6,7 +6,7 @@ preparation only; live service/model validation remains a separate approval.
 
 ## Installable modules and presets (BH-080)
 
-Every install deploys an always-installed **core** (guardrails, project context, version stamp, and receipts). On top of core, `harness:install` and `harness:update` select [modules](glossary.md#hosts-installation-and-permissions) through a [preset](glossary.md#hosts-installation-and-permissions) (`--preset <minimal|standard|custom>` and `--modules <list>`), or interactively when omitted. See [ADR-020](adr/0020-installable-modules-and-presets.md).
+Every install deploys an always-installed **core** (guardrails, project context, version stamp, and receipts). On top of core, `harness:install` and `harness:update` select [modules](glossary.md#hosts-installation-and-permissions) through a [preset](glossary.md#hosts-installation-and-permissions) (`--preset <minimal|standard|custom>` and `--modules <list>`). On `harness:update`, omitting module flags preserves the active receipt's recorded selection (defaulting to `standard` only for legacy receipts without `modules`). On `harness:install`, omitting module flags defaults to `standard` (preserving non-TTY scripted flows); `--preset custom` without `--modules` opens the interactive module selector. See [ADR-020](adr/0020-installable-modules-and-presets.md).
 
 | Module | Contents | Requires |
 | --- | --- | --- |

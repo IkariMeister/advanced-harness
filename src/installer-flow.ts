@@ -267,7 +267,9 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   }
 
   if (confirmedDeployCommands) {
-    const loadedCommands = loadWorkflowCommands(commandsSourceDir);
+    const loadedCommands = loadWorkflowCommands(commandsSourceDir).map(cmd =>
+      selectedModules.preset === 'standard' ? cmd : { ...cmd, content: gateTextForModules(cmd.content, selectedModules) }
+    );
     commandPlan = planCommandDeployment(loadedCommands, commandsTargetDir, existingManagedFiles);
     let overwriteDiffers = false;
     if (commandPlan.hasDiffers) {

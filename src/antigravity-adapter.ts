@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -39,7 +39,14 @@ import {
 import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts';
 import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, formatPartialRuntimeRecoveryMessage, isPreflightRuntimeUnchanged, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
 import { HOST_CAPABILITIES, HOST_MODEL_PRESETS, type HostRolePreset } from './host-registry.ts';
-import { hasModule, type InstallModuleSelection } from './install-modules.ts';
+import {
+  assertRemovedModuleFilesMatch,
+  defaultModuleSelection,
+  diffModuleSelections,
+  hasModule,
+  planRemovedModuleFiles,
+  type InstallModuleSelection,
+} from './install-modules.ts';
 import { antigravityGlobalModelPreferencesPath, antigravityPreferenceEvidence, assertAntigravityPreferencePredecessorState, assertNoAntigravityPreferenceDeploymentOverlap, planAntigravityModelPreferenceWrites, preflightAntigravityPreferenceWrites } from './antigravity-model-preferences.ts';
 import { discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims, type ProcedureFilePlan } from './procedure-deployment.ts';
 
@@ -704,13 +711,29 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
     return 0;
   }
 
+  const previousModules: InstallModuleSelection = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.modules
+    ? snapshot.head.receipt.modules
+    : defaultModuleSelection();
+  const effectiveModules: InstallModuleSelection = options.modules ?? previousModules;
+  const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
+  const removalPlan = planRemovedModuleFiles(priorManagedFiles, moduleDiff.removed, {
+    assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
+    exists: existsSync,
+    read: p => readFileSync(p),
+    sha256: buf => createHash('sha256').update(buf).digest('hex'),
+  });
+  for (const ev of removalPlan.toRemove) {
+    const existing = combinedManagedFiles.find(m => canonicalPath(m.path) === canonicalPath(ev.path));
+    if (existing) existing.after = { absent: true };
+  }
+  for (const kept of removalPlan.keptCustomized) output(`Keeping customized/modified file for removed module: ${kept}`);
   const successor = createSuccessorReceipt(
     snapshot,
     targetInitial,
     targetFinal,
     {},
     options.harnessVersion,
-    { host: 'antigravity', managedFiles: combinedManagedFiles, ...(options.modules ? { modules: options.modules } : {}) }
+    { host: 'antigravity', managedFiles: combinedManagedFiles, modules: effectiveModules }
   );
 
   const pending = writePendingSuccessor(snapshot, successor);
@@ -725,6 +748,13 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
     preflightAntigravityPreferenceWrites(preferencePlan.writes);
     preflightProcedureFiles(plan.skills.filter(file => selectedSkills.has(canonicalPath(file.path))));
     if (runtimeChanged) preflightPreflightRuntimeDeployment(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates });
+    if (removalPlan.toRemove.length > 0) {
+      assertRemovedModuleFilesMatch(removalPlan.toRemove, {
+        assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
+        exists: existsSync,
+        read: p => readFileSync(p),
+      });
+    }
 
     for (const f of selectedFilesToWrite) {
       saveInstallation(f.absolutePath, f.currentContent, f.content, backupParent);
@@ -737,6 +767,14 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
     if (runtimeChanged) {
       runtimeWriteStarted = true;
       runtimeWrittenCount = (options.applyPreflightRuntime ?? applyPreflightRuntimeDeployment)(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths.length;
+    }
+    for (const item of removalPlan.toRemove) {
+      assertSafeFilesystemPath(item.path, 'file');
+      if (!existsSync(item.path) || !readFileSync(item.path).equals(item.expected)) {
+        throw new Error(`File for removed module changed during update: ${item.path}. Pending receipt retained for recovery.`);
+      }
+      unlinkSync(item.path);
+      output(`Removed file for unselected module (${item.kind}): ${item.path}`);
     }
   } catch (err) {
     const targetUnchanged = (existsSync(plan.targetConfig) ? readFileSync(plan.targetConfig, 'utf8') : undefined) === targetInitial;

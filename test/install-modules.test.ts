@@ -6,6 +6,7 @@ import {
   MODULE_MANIFEST,
   MODULE_PRESETS,
   askModuleSelection,
+  assertRemovedModuleFilesMatch,
   defaultModuleSelection,
   detectDisallowedModuleReferences,
   diagnoseModuleReferences,
@@ -15,6 +16,7 @@ import {
   installModuleIds,
   isInstallModuleSelection,
   parseModuleList,
+  planRemovedModuleFiles,
   presetModuleSelection,
   resolveInstallModules,
   validateInstallModuleSelection,
@@ -142,6 +144,11 @@ test('gateTextForModules preserves standard output verbatim and gates absent mod
   assert.ok(gated.includes('Never run gh pr merge.'));
   assert.ok(!gated.includes('Update MEMORY.md after review.'));
 
+  // Regression test (T4): Lead's canonical-checkout restriction survives when git module is omitted
+  const coreOnlyRoles = loadRoleDefinitions(agentsDir, undefined, coreOnly);
+  assert.ok(coreOnlyRoles.lead.instructions.includes('The canonical checkout receives only remote updates: read-only'));
+  assert.ok(coreOnlyRoles.lead.instructions.includes('branch/worktree collides.'));
+
   // Regression test (review finding #7): critical guardrail phrases remain present on every role under minimal and core-only
   const guardPhrases = ['gh pr merge', 'force-push', 'git reset --hard', 'git clean'];
   for (const [role, def] of Object.entries(minimalRoles)) {
@@ -181,4 +188,52 @@ test('lineage receipt validator accepts valid optional modules and rejects inval
   assert.equal(isInstallModuleSelection({ preset: 'minimal', modules: ['git'] }), false);
   assert.equal(isInstallModuleSelection({ preset: 'custom', modules: ['git', 'memory'] }), false);
   assert.throws(() => validateV2Receipt({ ...baseReceipt, modules: { preset: 'minimal', modules: ['git'] } }, target), /Invalid modules selection/);
+
+  // T7: custom receipts with unmet dependencies must be rejected for both v2 and v3
+  assert.throws(
+    () => validateV2Receipt({ ...baseReceipt, modules: { preset: 'custom', modules: ['workflows'] } }, target),
+    /requires "memory"/
+  );
+  assert.throws(
+    () => validateV2Receipt({ ...baseReceipt, version: 3, host: 'claude-code', modules: { preset: 'custom', modules: ['preflight'] } }, target),
+    /requires "memory"/
+  );
+  assert.doesNotThrow(
+    () => validateV2Receipt({ ...baseReceipt, version: 3, host: 'claude-code' }, target)
+  );
+});
+
+test('planRemovedModuleFiles keeps customized files and assertRemovedModuleFilesMatch aborts on drift (T2)', () => {
+  const owned = Buffer.from('original-owned-content');
+  const modified = Buffer.from('user-customized-content');
+  const files = new Map<string, Buffer>([
+    ['/fake/owned.md', owned],
+    ['/fake/custom.md', modified],
+  ]);
+  const plan = planRemovedModuleFiles(
+    [
+      { path: '/fake/owned.md', kind: 'commands', after: { content: 'original-owned-content' } },
+      { path: '/fake/custom.md', kind: 'commands', after: { content: 'original-owned-content' } },
+    ],
+    ['workflows'],
+    {
+      assertSafePath: () => {},
+      exists: p => files.has(p),
+      read: p => files.get(p)!,
+      sha256: b => b.toString('hex'),
+    }
+  );
+  assert.deepEqual(plan.toRemove.map(item => item.path), ['/fake/owned.md']);
+  assert.deepEqual(plan.keptCustomized, ['/fake/custom.md']);
+
+  // Simulate post-preview drift -> must throw before any deletion or absent receipt state
+  files.set('/fake/owned.md', Buffer.from('drifted-after-preview'));
+  assert.throws(
+    () => assertRemovedModuleFilesMatch(plan.toRemove, {
+      assertSafePath: () => {},
+      exists: p => files.has(p),
+      read: p => files.get(p)!,
+    }),
+    /changed after preview/
+  );
 });

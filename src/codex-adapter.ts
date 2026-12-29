@@ -12,7 +12,14 @@ import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts
 import { parseThreadBinding, threadIdPattern } from './codex-role-launcher.mjs';
 import { codexChildRoles, codexProfileName, codexRolePolicies, codexRoleLauncherSource, compileCodexLeadBlock, compileCodexRoleProfile, compileCodexRoleStatusSchema, codexLeadBlockRecord, extractCodexLeadBlock, mergeCodexLeadBlock, removeCodexLeadBlock, type CodexLeadBlockRecord } from './codex-role-processes.ts';
 import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, type HarnessVersionStamp, type ManagedFileEvidence } from './receipt-lineage.ts';
-import { hasModule, type InstallModuleSelection } from './install-modules.ts';
+import {
+  assertRemovedModuleFilesMatch,
+  defaultModuleSelection,
+  diffModuleSelections,
+  hasModule,
+  planRemovedModuleFiles,
+  type InstallModuleSelection,
+} from './install-modules.ts';
 import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, formatPartialRuntimeRecoveryMessage, isPreflightRuntimeUnchanged, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
 
 type PlannedFile = { path: string; content: string; before: string | undefined; kind: string };
@@ -989,7 +996,23 @@ export async function installCodex(options: {
       : 'Codex configuration is already current; no files, backups, or receipts written.');
     return omittedRoles.length ? 1 : 0;
   }
-  const receipt = createSuccessorReceipt(snapshot, stateBefore, nextState, {}, options.harnessVersion, { host: 'codex', managedFiles: combinedEvidence, ...(options.modules ? { modules: options.modules } : {}) });
+  const previousModules: InstallModuleSelection = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.modules
+    ? snapshot.head.receipt.modules
+    : defaultModuleSelection();
+  const effectiveModules: InstallModuleSelection = options.modules ?? previousModules;
+  const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
+  const removalPlan = planRemovedModuleFiles(priorFiles, moduleDiff.removed, {
+    assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
+    exists: existsSync,
+    read: p => readFileSync(p),
+    sha256: buf => createHash('sha256').update(buf).digest('hex'),
+  });
+  for (const ev of removalPlan.toRemove) {
+    const existing = combinedEvidence.find(m => canonicalPath(m.path) === canonicalPath(ev.path));
+    if (existing) existing.after = { absent: true };
+  }
+  for (const kept of removalPlan.keptCustomized) output(`Keeping customized/modified file for removed module: ${kept}`);
+  const receipt = createSuccessorReceipt(snapshot, stateBefore, nextState, {}, options.harnessVersion, { host: 'codex', managedFiles: combinedEvidence, modules: effectiveModules });
   const pending = writePendingSuccessor(snapshot, receipt);
   const backups: string[] = [];
   const backupSet = new Set<string>();
@@ -1042,6 +1065,13 @@ export async function installCodex(options: {
       if ((existsSync(file.path) ? readFileSync(file.path, 'utf8') : undefined) !== file.before) throw new Error(`Codex target changed during install: ${file.path}`);
     }
     if (runtimeDeployment && runtimeChanged) preflightPreflightRuntimeDeployment(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates });
+    if (removalPlan.toRemove.length > 0) {
+      assertRemovedModuleFilesMatch(removalPlan.toRemove, {
+        assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
+        exists: existsSync,
+        read: p => readFileSync(p),
+      });
+    }
     for (const file of changed) {
       mkdirTracked(dirname(file.path));
       attempted.push(file);
@@ -1060,6 +1090,15 @@ export async function installCodex(options: {
     if (runtimeDeployment && runtimeChanged) {
       runtimeWriteStarted = true;
       runtimeWrittenCount = (options.applyPreflightRuntime ?? applyPreflightRuntimeDeployment)(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths.length;
+    }
+    for (const item of removalPlan.toRemove) {
+      assertSafeFilesystemPath(item.path, 'file');
+      if (!existsSync(item.path) || !readFileSync(item.path).equals(item.expected)) {
+        throw new Error(`File for removed module changed during update: ${item.path}. Pending receipt retained for recovery.`);
+      }
+      runtimeWriteStarted = true;
+      unlinkSync(item.path);
+      output(`Removed file for unselected module (${item.kind}): ${item.path}`);
     }
     finalizeSuccessor(pending, nextState);
     completed = true;
