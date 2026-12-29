@@ -80,16 +80,50 @@ export function buildRoleInvocation({ role, profileText, mcpServers, mcpAllowed,
 }
 
 /**
+ * The failure text that means the launch was refused by the host or sandbox: "Operation not permitted" or the EPERM token.
+ * It is a classification only: the launcher names it as possible, never as confirmed.
+ */
+export function isHostPermissionFailure(text) {
+  return /Operation not permitted|\bEPERM\b/.test(String(text ?? ''));
+}
+
+/** Sandbox marker names Codex sets inside a sandbox. Their values are only reported, never trusted. */
+export const sandboxMarkerNames = ['CODEX_SANDBOX', 'CODEX_SANDBOX_NETWORK_DISABLED'];
+
+/**
+ * The note for a host-permission failure when a sandbox marker is set (non-empty). It names the marker and says it is unverified for
+ * this Codex version. It never blocks, never causes a failure, and has no effect on success.
+ */
+export function sandboxMarkerNote(env = {}) {
+  const seen = sandboxMarkerNames.filter(name => env[name]);
+  if (seen.length === 0) return '';
+  return ` Sandbox marker observed: ${seen.map(name => `${name}=${env[name]}`).join(', ')} (unverified for this Codex version; it does not confirm the cause).`;
+}
+
+/** The host-permission hint shared by the listing and run phases. `sandboxNote` comes from sandboxMarkerNote. */
+const permissionHint = (sandboxNote = '') => `The launcher MAY be running inside a sandbox that cannot give the role its permissions, so host permission for this launch may be unavailable here. Rerun with host permission, or from an environment that offers it.${sandboxNote}`;
+
+/** Drops the final period(s) so a hint can follow Codex's text in one sentence. */
+const withoutFinalPeriod = text => String(text).replace(/\.+\s*$/, '');
+
+/**
  * Discovery call for a role's MCP servers, run with Codex plugins disabled so only servers defined in config.toml are listed.
  * `run(args)` executes Codex and returns its stdout. Throws, naming the role and Codex's stderr, when the listing fails, so no
- * role starts with an unknown MCP set.
+ * role starts with an unknown MCP set. A missing Codex binary (ENOENT) and a host-permission failure (EPERM-shaped) get their own
+ * messages; every other failure keeps the original message. `codex` is the binary named in the ENOENT message; `sandboxNote` is
+ * sandboxMarkerNote(env) for a host-permission failure.
  */
-export function listMcpServers(role, run) {
+export function listMcpServers(role, run, { codex = 'codex', sandboxNote = '' } = {}) {
   let stdout;
   try { stdout = run(['-p', `harness-${role}`, '--disable', 'plugins', 'mcp', 'list', '--json']); }
   catch (error) {
+    if (error?.code === 'ENOENT') throw new Error(`The Codex CLI was not found (ENOENT; binary: ${codex}); no role was launched. Set CODEX_BIN to the Codex executable and rerun.`);
     const stderr = String(error?.stderr ?? '').trim();
     const reason = stderr || (error instanceof Error ? error.message : String(error));
+    const failureText = `${stderr}\n${error instanceof Error ? error.message : ''}`;
+    if (error?.code === 'EPERM' || isHostPermissionFailure(failureText)) {
+      throw new Error(`Codex could not list the MCP servers for role ${role}; no role was launched. Codex said: ${withoutFinalPeriod(reason)}. ${permissionHint(sandboxNote)}`);
+    }
     throw new Error(`Codex could not list the MCP servers for role ${role}; no role was launched. Codex said: ${reason}`);
   }
   let listed;
@@ -239,14 +273,22 @@ export function boundedStderrTail(text) {
  * Turns a finished child run into Lead's report and the launcher exit code. A new thread that cannot be
  * recorded is reported, never thrown: the child has already done its work, so its thread ID, exit status
  * and result are kept and the outcome needs a human decision rather than a blind retry.
- * With no parseable status report and a non-zero exit, the bounded stderr tail becomes the details.
+ * With no parseable status report and a non-zero exit, the bounded stderr tail becomes the details; when that tail is a
+ * host-permission failure and no role session started (no thread.started id in this run's stdout, startedId === undefined),
+ * the host-permission hint follows it (sandboxNote is sandboxMarkerNote(env)). A run that started a session keeps its tail
+ * unchanged. A host-permission failure with no session started records no thread.
  */
-export function reportRun({ role, resumeId, bindingsPath, stdout, exitCode, resultText, stderrTail, identity }) {
+export function reportRun({ role, resumeId, bindingsPath, stdout, exitCode, resultText, stderrTail, identity, sandboxNote = '' }) {
   const startedId = (stdout ?? '').split(/\r?\n/).map(line => { try { return JSON.parse(line); } catch { return undefined; } })
     .find(event => event?.type === 'thread.started')?.thread_id;
   let result;
   try { result = JSON.parse(resultText ?? ''); }
-  catch { result = { status: 'Needs your decision', summary: 'The role ended without a parseable status report.', details: exitCode !== 0 ? (stderrTail ?? '') : '' }; }
+  catch {
+    const tail = stderrTail ?? '';
+    let details = exitCode !== 0 ? tail : '';
+    if (exitCode !== 0 && startedId === undefined && isHostPermissionFailure(tail)) details = `${withoutFinalPeriod(tail)}. ${permissionHint(sandboxNote)}`;
+    result = { status: 'Needs your decision', summary: 'The role ended without a parseable status report.', details };
+  }
   const threadId = startedId ?? resumeId;
   if (resumeId === undefined && typeof startedId === 'string' && threadIdPattern.test(startedId)) {
     try { recordThread(bindingsPath, startedId, role, identity); }
@@ -394,7 +436,9 @@ export function main(argv = process.argv.slice(2), env = process.env, runner = d
   }
   const mcpSelected = mcpAllowed ? readSelectedMcpServers(home) : [];
   // A failed listing aborts the launch rather than starting a role with unknown MCP servers enabled.
-  const mcpServers = listMcpServers(options.role, args => runner.list(codex, args, { cwd: canonicalCwd, env }));
+  // The sandbox marker note is reported only on a host-permission failure; it is computed once and never changes a launch.
+  const sandboxNote = sandboxMarkerNote(env);
+  const mcpServers = listMcpServers(options.role, args => runner.list(codex, args, { cwd: canonicalCwd, env }), { codex, sandboxNote });
   const outputDir = join(tmpdir(), 'advanced-harness-codex');
   mkdirSync(outputDir, { recursive: true });
   const resultPath = join(outputDir, `${options.role}-${Date.now()}.json`);
@@ -412,7 +456,7 @@ export function main(argv = process.argv.slice(2), env = process.env, runner = d
   if (spawnError) process.stderr.write(`${spawnError}\n`);
   let resultText;
   try { resultText = readFileSync(resultPath, 'utf8'); } catch { resultText = undefined; }
-  const { code, report } = reportRun({ role: options.role, resumeId: options['--resume'], bindingsPath, stdout: run.stdout, exitCode: run.status, resultText, stderrTail: boundedStderrTail([stderr, spawnError].filter(Boolean).join('\n')), identity });
+  const { code, report } = reportRun({ role: options.role, resumeId: options['--resume'], bindingsPath, stdout: run.stdout, exitCode: run.status, resultText, stderrTail: boundedStderrTail([stderr, spawnError].filter(Boolean).join('\n')), identity, sandboxNote });
   console.log(JSON.stringify(report, null, 2));
   return code;
 }
