@@ -101,8 +101,8 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
     capabilities: {
       approvalTransition: {
         status: 'advisory',
-        scope: 'Declarative subagents (.agents/agents/*.md) and Lead rules express role tool boundaries, but runtime discovery and allowlist enforcement are unverified and no independently verified same-role approval boundary is established. Issue #301 notes PreToolUse is reported to fail open (unverified) and file-tool payloads remain unverified; keep the plan-approval gate conversational pending a separate follow-up Antigravity live probe (aligned with ADR-017 Stage 1).',
-        evidence: [doc('README.md#agents-and-fixed-per-host-model-presets'), regression('test/antigravity-compiler.test.ts'), doc('docs/plan-approval-guard-investigation.md')],
+        scope: 'Declarative subagents (.agents/agents/*.md) and Lead rules express role tool boundaries, but runtime discovery and allowlist enforcement are unverified and no independently verified same-role approval boundary is established. Issue #301 notes PreToolUse is reported to fail open (unverified) and file-tool payloads remain unverified; keep the plan-approval gate conversational pending a separate follow-up Antigravity live probe (aligned with ADR-017 Stage 1). Issue #354 defines the live-run probe procedure and decision gate in docs/engineer-pilot-antigravity.md, pending attributed human execution.',
+        evidence: [doc('README.md#agents-and-fixed-per-host-model-presets'), regression('test/antigravity-compiler.test.ts'), doc('docs/plan-approval-guard-investigation.md'), doc('docs/engineer-pilot-antigravity.md')],
       },
       localRemoteIsolation: {
         status: 'advisory',
