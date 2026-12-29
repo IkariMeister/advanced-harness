@@ -47,7 +47,8 @@ Adopt Option A:
 - **Presets:** `minimal` (`skills`), `standard` (all five modules), `custom` (explicit module list, including `none` for core only).
 - **Profile compatibility:** `validateInstallModuleSelection` rejects `5-role` when `skills` is absent, without implementing BH-079 profiles.
 - **Receipts:** Lineage receipts (v2 and v3) accept an optional `modules` field validated strictly against the manifest. Omitted `modules` defaults to `standard`.
-- **CLI and prompts:** `harness:install` and `harness:update` accept `--preset <minimal|standard|custom>` and `--modules <list>` and prompt interactively when omitted. Unmet dependencies stop with exit code `2` before any write.
+- **CLI and prompts:** `harness:install` and `harness:update` accept `--preset <minimal|standard|custom>` and `--modules <list>`. On `harness:update`, omitting module flags preserves the active receipt's recorded selection (`standard` for legacy receipts without `modules`). On `harness:install`, omitting module flags defaults to `standard` so scripted flows remain unchanged, while `--preset custom` without `--modules` opens the interactive selector. Unmet dependencies stop with exit code `2` before any write.
+- **Removal and ownership:** Removing a module removes only receipt-owned files whose on-disk bytes match the recorded `after` state, preserving customized files. Post-preview drift aborts before recording `{ absent: true }`, and a failure after an earlier deletion retains the pending receipt for recovery.
 - **Gating:** When `standard` is selected (or `modules` is omitted), prompt and command compilation is byte-identical to prior behavior. When any module is absent, lines referencing that module are replaced deterministically with an explicit `Module not installed:` notice and a header listing unavailable modules. Guardrails are never removed or gated.
 
 ## Consequences

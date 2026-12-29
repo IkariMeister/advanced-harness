@@ -59,10 +59,13 @@ import {
 } from './preflight-runtime-install.ts';
 import { finishCanonicalHook, promptCanonicalHook } from './canonical-git-hook.ts';
 import {
+  assertRemovedModuleFilesMatch,
   defaultModuleSelection,
   diffModuleSelections,
   formatModuleSummary,
+  gateTextForModules,
   hasModule,
+  planRemovedModuleFiles,
   resolveInstallModules,
   validateInstallModuleSelection,
   type InstallModuleSelection,
@@ -306,6 +309,15 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   const original = readFileSync(target, 'utf8');
   const backupParent = deps.recoveryDirectory ?? env.ADVANCED_HARNESS_RECOVERY_DIR ?? join(home, 'Projects', 'advanced-harness-backups');
   const history = discoverReceiptChain(backupParent, target, 'opencode');
+  const previousModules: InstallModuleSelection = history.head && isLineageReceipt(history.head.receipt) && history.head.receipt.modules
+    ? history.head.receipt.modules
+    : defaultModuleSelection();
+  const effectiveModules: InstallModuleSelection = requestedModules ?? previousModules;
+  const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
+  const workflowsEnabled = hasModule(effectiveModules, 'workflows');
+  const skillsEnabled = hasModule(effectiveModules, 'skills');
+  const preflightEnabled = hasModule(effectiveModules, 'preflight');
+  const gitModuleEnabled = hasModule(effectiveModules, 'git');
 
   if (!sources.some(source => source.path === target)) {
     sources.push({ path: target, text: original, value: parseConfiguration(original, target) });
@@ -559,7 +571,9 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   const update = deps.updateConfiguration ?? updateNativeConfiguration;
   const updated = update(
     planningText,
-    definitions,
+    effectiveModules.preset === 'standard'
+      ? definitions
+      : (Object.fromEntries(nativeRoles.map(role => [role, { ...definitions[role], system: gateTextForModules(definitions[role].system, effectiveModules) }])) as typeof definitions),
     assignments,
     false,
     false,
@@ -573,49 +587,67 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
 
   const commandSource = deps.workflowCommandsDirectory ?? join(harnessRoot, 'commands');
   const commandDirectory = join(project ?? globalDirectory, project ? '.opencode' : '', 'commands');
-  const commandPlan = planOpenCodeCommandDeployment(commandSource, commandDirectory, existingManagedFiles);
-  const skillPlan = planProcedureDeployment(discoverProcedureSkills(deps.skillsDirectory ?? fileURLToPath(new URL('../skills/', import.meta.url)), 'opencode'), project ?? globalDirectory, existingManagedFiles, scope === 'global');
+  const commandPlan = workflowsEnabled
+    ? planOpenCodeCommandDeployment(commandSource, commandDirectory, existingManagedFiles, effectiveModules)
+    : [];
+  const skillPlan = skillsEnabled
+    ? planProcedureDeployment(discoverProcedureSkills(deps.skillsDirectory ?? fileURLToPath(new URL('../skills/', import.meta.url)), 'opencode'), project ?? globalDirectory, existingManagedFiles, scope === 'global')
+    : [];
   const skillSelections = new Set<string>();
-  output('\nReusable procedure skill update preview:');
-  for (const file of skillPlan) {
-    output(`  ${file.path}: ${file.status}${file.status === 'customized' ? ' (preserved unless explicitly replaced)' : ''}`);
-    if (file.status === 'new' || file.status === 'outdated') skillSelections.add(canonicalProcedurePath(file.path));
-    else if (file.status === 'customized' && /^(y|yes)$/i.test(await ask(`Replace customized/unowned procedure skill ${file.path}?`, 'no'))) skillSelections.add(canonicalProcedurePath(file.path));
+  if (skillsEnabled) {
+    output('\nReusable procedure skill update preview:');
+    for (const file of skillPlan) {
+      output(`  ${file.path}: ${file.status}${file.status === 'customized' ? ' (preserved unless explicitly replaced)' : ''}`);
+      if (file.status === 'new' || file.status === 'outdated') skillSelections.add(canonicalProcedurePath(file.path));
+      else if (file.status === 'customized' && /^(y|yes)$/i.test(await ask(`Replace customized/unowned procedure skill ${file.path}?`, 'no'))) skillSelections.add(canonicalProcedurePath(file.path));
+    }
+  } else {
+    output('\nReusable procedure skills: skipped (module "skills" not selected).');
   }
   const commandSelections: WorkflowCommandId[] = [];
-  output('\nWorkflow command update preview:');
-  for (const item of commandPlan) {
-    output(`  ${item.id}: ${item.status}${item.status === 'customized' ? ' (preserved unless explicitly replaced)' : ''}`);
-    if (item.status === 'missing' || item.status === 'outdated') {
-      commandSelections.push(item.id);
-    } else if (
-      item.status === 'customized' &&
-      /^(y|yes)$/i.test(await ask(`Replace customized workflow command ${item.id}?`, 'no'))
-    ) {
-      commandSelections.push(item.id);
+  if (workflowsEnabled) {
+    output('\nWorkflow command update preview:');
+    for (const item of commandPlan) {
+      output(`  ${item.id}: ${item.status}${item.status === 'customized' ? ' (preserved unless explicitly replaced)' : ''}`);
+      if (item.status === 'missing' || item.status === 'outdated') {
+        commandSelections.push(item.id);
+      } else if (
+        item.status === 'customized' &&
+        /^(y|yes)$/i.test(await ask(`Replace customized workflow command ${item.id}?`, 'no'))
+      ) {
+        commandSelections.push(item.id);
+      }
     }
+  } else {
+    output('\nWorkflow commands: skipped (module "workflows" not selected).');
   }
 
   // ADR-014 D5 (#265): the installed preflight runtime is previewed before the final confirmation and written
   // before the successor receipt is finalized. A locally modified or unowned file needs an explicit yes (default No).
-  const runtimeDeployment = planPreflightRuntimeDeployment(preflightRuntime.plan, harnessRoot, preflightRuntime.folder, existingManagedFiles, { mode: 'update' });
-  let runtimeConfirm: Awaited<ReturnType<typeof confirmPreflightRuntimeUpdate>>;
-  try {
-    runtimeConfirm = await confirmPreflightRuntimeUpdate({
-      runtime: preflightRuntime,
-      deployment: runtimeDeployment,
-      mode: 'update',
-      ask,
-      output,
-    });
-  } catch (err) {
-    errorOutput(err instanceof Error ? err.message : String(err));
-    return 2;
+  const runtimeDeployment = preflightEnabled
+    ? planPreflightRuntimeDeployment(preflightRuntime.plan, harnessRoot, preflightRuntime.folder, existingManagedFiles, { mode: 'update' })
+    : undefined;
+  let runtimeConfirm: Awaited<ReturnType<typeof confirmPreflightRuntimeUpdate>> = { proceed: true, hasWrites: false, replaceCandidates: false };
+  if (preflightEnabled && runtimeDeployment) {
+    try {
+      runtimeConfirm = await confirmPreflightRuntimeUpdate({
+        runtime: preflightRuntime,
+        deployment: runtimeDeployment,
+        mode: 'update',
+        ask,
+        output,
+      });
+    } catch (err) {
+      errorOutput(err instanceof Error ? err.message : String(err));
+      return 2;
+    }
+    if (!runtimeConfirm.proceed) return 0;
+  } else {
+    output('Preflight runtime: skipped (module "preflight" not selected).');
   }
-  if (!runtimeConfirm.proceed) return 0;
-  const runtimeChanged = runtimeConfirm.hasWrites;
+  const runtimeChanged = preflightEnabled && runtimeConfirm.hasWrites;
   const runtimeReplaceCandidates = runtimeConfirm.replaceCandidates;
-  const runtimeCandidatesCount = runtimeDeployment.files.filter(file => file.status === 'modified' || file.status === 'foreign').length;
+  const runtimeCandidatesCount = runtimeDeployment ? runtimeDeployment.files.filter(file => file.status === 'modified' || file.status === 'foreign').length : 0;
 
   output('\nSummary of Planned Updates:');
   output(`  Roles updating prompt: ${updatePrompts.length ? updatePrompts.join(', ') : 'none'}`);
@@ -626,45 +658,22 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   }
   if (!replaceModels.length && nativeRoles.every(role => existingAgents[role]?.model !== undefined)) output('  Role models: preserved');
   output(`  Configuration file: ${target}`);
-  if (runtimeChanged) {
+  if (runtimeChanged && runtimeDeployment) {
     const count = (status: PreflightRuntimeFileDeployment['status']) => runtimeDeployment.files.filter(file => file.status === status).length;
     output(`  Preflight runtime: ${preflightRuntime.folder} (${count('new')} to write, ${count('outdated') + runtimeCandidatesCount} to replace, ${count('identical')} unchanged)`);
   } else {
-    output(`  Preflight runtime: ${preflightRuntime.folder} (unchanged)`);
+    output(preflightEnabled ? `  Preflight runtime: ${preflightRuntime.folder} (unchanged)` : '  Preflight runtime: skipped (module "preflight" not selected)');
   }
   output(`  Private backup will be created under: ${backupParent}`);
   output(`  Recovery: If update fails or is rejected, restore via existing receipt restore chain.`);
-  const previousModules: InstallModuleSelection = history.head && isLineageReceipt(history.head.receipt) && history.head.receipt.modules
-    ? history.head.receipt.modules
-    : defaultModuleSelection();
-  const effectiveModules: InstallModuleSelection = requestedModules ?? previousModules;
-  const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
-  const removedKinds = new Set<string>([
-    ...(moduleDiff.removed.includes('workflows') ? ['commands'] : []),
-    ...(moduleDiff.removed.includes('skills') ? ['skills'] : []),
-    ...(moduleDiff.removed.includes('preflight') ? ['preflight-runtime'] : []),
-  ]);
-  const moduleFilesToRemove: Array<{ path: string; kind: string; expected: Buffer }> = [];
-  const moduleFilesKeptCustomized: string[] = [];
-  const hashBytes = (buf: Buffer) => createHash('sha256').update(buf).digest('hex');
-  if (removedKinds.size > 0) {
-    for (const ev of existingManagedFiles) {
-      if (!removedKinds.has(ev.kind) || 'absent' in ev.after) continue;
-      assertSafeFilesystemPath(ev.path, 'file');
-      if (!existsSync(ev.path)) continue;
-      const disk = readFileSync(ev.path);
-      const matches = ev.after.contentBase64 !== undefined
-        ? disk.equals(Buffer.from(ev.after.contentBase64, 'base64'))
-        : ev.after.content !== undefined
-          ? disk.toString('utf8') === ev.after.content
-          : ev.after.digest !== undefined && hashBytes(disk) === ev.after.digest;
-      if (matches) {
-        moduleFilesToRemove.push({ path: ev.path, kind: ev.kind, expected: disk });
-      } else {
-        moduleFilesKeptCustomized.push(ev.path);
-      }
-    }
-  }
+  const removalPlan = planRemovedModuleFiles(existingManagedFiles, moduleDiff.removed, {
+    assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
+    exists: existsSync,
+    read: p => readFileSync(p),
+    sha256: buf => createHash('sha256').update(buf).digest('hex'),
+  });
+  const moduleFilesToRemove = removalPlan.toRemove;
+  const moduleFilesKeptCustomized = removalPlan.keptCustomized;
   if (moduleDiff.added.length > 0 || moduleDiff.removed.length > 0) {
     output('\nModule selection changes:');
     output(`  Before: ${formatModuleSummary(previousModules)}`);
@@ -674,7 +683,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     for (const item of moduleFilesToRemove) output(`    - remove owned file: ${item.path}`);
     for (const kept of moduleFilesKeptCustomized) output(`    = keep customized/modified file: ${kept}`);
   }
-  const canonicalHook = hasModule(effectiveModules, 'git')
+  const canonicalHook = gitModuleEnabled
     ? await promptCanonicalHook(project, 'opencode', ask, output, { updateOnly: true })
     : undefined;
 
@@ -696,7 +705,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(ev);
   }
   // Runtime entries go into the successor receipt. The earliest before-state is kept; only the latest after-state changes.
-  if (hasModule(effectiveModules, 'preflight')) {
+  if (preflightEnabled && runtimeDeployment) {
     for (const ev of runtimeDeployment.evidence) {
       const existing = combinedManagedFiles.find(item => canonicalManagedPath(item.path) === canonicalManagedPath(ev.path));
       if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(structuredClone(ev));
@@ -736,6 +745,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   let backup: string | undefined;
   let runtimeWriteStarted = false;
   let runtimeWrittenCount = 0;
+  let moduleRemovalStarted = false;
 
   try {
     revalidatePendingSuccessor(pending);
@@ -745,10 +755,17 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     }
     preflightProcedureFiles(selectedSkillItems);
     for (const file of skillPlan) assertSafeFilesystemPath(file.path, 'file');
-    if (runtimeChanged) preflightPreflightRuntimeDeployment(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates });
+    if (runtimeChanged && runtimeDeployment) preflightPreflightRuntimeDeployment(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates });
+    if (moduleFilesToRemove.length > 0) {
+      assertRemovedModuleFilesMatch(moduleFilesToRemove, {
+        assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
+        exists: existsSync,
+        read: p => readFileSync(p),
+      });
+    }
     // ADR-014 D5: write runtime files before saving config and finalizing the successor receipt so a runtime write
     // failure cannot leave Operator configuration pointing at a missing runtime.
-    if (runtimeChanged) {
+    if (runtimeChanged && runtimeDeployment) {
       runtimeWriteStarted = true;
       runtimeWrittenCount = (deps.applyPreflightRuntime ?? applyPreflightRuntimeDeployment)(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths.length;
     }
@@ -769,10 +786,12 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     if (selectedSkillItems.length) applyProcedureFiles(skillPlan, skillSelections, backupParent, path => output(`Procedure skill backup: ${path}`));
     for (const item of moduleFilesToRemove) {
       assertSafeFilesystemPath(item.path, 'file');
-      if (existsSync(item.path) && readFileSync(item.path).equals(item.expected)) {
-        unlinkSync(item.path);
-        output(`Removed file for unselected module (${item.kind}): ${item.path}`);
+      if (!existsSync(item.path) || !readFileSync(item.path).equals(item.expected)) {
+        throw new Error(`File for removed module changed during update: ${item.path}. Pending receipt retained for recovery.`);
       }
+      moduleRemovalStarted = true;
+      unlinkSync(item.path);
+      output(`Removed file for unselected module (${item.kind}): ${item.path}`);
     }
   } catch (err) {
     const configMatchesOriginal = (existsSync(target) ? readFileSync(target, 'utf8') : undefined) === original;
@@ -786,9 +805,9 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       const current = existsSync(file.path) ? readFileSync(file.path) : undefined;
       return file.status === 'current' ? current?.equals(file.content) : current === undefined ? file.current === undefined : file.current?.equals(current);
     });
-    const runtimeFilesUnchanged = isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted);
+    const runtimeFilesUnchanged = !runtimeDeployment || isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted);
     const skillFailureMayHaveBackupOrWrites = err instanceof Error && err.message.includes('Procedure skill deployment may be partial');
-    if (configMatchesOriginal && commandFilesUnchanged && skillFilesUnchanged && runtimeFilesUnchanged && !skillFailureMayHaveBackupOrWrites) {
+    if (configMatchesOriginal && commandFilesUnchanged && skillFilesUnchanged && runtimeFilesUnchanged && !moduleRemovalStarted && !skillFailureMayHaveBackupOrWrites) {
       recoverFailedSuccessor(pending, original);
     } else {
       errorOutput(formatPartialRuntimeRecoveryMessage('Configuration, command, or preflight runtime', preflightRuntime.folder, receiptPath));

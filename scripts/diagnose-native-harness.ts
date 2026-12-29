@@ -1,5 +1,5 @@
 import { hostPermissionMatrix, formatHostPermissionRow } from '../src/host-permission-capabilities.ts';
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -143,7 +143,13 @@ if (args.includes('--help')) {
                 const roleDocs = Object.entries(expectedAgents(sources))
                   .filter(([, entry]) => typeof entry.system === 'string')
                   .map(([role, entry]) => ({ source: `agents.${role}.system`, text: String(entry.system) }));
-                const findings = diagnoseModuleReferences(roleDocs, activeModules);
+                const commandDocs = (moduleChain.head.receipt.managedFiles ?? [])
+                  .filter(f => f.kind === 'commands' && !('absent' in f.after) && f.path.endsWith('.md'))
+                  .flatMap(f => {
+                    try { return [{ source: f.path, text: readFileSync(f.path, 'utf8') }]; }
+                    catch { return []; }
+                  });
+                const findings = diagnoseModuleReferences([...roleDocs, ...commandDocs], activeModules);
                 for (const f of findings) {
                   console.log(`  WARN: ${f.source}:${f.line} references uninstalled module "${f.module}" (${f.match})`);
                 }

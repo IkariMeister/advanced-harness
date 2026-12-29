@@ -9,7 +9,7 @@ import { isSupportedHost, type HostId } from './host-registry.ts';
 import { planInstructionBlockRestore } from './instruction-block-restore.ts';
 import { validateClaudeMcpSelection, type ClaudeMcpSelection } from './claude-mcp.ts';
 import { planClaudeSettingsRestore, validateClaudeSettingsOwnership, type ClaudeSettingsOwnership } from './claude-settings-ownership.ts';
-import { isInstallModuleSelection, type InstallModuleSelection } from './install-modules.ts';
+import { isInstallModuleSelection, validateInstallModuleSelection, type InstallModuleSelection } from './install-modules.ts';
 
 /**
  * Lineage receipt versions. Version 3 is version 2 plus the optional `claudeMcp` selection, written only for
@@ -71,7 +71,11 @@ export function validateV2Receipt(value: unknown, target: string, allowPending =
   const { id, predecessor, permissions, harnessVersion, host, managedFiles, modules, claudeMcp, claudeSettings, claudeSettingsRestored, ...base } = value;
   validateLegacyReceipt({ ...base, version: 1, ...(managedFiles ? { managedFiles } : {}) }, target, allowPending);
   if (!isLineageReceiptVersion(value.version) || value.provenance !== 'installer' || !['pending', 'complete'].includes(String(value.status)) || typeof id !== 'string' || !uuid.test(id) || !Array.isArray(permissions)) throw new Error('Invalid v2/v3 receipt identity/status.');
-  if (modules !== undefined && !isInstallModuleSelection(modules)) throw new Error('Invalid modules selection in lineage receipt.');
+  if (modules !== undefined) {
+    if (!isInstallModuleSelection(modules)) throw new Error('Invalid modules selection in lineage receipt.');
+    const depCheck = validateInstallModuleSelection(modules);
+    if (!depCheck.ok) throw new Error(`Invalid modules selection in lineage receipt: ${depCheck.errors.join(' ')}`);
+  }
   if (value.version === 3 && host !== 'claude-code') throw new Error('Receipt version 3 is valid only for Claude Code receipts (host claude-code).');
   if (claudeMcp !== undefined) {
     if (value.version !== 3) throw new Error('claudeMcp is valid only in receipt version 3.');

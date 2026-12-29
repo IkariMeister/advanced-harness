@@ -47,7 +47,7 @@ export const MODULE_MANIFEST: Record<InstallModuleId, ModuleManifestEntry> = {
     requires: [],
     recommends: [],
     optional: [],
-    referencePatterns: ['\\.git/info/exclude', '\\bcanonical-checkout hook\\b', '\\bcanonical checkout\\b'],
+    referencePatterns: ['\\.git/info/exclude', '\\bcanonical-checkout hook\\b', '\\bcanonical-checkout pre-commit hook\\b'],
   },
   preflight: {
     id: 'preflight',
@@ -402,4 +402,85 @@ export function diagnoseModuleReferences(
     }
   }
   return diagnostics;
+}
+
+export interface ModuleRemovalCandidate {
+  path: string;
+  kind: 'commands' | 'skills' | 'preflight-runtime';
+  expected: Buffer;
+}
+
+export interface ModuleRemovalPlan {
+  toRemove: ModuleRemovalCandidate[];
+  keptCustomized: string[];
+}
+
+export function moduleKindsRemoved(removedModules: readonly InstallModuleId[]): Set<string> {
+  return new Set<string>([
+    ...(removedModules.includes('workflows') ? ['commands'] : []),
+    ...(removedModules.includes('skills') ? ['skills'] : []),
+    ...(removedModules.includes('preflight') ? ['preflight-runtime'] : []),
+  ]);
+}
+
+/**
+ * Ownership-aware planner for files belonging to removed modules.
+ * Only receipt-owned files whose current bytes match the recorded `after` state
+ * are scheduled for deletion; customized/modified files are preserved and reported.
+ */
+export function planRemovedModuleFiles(
+  existingManagedFiles: ReadonlyArray<{
+    path: string;
+    kind: string;
+    after: { absent: true } | { digest?: string; content?: string; contentBase64?: string };
+  }>,
+  removedModules: readonly InstallModuleId[],
+  fs: {
+    assertSafePath(path: string): void;
+    exists(path: string): boolean;
+    read(path: string): Buffer;
+    sha256(buf: Buffer): string;
+  }
+): ModuleRemovalPlan {
+  const removedKinds = moduleKindsRemoved(removedModules);
+  const toRemove: ModuleRemovalCandidate[] = [];
+  const keptCustomized: string[] = [];
+  if (removedKinds.size === 0) return { toRemove, keptCustomized };
+
+  for (const ev of existingManagedFiles) {
+    if (!removedKinds.has(ev.kind) || 'absent' in ev.after) continue;
+    fs.assertSafePath(ev.path);
+    if (!fs.exists(ev.path)) continue;
+    const disk = fs.read(ev.path);
+    const matches = ev.after.contentBase64 !== undefined
+      ? disk.equals(Buffer.from(ev.after.contentBase64, 'base64'))
+      : ev.after.content !== undefined
+        ? disk.toString('utf8') === ev.after.content
+        : ev.after.digest !== undefined && fs.sha256(disk) === ev.after.digest;
+    if (matches) {
+      toRemove.push({ path: ev.path, kind: ev.kind as ModuleRemovalCandidate['kind'], expected: disk });
+    } else {
+      keptCustomized.push(ev.path);
+    }
+  }
+  return { toRemove, keptCustomized };
+}
+
+/**
+ * Preflight check before deleting any removed-module file: throws if any file
+ * changed after preview so the caller aborts instead of recording `{ absent: true }`.
+ */
+export function assertRemovedModuleFilesMatch(
+  toRemove: readonly ModuleRemovalCandidate[],
+  fs: { assertSafePath(path: string): void; exists(path: string): boolean; read(path: string): Buffer }
+): void {
+  for (const item of toRemove) {
+    fs.assertSafePath(item.path);
+    if (!fs.exists(item.path)) {
+      throw new Error(`File for removed module disappeared after preview: ${item.path}. Rerun update; no removal was recorded.`);
+    }
+    if (!fs.read(item.path).equals(item.expected)) {
+      throw new Error(`File for removed module changed after preview: ${item.path}. Rerun update; no removal was recorded.`);
+    }
+  }
 }

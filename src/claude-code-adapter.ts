@@ -1,11 +1,18 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
 import type { HarnessVersionStamp, V2Receipt } from './receipt-lineage.ts';
-import { hasModule, type InstallModuleSelection } from './install-modules.ts';
+import {
+  assertRemovedModuleFilesMatch,
+  defaultModuleSelection,
+  diffModuleSelections,
+  hasModule,
+  planRemovedModuleFiles,
+  type InstallModuleSelection,
+} from './install-modules.ts';
 import { settingsStateText, type ClaudeSettingsOwnership } from './claude-settings-ownership.ts';
 import { formatVersionStamp } from './harness-version.ts';
 import { assertSafeFilesystemPath } from './installation-receipt.ts';
@@ -711,18 +718,35 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   if (settingsEvidence) settingsEvidence.after = { content: targetFinal, digest: hash(targetFinal) };
   const claudeSettings: ClaudeSettingsOwnership | undefined = settingsEvidence ? plan.settings.ownership : undefined;
 
+  const previousModules: InstallModuleSelection = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.modules
+    ? snapshot.head.receipt.modules
+    : defaultModuleSelection();
+  const effectiveModules: InstallModuleSelection = options.modules ?? previousModules;
+  const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
+  const removalPlan = planRemovedModuleFiles(priorManagedFiles, moduleDiff.removed, {
+    assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
+    exists: existsSync,
+    read: p => readFileSync(p),
+    sha256: buf => createHash('sha256').update(buf).digest('hex'),
+  });
+  for (const ev of removalPlan.toRemove) {
+    const existing = combinedManagedFiles.find(m => canonical(m.path) === canonical(ev.path));
+    if (existing) existing.after = { absent: true };
+  }
+  for (const kept of removalPlan.keptCustomized) output(`Keeping customized/modified file for removed module: ${kept}`);
   const successor = createSuccessorReceipt(
     snapshot,
     targetInitial,
     targetFinal,
     {},
     options.harnessVersion,
-    { host: 'claude-code', managedFiles: combinedManagedFiles, claudeMcp: mcpSelection, ...(options.modules ? { modules: options.modules } : {}), ...(claudeSettings ? { claudeSettings } : {}) }
+    { host: 'claude-code', managedFiles: combinedManagedFiles, claudeMcp: mcpSelection, modules: effectiveModules, ...(claudeSettings ? { claudeSettings } : {}) }
   );
   const pending = writePendingSuccessor(snapshot, successor);
   const receiptPath = pending.path;
   let runtimeWriteStarted = false;
   let runtimeWrittenCount = 0;
+  let moduleRemovalStarted = false;
 
   try {
     revalidatePendingSuccessor(pending);
@@ -730,6 +754,13 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     preflight();
     preflightProcedureFiles(plan.skills.filter(file => selectedSkills.has(canonical(file.path))));
     if (runtimeChanged) preflightPreflightRuntimeDeployment(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates });
+    if (removalPlan.toRemove.length > 0) {
+      assertRemovedModuleFilesMatch(removalPlan.toRemove, {
+        assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
+        exists: existsSync,
+        read: p => readFileSync(p),
+      });
+    }
     for (const f of selectedFilesToWrite) {
       saveInstallation(f.absolutePath, f.currentContent, f.content, backupParent);
     }
@@ -739,9 +770,18 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
       runtimeWriteStarted = true;
       runtimeWrittenCount = (options.applyPreflightRuntime ?? applyPreflightRuntimeDeployment)(runtimeDeployment, { replaceCandidates: runtimeReplaceCandidates }).writtenPaths.length;
     }
+    for (const item of removalPlan.toRemove) {
+      assertSafeFilesystemPath(item.path, 'file');
+      if (!existsSync(item.path) || !readFileSync(item.path).equals(item.expected)) {
+        throw new Error(`File for removed module changed during update: ${item.path}. Pending receipt retained for recovery.`);
+      }
+      moduleRemovalStarted = true;
+      unlinkSync(item.path);
+      output(`Removed file for unselected module (${item.kind}): ${item.path}`);
+    }
   } catch (err) {
     const runtimeFilesUnchanged = isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted);
-    const allUnchanged = runtimeFilesUnchanged && plan.files.every(f => readIfExists(f.absolutePath) === f.currentContent || !selectedFilesToWrite.includes(f)) && plan.skills.every(file => {
+    const allUnchanged = runtimeFilesUnchanged && !moduleRemovalStarted && plan.files.every(f => readIfExists(f.absolutePath) === f.currentContent || !selectedFilesToWrite.includes(f)) && plan.skills.every(file => {
       const now = existsSync(file.path) ? readFileSync(file.path) : undefined;
       return !selectedSkills.has(canonical(file.path)) || (now === undefined ? file.current === undefined : file.current !== undefined && now.equals(file.current));
     });

@@ -79,7 +79,12 @@ export function loadWorkflowCommand(text: string, id: WorkflowCommandId, source 
   const expected = placeholders[id];
   if (found.length !== expected.length || expected.some(token => found.filter(item => item === token).length !== 1) || found.some(token => !expected.includes(token))) throw new Error(`Workflow command placeholders do not match its argument contract: ${source}`);
   const rawBody = reviewRubricCommandIds.includes(id) ? appendReviewRubric(body, reviewRubric()) : body;
-  return { schemaVersion: 1, description: header.description, arguments: normalized, body: gateTextForModules(rawBody, modules) };
+  const emittedBody = gateTextForModules(rawBody, modules);
+  const emittedFound = [...emittedBody.matchAll(/\$ARGUMENTS|\$[1-9]\d*/g)].map(item => item[0]);
+  if (emittedFound.length !== expected.length || expected.some(token => emittedFound.filter(item => item === token).length !== 1) || emittedFound.some(token => !expected.includes(token))) {
+    throw new Error(`Workflow command placeholders do not match its argument contract after module gating: ${source}`);
+  }
+  return { schemaVersion: 1, description: header.description, arguments: normalized, body: emittedBody };
 }
 
 export function loadWorkflowCommands(directory: string, modules?: InstallModuleSelection): Record<WorkflowCommandId, WorkflowCommand> {
@@ -182,9 +187,10 @@ const canonicalTarget = (path: string) => process.platform === 'win32' ? resolve
 export function planOpenCodeCommandDeployment(
   sourceDirectory: string,
   outputDirectory: string,
-  priorManagedFiles?: readonly ManagedFileEvidence[]
+  priorManagedFiles?: readonly ManagedFileEvidence[],
+  modules?: InstallModuleSelection
 ): WorkflowCommandDeploymentItem[] {
-  const commands = loadWorkflowCommands(sourceDirectory);
+  const commands = loadWorkflowCommands(sourceDirectory, modules);
   const priorByTarget = new Map<string, ManagedFileEvidence>();
   if (priorManagedFiles) {
     for (const f of priorManagedFiles) {

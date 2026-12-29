@@ -38,10 +38,13 @@ if (args.includes('--help')) {
   const ask: Ask = async (question, suggested) => (await terminal.question(`${question}${suggested ? ` [${suggested}]` : ''}: `)).trim();
   try {
     const host = options['--host'] ? String(options['--host']) : await askHostSelection(ask, 'opencode', message => console.error(message));
+    const hasExplicitModuleFlags = options['--preset'] !== undefined || options['--modules'] !== undefined;
     const selectedModules = (options['--preset'] === 'custom' && !options['--modules'])
       ? await askModuleSelection(ask, undefined, message => console.error(message))
-      : resolveInstallModules({ preset: options['--preset'] ? String(options['--preset']) : undefined, modules: options['--modules'] ? String(options['--modules']) : undefined });
-    const moduleCheck = validateInstallModuleSelection(selectedModules);
+      : hasExplicitModuleFlags
+        ? resolveInstallModules({ preset: options['--preset'] ? String(options['--preset']) : undefined, modules: options['--modules'] ? String(options['--modules']) : undefined })
+        : undefined;
+    const moduleCheck = selectedModules ? validateInstallModuleSelection(selectedModules) : { ok: true, errors: [] as string[], warnings: [] as string[] };
     if (!moduleCheck.ok) {
       for (const err of moduleCheck.errors) console.error(err);
       process.exitCode = 2;
@@ -53,8 +56,8 @@ if (args.includes('--help')) {
           ...(options['--config'] ? { config: String(options['--config']) } : {}),
           ...(options['--context'] ? { context: String(options['--context']) } : {}),
           ...(options['--opencode'] ? { opencode: String(options['--opencode']) } : {}),
-          preset: selectedModules.preset,
-          ...(selectedModules.preset === 'custom' ? { modules: selectedModules.modules.length > 0 ? selectedModules.modules.join(',') : 'none' } : {}),
+          ...(selectedModules ? { preset: selectedModules.preset } : {}),
+          ...(selectedModules?.preset === 'custom' ? { modules: selectedModules.modules.length > 0 ? selectedModules.modules.join(',') : 'none' } : {}),
           ...(options['--check-remote'] ? { checkRemote: true } : {}),
           ...(options['--change-shared-locations'] ? { changeSharedLocations: true } : {}),
           host
