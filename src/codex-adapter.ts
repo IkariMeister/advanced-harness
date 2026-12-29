@@ -13,7 +13,7 @@ import { parseThreadBinding, threadIdPattern } from './codex-role-launcher.mjs';
 import { codexChildRoles, codexProfileName, codexRolePolicies, codexRoleLauncherSource, compileCodexLeadBlock, compileCodexRoleProfile, compileCodexRoleStatusSchema, codexLeadBlockRecord, extractCodexLeadBlock, mergeCodexLeadBlock, removeCodexLeadBlock, type CodexLeadBlockRecord } from './codex-role-processes.ts';
 import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, type HarnessVersionStamp, type ManagedFileEvidence } from './receipt-lineage.ts';
 import {
-  askModuleSelection,
+  askCustomModuleList,
   assertRemovedModuleFilesMatch,
   defaultModuleSelection,
   diffModuleSelections,
@@ -780,7 +780,7 @@ export async function installCodex(options: {
     ? snapshot.head.receipt.modules
     : defaultModuleSelection();
   const effectiveModules: InstallModuleSelection = options.deferCustomModulePrompt
-    ? await askModuleSelection(ask, previousModules, msg => output(msg))
+    ? await askCustomModuleList(ask, previousModules, msg => output(msg))
     : (options.modules ?? previousModules);
   const selectionChanged = JSON.stringify(previousModules) !== JSON.stringify(effectiveModules);
   const moduleDiff = diffModuleSelections(previousModules, effectiveModules);

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
 import type { HarnessVersionStamp, V2Receipt } from './receipt-lineage.ts';
 import {
-  askModuleSelection,
+  askCustomModuleList,
   assertRemovedModuleFilesMatch,
   defaultModuleSelection,
   diffModuleSelections,
@@ -476,7 +476,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     ? snapshot.head.receipt.modules
     : defaultModuleSelection();
   const effectiveModules: InstallModuleSelection = options.deferCustomModulePrompt
-    ? await askModuleSelection(ask, previousModules, msg => output(msg))
+    ? await askCustomModuleList(ask, previousModules, msg => output(msg))
     : (options.modules ?? previousModules);
   const selectionChanged = JSON.stringify(previousModules) !== JSON.stringify(effectiveModules);
   const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
@@ -635,12 +635,13 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const ownershipRecordNeeded = settingsPrior.kind === 'migrate'
     || (snapshot.head !== undefined && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.claudeSettingsRestored === true);
   // A user-level install has no project whose Git exclude could hold harness scratch state.
+  // Retry git exclude / hook retirement whenever `git` is disabled so prior drift/failure is cleaned up on the next update (P4).
   const exclude = scope === 'project' && gitModuleEnabled
     ? previewGitExclude(project, 'claude-code', output)
-    : (scope === 'project' && moduleDiff.removed.includes('git') ? previewGitExclude(project, 'claude-code', output, { remove: true }) : undefined);
+    : (scope === 'project' ? previewGitExclude(project, 'claude-code', output, { remove: true }) : undefined);
   const canonicalHook = scope === 'project' && gitModuleEnabled
     ? await promptCanonicalHook(project, 'claude-code', ask, output)
-    : (scope === 'project' && moduleDiff.removed.includes('git') ? previewCanonicalHookRemoval(project, 'claude-code', output) : undefined);
+    : (scope === 'project' ? previewCanonicalHookRemoval(project, 'claude-code', output) : undefined);
   const filesChanged = selectedFilesToWrite.length > 0 || configChanged || selectedSkills.size > 0 || runtimeChanged || ownershipRecordNeeded || removalPlan.toRemove.length > 0 || selectionChanged;
   if (!filesChanged && exclude?.status !== 'change' && canonicalHook?.status !== 'change' && !options.hasPendingSharedLocations) {
     output('No selected file needs changes; no files, backups, or receipts were modified.');
