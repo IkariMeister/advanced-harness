@@ -57,7 +57,8 @@ import {
   prepareOpenCodePreflightRuntime,
   type PreflightRuntimeFileDeployment
 } from './preflight-runtime-install.ts';
-import { finishCanonicalHook, promptCanonicalHook } from './canonical-git-hook.ts';
+import { finishCanonicalHook, previewCanonicalHookRemoval, promptCanonicalHook } from './canonical-git-hook.ts';
+import { finishGitExclude, previewGitExclude } from './git-exclude.ts';
 import {
   askModuleSelection,
   assertRemovedModuleFilesMatch,
@@ -212,7 +213,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     } catch { /* fall back to normal shared-location flow if pre-discovery cannot resolve target */ }
   }
   let deferredSharedLocations: PreparedSharedLocationStep | undefined;
-  if (project && hasModule(requestedModules, 'memory') && !receiptExcludesMemory) {
+  if (project && hasModule(requestedModules, 'memory') && !receiptExcludesMemory && !deferCustomModulePrompt) {
     // Shared locations are host-neutral, so they are settled once before any host update;
     // actual writes are deferred until the host update is confirmed.
     const lookup = lookupGlobalDefaults({ home, environment: env, xdgConfigHome: deps.xdgConfigHome });
@@ -259,6 +260,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       harnessVersion: toVersionStamp(readSourceVersion(harnessRoot, deps.runCommand)),
       harnessRoot,
       modules: requestedModules,
+      ...(deferCustomModulePrompt ? { deferCustomModulePrompt: true } : {}),
       hasPendingSharedLocations: deferredSharedLocations?.status === 'saved',
       onBeforeApply: deferredSharedLocations?.preflight,
       onConfirmed: applyDeferredSharedLocations,
@@ -281,6 +283,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       harnessVersion: toVersionStamp(readSourceVersion(harnessRoot, deps.runCommand)),
       harnessRoot,
       modules: requestedModules,
+      ...(deferCustomModulePrompt ? { deferCustomModulePrompt: true } : {}),
       ask,
       output,
       error: errorOutput,
@@ -302,6 +305,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       harnessVersion: toVersionStamp(readSourceVersion(harnessRoot, deps.runCommand)),
       harnessRoot,
       modules: requestedModules,
+      ...(deferCustomModulePrompt ? { deferCustomModulePrompt: true } : {}),
       hasPendingSharedLocations: deferredSharedLocations?.status === 'saved',
       onBeforeApply: deferredSharedLocations?.preflight,
       onConfirmed: applyDeferredSharedLocations,
@@ -707,9 +711,12 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     for (const item of moduleFilesToRemove) output(`    - remove owned file: ${item.path}`);
     for (const kept of moduleFilesKeptCustomized) output(`    = keep customized/modified file: ${kept}`);
   }
+  const excludeRemoval = moduleDiff.removed.includes('git') && project
+    ? previewGitExclude(project, 'opencode', output, { remove: true })
+    : undefined;
   const canonicalHook = gitModuleEnabled
     ? await promptCanonicalHook(project, 'opencode', ask, output, { updateOnly: true })
-    : undefined;
+    : (moduleDiff.removed.includes('git') && project ? previewCanonicalHookRemoval(project, 'opencode', output) : undefined);
 
   const confirm = await ask('Type update to apply these changes', 'cancel');
   if (confirm.trim() !== 'update') {
@@ -856,6 +863,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   }
   output(`Successor receipt finalized at: ${receiptPath}`);
   if (!applyDeferredSharedLocations()) return 1;
+  if (excludeRemoval) finishGitExclude(excludeRemoval, output, errorOutput);
   if (canonicalHook && !finishCanonicalHook(canonicalHook, output, errorOutput)) return 1;
 
   if (runtimeChanged) {

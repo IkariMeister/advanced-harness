@@ -388,6 +388,8 @@ export interface HostAdapterUpdateOptions {
   hasPendingSharedLocations?: boolean | undefined;
   /** Selected installation modules (BH-080 / #282). Defaults to receipt or `standard` when omitted. */
   modules?: InstallModuleSelection | undefined;
+  /** When true, `--preset custom` without `--modules` prompts after the host discovers its receipt (R3). */
+  deferCustomModulePrompt?: boolean | undefined;
   onBeforeApply?: (() => void) | undefined;
   onConfirmed?: (() => boolean | void) | undefined;
 }
@@ -431,6 +433,7 @@ async function installClaudeCodeFromOptions(options: HostAdapterInstallOptions |
     mode,
     hasPendingSharedLocations: options.hasPendingSharedLocations,
     modules: options.modules,
+    ...('deferCustomModulePrompt' in options && options.deferCustomModulePrompt ? { deferCustomModulePrompt: true } : {}),
     onBeforeApply: options.onBeforeApply,
     onConfirmed: options.onConfirmed,
     ask,
@@ -472,6 +475,7 @@ async function installAntigravityFromOptions(options: HostAdapterInstallOptions 
     mode,
     hasPendingSharedLocations: options.hasPendingSharedLocations,
     modules: options.modules,
+    ...('deferCustomModulePrompt' in options && options.deferCustomModulePrompt ? { deferCustomModulePrompt: true } : {}),
     onBeforeApply: options.onBeforeApply,
     onConfirmed: options.onConfirmed,
     ask,
@@ -511,6 +515,7 @@ async function installCodexFromOptions(options: HostAdapterInstallOptions | Host
     mode: 'role-processes',
     operation: mode,
     modules: options.modules,
+    ...('deferCustomModulePrompt' in options && options.deferCustomModulePrompt ? { deferCustomModulePrompt: true } : {}),
     ask: options.ask ?? (async (_q, s) => s ?? ''),
     output: options.output ?? (message => console.log(message)),
     error: options.error ?? (message => console.error(message)),

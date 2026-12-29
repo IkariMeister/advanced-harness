@@ -13,6 +13,7 @@ import { parseThreadBinding, threadIdPattern } from './codex-role-launcher.mjs';
 import { codexChildRoles, codexProfileName, codexRolePolicies, codexRoleLauncherSource, compileCodexLeadBlock, compileCodexRoleProfile, compileCodexRoleStatusSchema, codexLeadBlockRecord, extractCodexLeadBlock, mergeCodexLeadBlock, removeCodexLeadBlock, type CodexLeadBlockRecord } from './codex-role-processes.ts';
 import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, type HarnessVersionStamp, type ManagedFileEvidence } from './receipt-lineage.ts';
 import {
+  askModuleSelection,
   assertRemovedModuleFilesMatch,
   defaultModuleSelection,
   diffModuleSelections,
@@ -739,6 +740,8 @@ export async function installCodex(options: {
   operation?: 'install' | 'update' | undefined;
   /** Selected installation modules (BH-080 / #282). Defaults to `standard` when omitted. */
   modules?: InstallModuleSelection | undefined;
+  /** When true, `--preset custom` without `--modules` prompts after receipt discovery (R3). */
+  deferCustomModulePrompt?: boolean | undefined;
   applyPreflightRuntime?: typeof applyPreflightRuntimeDeployment | undefined;
 }): Promise<number> {
   const { scope, project, home, ask, output } = options;
@@ -776,7 +779,10 @@ export async function installCodex(options: {
   const previousModules: InstallModuleSelection = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.modules
     ? snapshot.head.receipt.modules
     : defaultModuleSelection();
-  const effectiveModules: InstallModuleSelection = options.modules ?? previousModules;
+  const effectiveModules: InstallModuleSelection = options.deferCustomModulePrompt
+    ? await askModuleSelection(ask, previousModules, msg => output(msg))
+    : (options.modules ?? previousModules);
+  const selectionChanged = JSON.stringify(previousModules) !== JSON.stringify(effectiveModules);
   const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
   const removalPlan = planRemovedModuleFiles(priorFiles, moduleDiff.removed, {
     assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
@@ -901,7 +907,7 @@ export async function installCodex(options: {
       output(`Preserving existing shared skill owned/customized by another host: ${target}`);
       continue;
     }
-    files.push({ path: target, content, before, kind: 'skill' });
+    files.push({ path: target, content, before, kind: 'commands' });
   }
   // Existing unowned/custom role files require explicit per-file consent.
   const selectedFiles: PlannedFile[] = [];
@@ -987,7 +993,7 @@ export async function installCodex(options: {
   // AGENTS.md as its Lead block (see CodexLeadBlockRecord), never as whole files the user cannot then edit.
   const leadPath = join(base, 'AGENTS.md');
   const recordedElsewhere = (path: string) => roleProcesses && (canonicalPath(path) === canonicalPath(configPath) || canonicalPath(path) === canonicalPath(leadPath));
-  const nextEvidence: ManagedFileEvidence[] = changed.filter(file => !recordedElsewhere(file.path)).map(file => ({ path: file.path, kind: file.kind === 'skill' ? 'skills' as const : file.kind === 'role' ? 'instructions' as const : file.kind as 'config' | 'rules' | 'instructions', before: file.before === undefined ? { absent: true as const } : file.kind === 'config' ? { digest: digest(file.before) } : { content: file.before }, after: file.kind === 'config' ? { digest: digest(file.content) } : { content: file.content } }));
+  const nextEvidence: ManagedFileEvidence[] = changed.filter(file => !recordedElsewhere(file.path)).map(file => ({ path: file.path, kind: file.kind === 'skill' ? 'skills' as const : file.kind === 'commands' ? 'commands' as const : file.kind === 'role' ? 'instructions' as const : file.kind as 'config' | 'rules' | 'instructions', before: file.before === undefined ? { absent: true as const } : file.kind === 'config' ? { digest: digest(file.before) } : { content: file.before }, after: file.kind === 'config' ? { digest: digest(file.content) } : { content: file.content } }));
   const combinedEvidence = structuredClone(priorFiles).filter(file => !recordedElsewhere(file.path));
   for (const item of nextEvidence) {
     const old = combinedEvidence.find(evidence => canonicalPath(evidence.path) === canonicalPath(item.path));
@@ -1011,7 +1017,7 @@ export async function installCodex(options: {
     if (existing) existing.after = { absent: true };
   }
   const nextState = JSON.stringify({ ...stateValue, host: 'codex', ...(roleProcesses ? { mode: 'role-processes' } : {}), ...configEdits, ...leadBlock, selectedMcpServers: selected, disabledTools: selectedTools, managed: combinedEvidence.map(item => ({ path: item.path, after: item.after })) }, null, 2) + '\n';
-  if (changed.length === 0 && nextState === stateBefore && !runtimeChanged && removalPlan.toRemove.length === 0) {
+  if (changed.length === 0 && nextState === stateBefore && !runtimeChanged && removalPlan.toRemove.length === 0 && !selectionChanged) {
     output(omittedRoles.length
       ? 'Nothing was written: the selected files are already current, but the requested role assignments were not applied because existing role profiles were preserved.'
       : 'Codex configuration is already current; no files, backups, or receipts written.');
