@@ -112,7 +112,7 @@ test('compileAntigravitySubagents emits deterministic YAML frontmatter files for
     },
     external: {
       title: 'Harness Remote & Service Integrator',
-      body: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source. Do not push or open/update a PR until Lead supplies the human\'s explicit final approval of the current implementation and Operator\'s preflight handoff for that state. Stop and report to Lead if evidence is missing, malformed, inconsistent, stale, blocked, or inconclusive, unless a human exception quotes the current evidence and waived checks. Preflight command: `npm run harness:preflight --`.',
+      body: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source. Do not push or open/update a PR until Lead supplies the human\'s explicit final approval of the current implementation and Operator\'s preflight handoff for that state. Stop and report to Lead if evidence is missing, malformed, inconsistent, stale, blocked, or inconclusive, unless an explicit, scoped human exception, quoted with the current result/state and waived checks, covers it. A later change voids it, and final approval is still required. Preflight command: `npm run harness:preflight --`.',
     },
     researcher: {
       title: 'Codebase Researcher',
@@ -219,7 +219,7 @@ test('compileLeadOrchestrationRule generates slim rule referencing declarative s
   );
   assert.match(
     rule.content,
-    /Any later change invalidates the handoff and approval\. Missing, malformed, inconsistent, stale, blocked, or inconclusive evidence stops publication unless the human gives a quoted, scoped exception; waived is not passed\./
+    /Any later change invalidates the handoff, approval, and any exception\. Missing, malformed, inconsistent, stale, blocked, or inconclusive evidence stops publication unless the human gives a quoted, scoped exception naming the current state; waived is not passed\./
   );
   assert.match(rule.content, /advisory workflow guidance, not an independently enforced security gate/i);
 
