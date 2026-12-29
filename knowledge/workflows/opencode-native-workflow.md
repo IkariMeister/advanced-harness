@@ -4,7 +4,7 @@ title: "OpenCode-Native Workflow"
 status: draft
 description: "Approved workflow direction; native template configuration and a real-project pilot remain pending."
 sources:
-  - resource: "https://github.com/IkariMeister/advanced-harness/blob/7646b4e34439f60d2c28272a32a381e213a1f55d/docs/opencode-native-workflow.md"
+  - resource: "https://github.com/IkariMeister/advanced-harness/blob/b825770c2df26c1b7da0475a359d64b8975ba233/docs/opencode-native-workflow.md"
 ---
 # Decision: an OpenCode-native, instruction-driven workflow
 
@@ -17,7 +17,7 @@ remain read-only compatible inputs. Source migration does not change installed
 configuration, permission receipts, or other host mappings.
 
 Task-specific workflow definitions for Jira issue work, teammate PR reviews, reported
-defects, and technical debt are documented in [task workflows](https://github.com/IkariMeister/advanced-harness/blob/5100f41ac26566bd321baa5a9dd1e54216364ddb/docs/task-workflows.md).
+defects, and technical debt are documented in [task workflows](https://github.com/IkariMeister/advanced-harness/blob/b825770c2df26c1b7da0475a359d64b8975ba233/docs/task-workflows.md).
 These are definitions only, not executable commands; command names and syntax remain
 TBD.
 
@@ -104,8 +104,8 @@ Keep customizable role prompts and the agreed model/reasoning table. Validate mo
 3. Researcher inspects related code; Planner supplies the plan; Lead waits for human approval.
 4. Implementer makes approved changes and writes tests. Reviewer runs required checks; QA verifies runtime and configured E2E behavior.
 5. Lead presents findings. Human accept/discard decisions guide scoped fixes, followed by affected rechecks and renewed approval for material plan changes.
-6. Follow the [Operator evidence and publication handoff](https://github.com/IkariMeister/advanced-harness/blob/da645d0cf42797d04abc25586562171c1528cb03/docs/preflight.md#operator-evidence-handoff). Reviewer and QA assess that evidence without running the Git-backed wrapper. Lead obtains separate final human publication approval. External verifies fresh remote state and publishes through the configured GitHub backend; Jira updates occur only when selected and authorized. If the requested publishing workflow lacks a service, ask rather than claiming success. Process PR feedback through the same decisions; never merge.
-7. Evaluate candidate memory learnings once for approved consolidation into `AGENTS.md` or personal project instructions (promote, keep in memory, discard, or "Apply only to me" into `AGENTS.personal.md`), and review proposed `MEMORY.md` pruning candidates (redundant, contradicted/superseded, or obsolete, verified via tri-state evidence where unknown or error is never proposed); approve resulting diff before publication, rejecting secrets and operational paths. On approved promotion (to `AGENTS.md` or `AGENTS.personal.md`) or discard, the entry leaves `MEMORY.md` via ordered, non-atomic multi-file writes (per-file lock-serialized atomic rename, baseline and plan-hash verification, and a partial-failure receipt for human recovery); kept entries are marked as reviewed with their visible `reviewed-keep` marker and evidence key (capped at 5 tags per entry with oldest-first eviction, so an evicted tag's candidate can be re-proposed) and are not re-proposed without a new reason or tag eviction. A human's confirmation that the PR is merged triggers External to verify merged state and authorizes Operator to clean up the task worktree and local feature branch after safety checks. Preserve the remote branch; stop and ask if work is dirty, unpushed, or uncertain.
+6. Follow the [Operator evidence and publication handoff](https://github.com/IkariMeister/advanced-harness/blob/6f8e1578f36bfc54192899d7713d4b551e946b72/docs/preflight.md#operator-evidence-handoff). Reviewer and QA assess that evidence without running the Git-backed wrapper. Lead obtains separate final human publication approval. External verifies fresh remote state and publishes through the configured GitHub backend; Jira updates occur only when selected and authorized. If the requested publishing workflow lacks a service, ask rather than claiming success. Process PR feedback through the same decisions; never merge.
+7. Evaluate candidate memory learnings once for approved consolidation into `AGENTS.md` or personal project instructions (promote, keep in memory, discard, or "Apply only to me" into `AGENTS.personal.md`), and review proposed `MEMORY.md` pruning candidates (redundant, contradicted/superseded, or obsolete, verified via tri-state evidence `exists`, `missing`, or `unknown`; only a verified `missing` supports an obsolete proposal, and `unknown` or an error is never proposed); approve resulting diff before publication, rejecting secrets and operational paths. On approved promotion (to `AGENTS.md` or `AGENTS.personal.md`) or discard, the entry leaves `MEMORY.md` via ordered, non-atomic multi-file writes (per-file lock-serialized atomic rename, baseline and plan-hash verification, and a partial-failure receipt for human recovery); kept non-stale entries are marked as reviewed with their visible `reviewed-keep` marker and evidence key (capped at 5 tags per entry with oldest-first eviction, so an evicted tag's candidate can be re-proposed) and are not re-proposed without a new reason or tag eviction; a kept stale candidate adds no marker and only restarts its `last-used-task` at the current task count, so it is not re-proposed until another 20 unused tasks pass. After a merge, an approved `AGENTS.md` promotion is not passed to the ordered apply and is not written: its full approved diff text goes to the cleanup report and a proposed follow-up issue or `/document-agents` run. After an apply with no partial failure, and after Lead has presented that text, Operator verifies `MEMORY.md` is unchanged since the apply finished and removes those entries as a separate reported step, stopping otherwise. A human's confirmation that the PR is merged triggers External to verify merged state and authorizes Operator to clean up the task worktree and local feature branch after safety checks. Preserve the remote branch; stop and ask if work is dirty, unpushed, or uncertain.
 
 Jira lifecycle updates are pre-authorized only when Jira is selected and the human approves its state mapping and update scope; synchronization failures require a human decision. When Jira is not selected, use project/task acceptance criteria. If outcome is uncertain, inspect before retrying rather than duplicating external operations. Respect GitHub's required checks and human approvals.
 
@@ -120,7 +120,7 @@ Reusing a clearly matching artifact is useful, but advanced cache manifests, dur
 
 ## Simple state and project setup
 
-Reusable MCP connections/agent permissions and default GitHub/Jira/design choices are global. Repository identifiers, chosen optional services, Jira mappings, Android commands, and device/shared-path choices live only in project AGENTS.md or explicitly referenced context. There is no required separate project JSON profile. Existing profiles remain intact until migration is explicitly approved. See [configuration](https://github.com/IkariMeister/advanced-harness/blob/7646b4e34439f60d2c28272a32a381e213a1f55d/docs/configuration.md).
+Reusable MCP connections/agent permissions and default GitHub/Jira/design choices are global. Repository identifiers, chosen optional services, Jira mappings, Android commands, and device/shared-path choices live only in project AGENTS.md or explicitly referenced context. There is no required separate project JSON profile. Existing profiles remain intact until migration is explicitly approved. See [configuration](https://github.com/IkariMeister/advanced-harness/blob/b8425aa2daaace3899358660493022bc4c922cf8/docs/configuration.md).
 
 Project context may optionally include `minimumRigor` (`minimal`, `standard`, or
 `strict`). It is a rigor floor, not a methodology selector or global default. Lead
@@ -129,7 +129,7 @@ that satisfies inherited and mandatory minima, and preserves/asks when exception
 authority is unspecified or conflicting. Setup confirmation and task-plan approval
 do not authorize lowering. The task decision is not persisted in a new task schema;
 role prompts remain advisory. Reviewer composes the floor with diff risk using the
-single mapping in [`agents/reviewer.md`](https://github.com/IkariMeister/advanced-harness/blob/7646b4e34439f60d2c28272a32a381e213a1f55d/agents/reviewer.md). This bounded
+single mapping in [`agents/reviewer.md`](https://github.com/IkariMeister/advanced-harness/blob/aa5953aacb3f0caa716238606a6479e93fdd048c/agents/reviewer.md). This bounded
 clarification does not accept or otherwise change Proposed ADR-003.
 
 The Lead checklist includes feature/issue, worktree, latest plan and approval decision, implementation progress, required checks/results, findings and decisions, final publishing approval, PR, and cleanup. Summarize it before compaction/interruption. When resuming after an interruption or compaction, inspect actual state read-only, present the checklist with missing approvals marked unconfirmed, and obtain explicit human confirmation before resuming work. Missing or conflicting context means ask, not infer approval.
@@ -147,4 +147,4 @@ No cross-machine unfinished-state synchronization or concurrent-feature coordina
 - Optional evidence cannot silently become a mandatory gate; required missing checks are disclosed and waived only explicitly.
 - Installation preserves existing unrelated configuration, credentials, and application changes.
 
-Static template tests verify configuration intent, not compliance by a live agent. The [interactive native installer](https://github.com/IkariMeister/advanced-harness/blob/7646b4e34439f60d2c28272a32a381e213a1f55d/docs/installation.md) implements project/global config merging and explicit model/variant assignment per agent, with backups and final confirmation. Model access validation, project command/memory setup, integrations, and the real pilot remain.
+Static template tests verify configuration intent, not compliance by a live agent. The [interactive native installer](https://github.com/IkariMeister/advanced-harness/blob/97caa0676bbafc4de6d618911e8231463c85eb2c/docs/installation.md) implements project/global config merging and explicit model/variant assignment per agent, with backups and final confirmation. Model access validation, project command/memory setup, integrations, and the real pilot remain.

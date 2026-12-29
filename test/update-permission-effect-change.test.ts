@@ -49,10 +49,11 @@ function v2Install(t: test.TestContext, operator: readonly PermissionRule[], con
 
 type Fixture = ReturnType<typeof v2Install>;
 async function update(fixture: Fixture, final: string, options: { global?: boolean; template?: string; agentsDirectory?: string } = {}) {
-  const questions: string[] = [], output: string[] = [], errors: string[] = [];
+  const questions: string[] = [], output: string[] = [], errors: string[] = [], log: string[] = [];
   const deps: UpdateFlowDependencies = {
     ask: async question => {
       questions.push(question);
+      log.push(`? ${question}`);
       // ADR-014 D7 changed installed preflight command/guide references in role prompts, so template prompts are asked once.
       if (/^Update (?:lead|operator|reviewer|qa|external) system prompt/.test(question)) {
         if (options.template === undefined) throw new Error(`Unscripted prompt: ${question}`);
@@ -62,7 +63,7 @@ async function update(fixture: Fixture, final: string, options: { global?: boole
       if (question.startsWith('Type update')) return final;
       throw new Error(`Unexpected prompt: ${question}`);
     },
-    output: text => output.push(text), error: text => errors.push(text),
+    output: text => { output.push(text); log.push(text); }, error: text => errors.push(text),
     home: fixture.root, recoveryDirectory: fixture.recovery,
     runCommand: (_cmd, args) => args[0] === 'rev-parse' ? '1111222233334444' : '',
     verify: async () => ({ ok: true, checks: [] } as never), printReport: () => {},
@@ -70,7 +71,7 @@ async function update(fixture: Fixture, final: string, options: { global?: boole
     ...(options.agentsDirectory ? { agentsDirectory: options.agentsDirectory } : {})
   };
   const status = await runUpdateFlow(options.global ? { scope: 'global', checkRemote: false } : { scope: 'project', project: fixture.directory, checkRemote: false }, deps);
-  return { status, questions, output, errors };
+  return { status, questions, output, errors, log };
 }
 
 for (const tag of ['v0.1.0', 'v0.2.0']) {
@@ -525,4 +526,244 @@ test('runUpdateFlow self-heals a misordered * * deny and reports a reorder previ
   const leadEvidence = head.version === 2 ? head.permissions.find(p => p.path[1] === 'lead') : undefined;
   assert.deepEqual(leadEvidence?.owned[0], { rule: universalDeny, sources: ['native:lead'] });
   assert.deepEqual(leadEvidence?.owned.map(item => item.rule), leadRules);
+});
+
+const normalizeRule = (rule: PermissionRule): PermissionRule => ({ action: rule.action, resource: rule.resource, effect: rule.effect });
+const nowLiveLine = (rule: PermissionRule) => `    ! now live: ${JSON.stringify(rule)} (not harness-owned; kept on uninstall)`;
+const rolePermissions = (text: string, path: string, role: NativeRole) => (parseConfiguration(text, path).agents as Record<string, { permissions?: PermissionRule[] }>)[role]!.permissions;
+
+type AppendedDenyOptions = {
+  /** Default true. False is the reporter's receipt shape: only `* * deny` and the no-ai-slop skill rule are owned; the guardrails are unowned. */
+  guardrailsOwned?: boolean;
+  /** Native-desired default rules placed ahead of the deny and owned by the receipt. */
+  ownedAhead?: PermissionRule[];
+  /** Integration-owned rules placed ahead of the deny. */
+  integrationAhead?: { rule: PermissionRule; source: string }[];
+};
+
+/**
+ * Installed state for one role whose default allow/ask rules predate the harness (unowned), with its * * deny
+ * appended after them (owned), followed by the owned no-ai-slop skill rule and the guardrails (owned by default).
+ */
+function seedAppendedDeny(t: test.TestContext, prefix: string, role: NativeRole, extraUnowned: PermissionRule[] = [], options: AppendedDenyOptions = {}) {
+  const { guardrailsOwned = true, ownedAhead = [], integrationAhead = [] } = options;
+  const root = makeTempRoot(prefix);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const directory = join(root, 'project');
+  mkdirSync(directory, { recursive: true });
+  const config = join(directory, 'opencode.json');
+  const recovery = join(root, 'recovery');
+  mkdirSync(recovery);
+  const defaults = (definitions[role].permissions as PermissionRule[]).map(normalizeRule);
+  const deny = defaults.find(rule => rule.action === '*' && rule.resource === '*' && rule.effect === 'deny')!;
+  const guardStart = defaults.findIndex(isOpenCodeGuardrailRule);
+  const noAiSlop = defaults.filter(rule => rule.action === 'skill' && rule.resource === 'harness-procedure-no-ai-slop');
+  const guardrails = defaults.slice(guardStart).filter(rule => !noAiSlop.includes(rule));
+  const tail = [...noAiSlop, ...guardrails];
+  const sameRule = (a: PermissionRule, b: PermissionRule) => JSON.stringify(a) === JSON.stringify(b);
+  const unowned = defaults.slice(0, guardStart).filter(rule => rule !== deny && !noAiSlop.includes(rule) && !ownedAhead.some(owned => sameRule(owned, rule)));
+  const installedRules = [...unowned, ...ownedAhead, ...integrationAhead.map(entry => entry.rule), ...extraUnowned, deny, ...tail];
+  const rulesFor = (target: NativeRole) => target === role ? installedRules : definitions[target].permissions as PermissionRule[];
+  const provenanceFor = (target: NativeRole): { rule: PermissionRule; sources: string[] }[] => target === role
+    ? [
+      ...ownedAhead.map(rule => ({ rule, sources: [`native:${role}`] })),
+      ...integrationAhead.map(entry => ({ rule: entry.rule, sources: [entry.source] })),
+      { rule: deny, sources: [`native:${role}`] },
+      ...(guardrailsOwned ? tail : noAiSlop).map(rule => ({ rule, sources: [`native:${role}`] })),
+    ]
+    : (definitions[target].permissions as PermissionRule[]).map(rule => ({ rule, sources: [`native:${target}`] }));
+  const plans = Object.fromEntries(nativeRoles.map(target => [target, {
+    rules: rulesFor(target),
+    provenance: provenanceFor(target),
+    preview: { additions: [], removals: [], retainedObsolete: [], order: rulesFor(target), conflicts: [] },
+  }])) as unknown as Record<NativeRole, ReconciliationResult>;
+  const installed = JSON.stringify({
+    agents: Object.fromEntries(nativeRoles.map(target => [target, {
+      description: definitions[target].description,
+      mode: definitions[target].mode,
+      model: 'custom/model#low',
+      system: definitions[target].system,
+      permissions: plans[target].rules,
+    }])),
+  }, null, 2);
+  const chain = discoverReceiptChain(recovery, config, 'opencode');
+  const pending = writePendingSuccessor(chain, createSuccessorReceipt(chain, undefined, installed, plans, undefined, { host: 'opencode' }));
+  writeFileSync(config, installed);
+  finalizeSuccessor(pending, installed);
+  return { fixture: { root, directory, config, recovery, installed }, deny, unowned, tail };
+}
+
+for (const role of ['lead', 'implementer', 'reviewer'] as const) {
+  test(`${role}: an appended * * deny relocates ahead of unowned defaults, which are listed as now live before confirmation, and uninstall keeps them`, async t => {
+    const { fixture, deny, unowned, tail } = seedAppendedDeny(t, `harness-relocate-${role}-`, role);
+
+    const result = await update(fixture, 'update', { template: 'yes' });
+    assert.equal(result.status, 0, result.errors.join('\n'));
+    assert.ok(result.output.includes(`    - ${JSON.stringify(deny)}`), result.output.join('\n'));
+    assert.ok(result.output.includes('    ! reordered: * * (deny) moved to restore precedence (may re-enable earlier allow/ask rules shadowed by this deny)'), result.output.join('\n'));
+    const prompt = result.log.findIndex(entry => entry.startsWith('? Type update'));
+    assert.ok(prompt > 0);
+    // Only non-deny rules are made live by relocating the deny; unowned deny defaults are never listed as now live.
+    for (const rule of unowned.filter(rule => rule.effect !== 'deny')) {
+      const at = result.log.indexOf(nowLiveLine(rule));
+      assert.ok(at >= 0 && at < prompt, nowLiveLine(rule));
+    }
+    for (const rule of unowned.filter(rule => rule.effect === 'deny')) {
+      assert.ok(!result.log.includes(nowLiveLine(rule)), nowLiveLine(rule));
+    }
+    assert.ok(!result.output.some(line => line.includes('(harness-owned)')), result.output.join('\n'));
+
+    const saved = readFileSync(fixture.config, 'utf8');
+    const savedRules = rolePermissions(saved, fixture.config, role);
+    assert.deepEqual(savedRules, [deny, ...unowned, ...tail]);
+    // Unowned deny defaults keep their native position after the unowned shell * ask rule.
+    const sameRule = (a: PermissionRule, b: PermissionRule) => a.action === b.action && a.resource === b.resource && a.effect === b.effect;
+    const shellAsk = savedRules.findIndex(rule => sameRule(rule, { action: 'shell', resource: '*', effect: 'ask' }));
+    for (const rule of unowned.filter(rule => rule.effect === 'deny' && rule.action === 'shell')) {
+      assert.ok(shellAsk >= 0 && savedRules.findIndex(entry => sameRule(entry, rule)) > shellAsk, JSON.stringify(rule));
+    }
+
+    const head = readInstallationReceipt(headPath(fixture.recovery, fixture.config), fixture.config);
+    const evidence = head.version === 2 ? head.permissions.find(p => p.path[1] === role) : undefined;
+    const ownedKeys = (evidence?.owned ?? []).map(item => JSON.stringify(item.rule)).sort();
+    assert.deepEqual(ownedKeys, [deny, ...tail].map(rule => JSON.stringify(rule)).sort());
+
+    // Uninstall removes only the owned rules and keeps the unowned defaults.
+    const restore = planUninstall(head, saved);
+    assert.deepEqual(restore.conflicts, []);
+    assert.deepEqual(rolePermissions(restore.updated, fixture.config, role), unowned);
+
+    // A repeat update has nothing to relocate and shows no now-live rules.
+    const next = await update(fixture, 'update', { template: 'yes' });
+    assert.equal(next.status, 0, next.errors.join('\n'));
+    assert.ok(!next.output.some(line => line.includes('now live') || line.includes('reordered') || line.includes('effect change')), next.output.join('\n'));
+    assert.deepEqual(rolePermissions(readFileSync(fixture.config, 'utf8'), fixture.config, role), [deny, ...unowned, ...tail]);
+  });
+}
+
+test('cancelling the relocation of an appended * * deny lists the now-live rules and writes nothing', async t => {
+  const { fixture, unowned } = seedAppendedDeny(t, 'harness-relocate-cancel-', 'lead');
+  const before = snapshotFiles(fixture.recovery);
+  const result = await update(fixture, 'cancel', { template: 'yes' });
+  assert.equal(result.status, 0, result.errors.join('\n'));
+  assert.ok(result.output.includes(nowLiveLine(unowned[0]!)), result.output.join('\n'));
+  assert.ok(result.output.includes('Update cancelled. No files or receipts were modified.'));
+  assert.equal(readFileSync(fixture.config, 'utf8'), fixture.installed);
+  assert.deepEqual(snapshotFiles(fixture.recovery), before);
+  assert.equal(existsSync(join(fixture.directory, '.opencode', 'commands')), false);
+});
+
+test('an extra unowned custom rule ahead of an appended * * deny still blocks the update with no writes', async t => {
+  const custom: PermissionRule = { action: 'shell', resource: 'custom-tool *', effect: 'allow' };
+  const { fixture } = seedAppendedDeny(t, 'harness-relocate-custom-', 'lead', [custom]);
+  const before = snapshotFiles(fixture.recovery);
+  const result = await update(fixture, 'update', { template: 'yes' });
+  assert.equal(result.status, 2, result.output.join('\n'));
+  assert.ok(result.errors.some(line => line.includes('[lead] last-match: Cannot place/relocate * * deny because it would re-enable unowned rule shell custom-tool *.')), result.errors.join('\n'));
+  assert.ok(!result.questions.some(question => question.startsWith('Type update')));
+  assert.equal(readFileSync(fixture.config, 'utf8'), fixture.installed);
+  assert.deepEqual(snapshotFiles(fixture.recovery), before);
+});
+
+test('a reviewer with an extra unowned meeting-task-extraction skill rule blocks the relocation with no writes', async t => {
+  const meeting: PermissionRule = { action: 'skill', resource: 'harness-procedure-meeting-task-extraction', effect: 'allow' };
+  const { fixture } = seedAppendedDeny(t, 'harness-relocate-meeting-', 'reviewer', [meeting]);
+  const before = snapshotFiles(fixture.recovery);
+  const result = await update(fixture, 'update', { template: 'yes' });
+  assert.equal(result.status, 2, result.output.join('\n'));
+  assert.ok(result.errors.some(line => line.includes('[reviewer] last-match: Cannot place/relocate * * deny because it would re-enable unowned rule skill harness-procedure-meeting-task-extraction.')), result.errors.join('\n'));
+  assert.ok(!result.questions.some(question => question.startsWith('Type update')));
+  assert.equal(readFileSync(fixture.config, 'utf8'), fixture.installed);
+  assert.deepEqual(snapshotFiles(fixture.recovery), before);
+});
+
+const externalDirectoryAsk: PermissionRule = { action: 'external_directory', resource: '*', effect: 'ask' };
+const noAiSlopSkill: PermissionRule = { action: 'skill', resource: 'harness-procedure-no-ai-slop', effect: 'allow' };
+const readAllow: PermissionRule = { action: 'read', resource: '*', effect: 'allow' };
+
+// The reporter's receipt owns only `* * deny` and the no-ai-slop skill rule per role; the guardrail denies after them are unowned.
+for (const role of ['lead', 'implementer', 'reviewer'] as const) {
+  test(`${role}: receipt ownership (guardrails unowned) relocates the appended * * deny, lists now-live rules before confirmation, keeps only the deny and no-ai-slop owned, and uninstalls to the unowned rules and guardrails`, async t => {
+    const { fixture, deny, unowned, tail } = seedAppendedDeny(t, `harness-receipt-shape-${role}-`, role, [], { guardrailsOwned: false });
+    const guardrails = tail.filter(rule => isOpenCodeGuardrailRule(rule));
+
+    // Preview, then confirm with `update`.
+    const result = await update(fixture, 'update', { template: 'yes' });
+    assert.equal(result.status, 0, result.errors.join('\n'));
+    assert.ok(result.output.includes(`    - ${JSON.stringify(deny)}`), result.output.join('\n'));
+    assert.ok(result.output.includes('    ! reordered: * * (deny) moved to restore precedence (may re-enable earlier allow/ask rules shadowed by this deny)'), result.output.join('\n'));
+    const prompt = result.log.findIndex(entry => entry.startsWith('? Type update'));
+    assert.ok(prompt > 0);
+    for (const rule of unowned.filter(rule => rule.effect !== 'deny')) {
+      const at = result.log.indexOf(nowLiveLine(rule));
+      assert.ok(at >= 0 && at < prompt, nowLiveLine(rule));
+    }
+    for (const rule of [...unowned.filter(rule => rule.effect === 'deny'), ...guardrails]) {
+      assert.ok(!result.log.includes(nowLiveLine(rule)), nowLiveLine(rule));
+    }
+    assert.ok(!result.output.some(line => line.includes('(harness-owned)')), result.output.join('\n'));
+
+    // Saved order: the deny moves to the front, unowned defaults keep their order, and the owned skill rule and guardrails follow.
+    const saved = readFileSync(fixture.config, 'utf8');
+    assert.deepEqual(rolePermissions(saved, fixture.config, role), [deny, ...unowned, ...tail]);
+
+    // Owned set matches the receipt shape exactly.
+    const head = readInstallationReceipt(headPath(fixture.recovery, fixture.config), fixture.config);
+    const evidence = head.version === 2 ? head.permissions.find(p => p.path[1] === role) : undefined;
+    assert.deepEqual(evidence?.owned, [
+      { rule: deny, sources: [`native:${role}`] },
+      { rule: noAiSlopSkill, sources: [`native:${role}`] },
+    ]);
+
+    // Uninstall removes only the owned rules and keeps the unowned defaults and guardrails.
+    const restore = planUninstall(head, saved);
+    assert.deepEqual(restore.conflicts, []);
+    assert.deepEqual(rolePermissions(restore.updated, fixture.config, role), [...unowned, ...guardrails]);
+
+    // A repeat update has nothing to relocate and shows no now-live rules.
+    const next = await update(fixture, 'update', { template: 'yes' });
+    assert.equal(next.status, 0, next.errors.join('\n'));
+    assert.ok(!next.output.some(line => line.includes('now live') || line.includes('reordered') || line.includes('effect change')), next.output.join('\n'));
+    assert.deepEqual(rolePermissions(readFileSync(fixture.config, 'utf8'), fixture.config, role), [deny, ...unowned, ...tail]);
+  });
+}
+
+test('lead: an owned native default ahead of an appended * * deny is listed as now live (harness-owned) and stays owned', async t => {
+  const { fixture, deny, tail } = seedAppendedDeny(t, 'harness-owned-ahead-', 'lead', [], { ownedAhead: [externalDirectoryAsk] });
+
+  const result = await update(fixture, 'update', { template: 'yes' });
+  assert.equal(result.status, 0, result.errors.join('\n'));
+  assert.ok(result.output.includes(`    ! now live: ${JSON.stringify(externalDirectoryAsk)} (harness-owned)`), result.output.join('\n'));
+
+  // The owned rule stays owned by the native lead source; nothing else gains ownership.
+  const head = readInstallationReceipt(headPath(fixture.recovery, fixture.config), fixture.config);
+  const evidence = head.version === 2 ? head.permissions.find(p => p.path[1] === 'lead') : undefined;
+  const ownedKeys = (evidence?.owned ?? []).map(item => JSON.stringify(item.rule)).sort();
+  assert.deepEqual(ownedKeys, [deny, externalDirectoryAsk, ...tail].map(rule => JSON.stringify(rule)).sort());
+  assert.deepEqual(evidence?.owned.find(item => JSON.stringify(item.rule) === JSON.stringify(externalDirectoryAsk)), { rule: externalDirectoryAsk, sources: ['native:lead'] });
+});
+
+test('lead: an integration-owned rule ahead of an appended * * deny still blocks the update with no writes', async t => {
+  const integrationRule: PermissionRule = { action: 'shell', resource: 'gh pr view *', effect: 'allow' };
+  const { fixture } = seedAppendedDeny(t, 'harness-relocate-integration-', 'lead', [], { integrationAhead: [{ rule: integrationRule, source: 'integration:gh' }] });
+  const before = snapshotFiles(fixture.recovery);
+
+  const result = await update(fixture, 'update', { template: 'yes' });
+  assert.equal(result.status, 2, result.output.join('\n'));
+  assert.ok(result.errors.some(line => line.includes('[lead] last-match: Cannot place/relocate * * deny because it would re-enable retained rule shell gh pr view *.')), result.errors.join('\n'));
+  assert.ok(!result.questions.some(question => question.startsWith('Type update')));
+  assert.equal(readFileSync(fixture.config, 'utf8'), fixture.installed);
+  assert.deepEqual(snapshotFiles(fixture.recovery), before);
+});
+
+test('lead: a duplicated unowned native rule ahead of an appended * * deny blocks the update with no writes', async t => {
+  const { fixture } = seedAppendedDeny(t, 'harness-relocate-duplicate-', 'lead', [readAllow]);
+  const before = snapshotFiles(fixture.recovery);
+
+  const result = await update(fixture, 'update', { template: 'yes' });
+  assert.equal(result.status, 2, result.output.join('\n'));
+  assert.ok(result.errors.some(line => line.includes('[lead] identity: Conflicting existing permission rule read *.')), result.errors.join('\n'));
+  assert.ok(!result.questions.some(question => question.startsWith('Type update')));
+  assert.equal(readFileSync(fixture.config, 'utf8'), fixture.installed);
+  assert.deepEqual(snapshotFiles(fixture.recovery), before);
 });

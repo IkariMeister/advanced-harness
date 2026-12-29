@@ -246,7 +246,7 @@ export function planAntigravityDeployment(
       });
     }
 
-    // 2. Workflow skills (all 6)
+    // 2. Workflow skills (one per workflowCommandIds entry)
     for (const cmdId of workflowCommandIds) {
       const skill = compileAntigravitySkill(cmdId, commands[cmdId], 'project');
       rawFiles.push({
@@ -313,7 +313,7 @@ export function planAntigravityDeployment(
       });
     }
 
-    // 2. Workflow skills (all 6) in global skills directory
+    // 2. Workflow skills (one per workflowCommandIds entry) in global skills directory
     for (const cmdId of workflowCommandIds) {
       const skill = compileAntigravitySkill(cmdId, commands[cmdId], 'global');
       rawFiles.push({

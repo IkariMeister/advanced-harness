@@ -1,6 +1,6 @@
 # Role-Consolidation Evaluation Protocol and Eight-Role Baseline (BH-051 / ADR-002)
 
-This protocol defines how [ADR-002](adr/0002-consolidate-agent-responsibilities.md) role setups and model allocations are evaluated against the [eight-role baseline](glossary.md#evaluation-edd), and records the current deterministic baseline for the [eight-role setup](glossary.md#roles-and-agents).
+This protocol defines how [ADR-002](adr/0002-consolidate-agent-responsibilities.md) role setups and model allocations are evaluated against the [eight-role baseline](glossary.md#evaluation-edd), and records the current deterministic baseline for the [eight-role setup](glossary.md#roles-and-agents). For per-role model tier evaluation (`#130`), see [per-role model tier evaluation](model-tier-evaluation.md).
 
 **Scope boundary:** This protocol and its recorded baseline change **no** role definitions, agent prompts, model presets, or permission defaults. Pilots (`#128`, `#129`, `#130`) and preset updates remain separate, explicitly approved changes.
 

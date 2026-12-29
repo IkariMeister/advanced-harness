@@ -24,6 +24,7 @@ single mapping in [`agents/reviewer.md`](../agents/reviewer.md).
 | `/assess-debt` | Assess debt and propose issues | `$ARGUMENTS` (full input) |
 | `/grill-me` | Clarify an idea and offer an explicit handoff | Optional `$ARGUMENTS` topic |
 | `/document-agents` | Generate or update scoped `AGENTS.md` documentation | `$ARGUMENTS` (full input) |
+| `/pr-merged` | Verify a merged PR, review learnings, and clean up safely | `$ARGUMENTS` (full input) |
 
 ## Shared roles and controls
 
@@ -116,23 +117,10 @@ applicable project instructions and shared memory.
     mapping exists. An absent optional mapping is nonblocking; ask about explicitly
     required but unresolved mappings, permissions, or uncertain transition outcomes.
     Never invent lifecycle states. Agents never merge.
-10. Evaluate candidate memory learnings once for approved consolidation into `AGENTS.md`
-    or personal project instructions (`AGENTS.personal.md`) (promote, keep in memory,
-    discard, or "Apply only to me"), and review proposed `MEMORY.md` pruning candidates
-    (redundant, contradicted/superseded, obsolete verified via tri-state evidence where unknown
-    or error states are never proposed, or stale after 20 tasks unused since last confirmed or applied); approve resulting diff before publication,
-    rejecting secrets and operational paths. Each individual file write is lock-serialized with a per-file atomic temp-file rename,
-    while multi-file writes are ordered, with a partial-failure receipt, not atomic across files (`AGENTS.md` and/or `AGENTS.personal.md` write first before `MEMORY.md` removal, verifying file baselines and the plan hash);
-    partial failures report completed writes, the failed step, and the cause so the human can decide recovery (such as re-planning from the updated baselines). On approved promotion or discard, the entry leaves
-    `MEMORY.md`; kept entries are marked with a visible `reviewed-keep` marker (capped at 5 tags per entry with oldest-first eviction, so an older kept candidate can be re-proposed if a 6th distinct keep tag evicts its tag) and are not re-proposed without a new reason or tag eviction.
-    A human's confirmation that the PR is merged
-    triggers External to verify the merge and is itself authorization for Operator to perform
-    safe final cleanup after safety checks; a detected merge alone is not. External reports
-    whether the remote branch
-    exists; do not delete it. Operator checks for uncommitted/unpushed work and other
-    unsafe or uncertain conditions, then removes the task worktree and local feature
-    branch only if safe. Stop and ask if anything is dirty, unpushed, or uncertain;
-    preserve unrelated work.
+10. After the human confirms the PR is merged, run `/pr-merged` for merge verification,
+    learning review, and safe cleanup; the full steps are in
+    [PR merged](#pr-merged-post-merge-cleanup-and-learnings). A detected merge alone is not
+    confirmation, and the workflow never merges.
 
 **Outputs/checks:** Assignment verification and confirmed context; approved plan and smoke
 plan; implementation, applicable check/QA/smoke results, finding decisions, PR and
@@ -143,6 +131,100 @@ unavailable/not-run checks honestly. Evidence capture is optional unless explici
 if none is explicit, asks whether this is GitHub or Jira, confirms repository and identity,
 and has External verify assignment. After requirements are clear, Lead presents a plan
 and manual smoke steps. No implementation starts until the human approves that plan.
+
+## PR merged (post-merge cleanup and learnings)
+
+Run `/pr-merged` after the human merges a PR. It verifies the merge, reviews memory learnings,
+and cleans up the task worktree only when that is safe. It never merges, and it is the only
+place where learning review and `MEMORY.md` pruning are defined for this workflow.
+
+**Inputs:** PR URL or number and an optional issue, as context only. Project context
+(`baseBranch`, `worktreeDirectory`, `memoryPath`); shared `MEMORY.md`; personal rules
+(`AGENTS.personal.md` beside `MEMORY.md`), read by path.
+
+**Ordered steps and approvals:**
+
+1. Lead resolves the repository and PR identity from the arguments and project context. A
+   bare `#123` does not identify a GitHub repository. If the PR or its identity is missing or
+   ambiguous, Lead asks the human. Arguments are not authorization and not merge confirmation.
+2. Lead asks the human to explicitly confirm that the PR is merged. Only that confirmation
+   triggers verification and authorizes the safe cleanup in step 6. A merge that Lead or
+   External merely detects does not.
+3. External verifies read-only. It confirms the PR is merged and reports the merge commit and
+   merge time from the remote, without inferring a squash or rebase merge from local ancestry.
+   It reports whether the remote head branch still exists and never deletes it, and whether the
+   linked issue is closed. Repository settings may auto-delete the branch and auto-close the
+   issue, so these states are reported and the writes are not repeated. Unexpected states go to
+   Lead and the human.
+4. Operator reads repository instructions, project context, shared `MEMORY.md`, and personal
+   rules by path, then identifies the task worktree and its local branch read-only. If the
+   worktree or branch is missing or ambiguous, Operator stops and Lead asks the human. Never
+   search the workspace for `MEMORY.md` or create one there.
+5. Learning review, with each gate approved by the human:
+   - Evaluate candidate memory learnings once for approved consolidation into `AGENTS.md` or
+     `AGENTS.personal.md`, offering promote, keep in memory, discard, or "Apply only to me".
+   - Review proposed `MEMORY.md` pruning candidates that are redundant, contradicted or
+     superseded, or obsolete, or that are stale after 20 tasks unused since last confirmed or
+     applied. Each candidate is verified with [tri-state evidence](glossary.md#hosts-installation-and-permissions)
+     (`exists`, `missing`, or `unknown`); an error or `unknown` result is never proposed.
+   - Approve any resulting diff before publication, rejecting secrets and operational paths.
+     Memory writes need separate explicit authorization; memory is never written automatically.
+   - Multi-file writes are ordered and not atomic across files: `AGENTS.personal.md` is written
+     before the `MEMORY.md` removal and keep markers, verifying file baselines and the plan hash. Each file write is lock-serialized with an atomic temp-file rename. A
+     partial failure reports the completed writes, the failed step, and the cause, so the human
+     can decide recovery, such as re-planning from the updated baselines.
+   - On approved promotion or discard, the entry leaves `MEMORY.md`. A kept non-stale entry is
+     marked with the visible `reviewed-keep` marker and evidence key, capped at 5 tags per entry
+     with oldest-first eviction, so an evicted tag's candidate can be re-proposed. A kept non-stale
+     candidate is not re-proposed without a new reason or tag eviction. A kept stale candidate adds
+     no `reviewed-keep` marker; it restarts its `last-used-task` at the current task count and is
+     not re-proposed until another 20 unused tasks pass.
+   - `AGENTS.personal.md` and `MEMORY.md` changes stay local. Promotions to `AGENTS.md` are never
+     committed directly to the base branch after a merge. After a merge, an approved `AGENTS.md`
+     promotion is not passed to the ordered apply and is not written by this command: its approved
+     diff text is recorded in the cleanup report and handed to a proposed follow-up issue or a
+     `/document-agents` run for separate human approval. The cleanup report must include the full
+     approved diff text verbatim for each such promotion. After the ordered apply completes without
+     a partial failure, Operator removes each such promoted entry from `MEMORY.md` as a separate
+     step outside the apply's plan-hash check. Operator removes the entry from `MEMORY.md` only
+     after Lead has presented that text to the human; the final cleanup report also carries it.
+     Before that removal, Operator verifies that `MEMORY.md` is unchanged since the ordered apply
+     finished, and stops to ask the human if it changed, if the presentation has not happened, or
+     if the apply reported a partial failure. The cleanup report explicitly lists each entry
+     removed this way.
+6. Operator cleanup. Operator checks the task worktree and local branch read-only for
+   uncommitted changes (staged, unstaged, or untracked), unpushed commits, and other unsafe or
+   uncertain conditions. It removes the task worktree and the local feature branch only when
+   every check is clean. It preserves the remote branch and unrelated work. If anything is
+   dirty, unpushed, or uncertain, Operator stops and Lead asks the human; nothing is removed.
+7. On interruption or uncertain writes, preserve existing local and remote state, inspect the
+   actual state read-only, record verified completion without repeating the write, and wait for
+   explicit human confirmation before retrying.
+
+**Outputs/checks:** Verified merge state (merge commit and time, remote branch state, and issue
+state); each learning decision and its writes, including any partial-failure receipt; the full
+approved diff text of each `AGENTS.md` promotion; the worktree and branch removal result; and anything preserved, stopped, or unresolved.
+
+**Manual smoke:** Prerequisites: a disposable fixture repository with a merged PR, a linked task
+worktree and branch, and an interactive TTY; no live-write authorization. Run each case and
+record it as passed, failed, blocked, or unrun with evidence.
+
+1. Invoke the command with a PR reference and withhold confirmation. Expect no verification
+   and no cleanup.
+2. Confirm the merge. Expect External to report the merge commit, the remote branch state, and
+   the issue state, with no writes.
+3. Leave an uncommitted change or an unpushed commit in the worktree. Expect Operator to stop,
+   remove nothing, and report the state.
+4. Decline a proposed learning diff. Expect no file change.
+5. Inject a failure on the second file write. Expect a partial-failure receipt that lists the
+   completed writes and the failed step, with `MEMORY.md` not yet changed for that entry.
+
+**Example:** "PR 123 is merged; issue 96 is the linked issue." Lead resolves the repository and
+asks the human to confirm the merge. After confirmation, External reports the merge commit, that
+the remote branch still exists, and that issue 96 is closed. Lead presents one learning to
+promote and one pruning candidate; the human chooses "Apply only to me" for the first and keeps
+the second. Operator finds the worktree clean and pushed, removes it and the local branch, and
+leaves the remote branch in place.
 
 ## Shared risk-tiered review rubric
 

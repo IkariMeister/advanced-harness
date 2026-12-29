@@ -9,6 +9,7 @@ export const canonicalWorkflowCommands = [
   'assess-debt.md',
   'document-agents.md',
   'grill-me.md',
+  'pr-merged.md',
   'report-defect.md',
   'review-pr.md',
   'start-issue.md',
