@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
 import type { HarnessVersionStamp, V2Receipt } from './receipt-lineage.ts';
+import { hasModule, type InstallModuleSelection } from './install-modules.ts';
 import { settingsStateText, type ClaudeSettingsOwnership } from './claude-settings-ownership.ts';
 import { formatVersionStamp } from './harness-version.ts';
 import { assertSafeFilesystemPath } from './installation-receipt.ts';
@@ -88,6 +89,8 @@ export interface ClaudeCodeInstallOptions {
   mode?: 'install' | 'update' | undefined;
   applyPreflightRuntime?: typeof applyPreflightRuntimeDeployment | undefined;
   hasPendingSharedLocations?: boolean | undefined;
+  /** Selected installation modules (BH-080 / #282). Defaults to `standard` when omitted. */
+  modules?: InstallModuleSelection | undefined;
   onBeforeApply?: (() => void) | undefined;
   onConfirmed?: (() => boolean | void) | undefined;
   ask: Ask;
@@ -327,13 +330,17 @@ export function planClaudeDeployment(
   /** Settings evidence for the merge (#295). Fresh claims nothing; installs pass the receipt's ownership or a migration. */
   settingsPrior: SettingsPrior = { kind: 'fresh' },
   /** The Operator preflight command substituted into role text (ADR-014 D7). Required so callers never fall back silently. */
-  preflightCommand: string
+  preflightCommand: string,
+  /** Selected installation modules (BH-080 / #282). Defaults to `standard` when omitted. */
+  modules?: InstallModuleSelection
 ): { files: ClaudeCodeDeploymentItem[]; mappings: Record<NativeRole, ClaudeRoleMapping>; settingsPath: string; models: Record<NativeRole, string>; skills: ProcedureFilePlan[]; mcp: ClaudeMcpSelection; settings: SettingsMerge } {
   const target = asTarget(targetOrProject);
   const { claudeDirectory, label } = target;
-  const roles = loadRoleDefinitions(agentsDirectory, preflightCommand);
+  const roles = loadRoleDefinitions(agentsDirectory, preflightCommand, modules);
   const mappings = mappingsFor(roles, mcp);
-  const commands = loadWorkflowCommands(commandsDirectory);
+  const workflowsEnabled = hasModule(modules, 'workflows');
+  const skillsEnabled = hasModule(modules, 'skills');
+  const commands = workflowsEnabled ? loadWorkflowCommands(commandsDirectory, modules) : undefined;
 
   const priorByPath = new Map<string, ManagedFileEvidence>();
   for (const evidence of priorManagedFiles) priorByPath.set(canonical(evidence.path), evidence);
@@ -356,14 +363,16 @@ export function planClaudeDeployment(
       merged: false,
     });
   }
-  for (const id of workflowCommandIds) {
-    raw.push({
-      relativePath: `${label}commands/${id}.md`,
-      absolutePath: join(claudeDirectory, 'commands', `${id}.md`),
-      content: compileClaudeCommandFile(commands[id]),
-      kind: 'commands',
-      merged: false,
-    });
+  if (workflowsEnabled && commands) {
+    for (const id of workflowCommandIds) {
+      raw.push({
+        relativePath: `${label}commands/${id}.md`,
+        absolutePath: join(claudeDirectory, 'commands', `${id}.md`),
+        content: compileClaudeCommandFile(commands[id]),
+        kind: 'commands',
+        merged: false,
+      });
+    }
   }
   const settingsPath = join(claudeDirectory, 'settings.json');
   const settingsMerge = mergeClaudeSettingsWithOwnership(readIfExists(settingsPath), mcp, settingsPrior);
@@ -407,7 +416,9 @@ export function planClaudeDeployment(
     }
     return { ...item, currentContent, status };
   });
-  const skills = planProcedureDeployment(discoverProcedureSkills(fileURLToPath(new URL('../skills/', import.meta.url)), 'claude-code'), target.scope === 'global' ? claudeDirectory : target.memoryDirectory, priorManagedFiles, target.scope === 'global');
+  const skills = skillsEnabled
+    ? planProcedureDeployment(discoverProcedureSkills(fileURLToPath(new URL('../skills/', import.meta.url)), 'claude-code'), target.scope === 'global' ? claudeDirectory : target.memoryDirectory, priorManagedFiles, target.scope === 'global')
+    : [];
   return { files, mappings, settingsPath, models, skills, mcp, settings: settingsMerge };
 }
 
@@ -461,7 +472,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   let plan: ReturnType<typeof planClaudeDeployment>;
   try {
     // Plan once with the installed models and MCP selection so malformed targets stop before any prompt.
-    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, undefined, installedMcp, settingsPrior, preflightRuntime.command);
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, undefined, installedMcp, settingsPrior, preflightRuntime.command, options.modules);
   } catch (err) {
     error(err instanceof Error ? err.message : String(err));
     return 2;
@@ -494,7 +505,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const mcpChanged = JSON.stringify(mcpSelection) !== JSON.stringify(plan.mcp);
   if (mcpChanged || nativeRoles.some(role => models[role] !== plan.models[role])) {
     try {
-      plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, mcpSelection, settingsPrior, preflightRuntime.command);
+      plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, mcpSelection, settingsPrior, preflightRuntime.command, options.modules);
     } catch (err) {
       error(err instanceof Error ? err.message : String(err));
       return 2;
@@ -540,7 +551,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   if (externalKept) {
     // External's tools live in the kept file, so the new selection must not reach any other file or the receipt.
     mcpSelection = installedMcp;
-    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, settingsPrior, preflightRuntime.command);
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, settingsPrior, preflightRuntime.command, options.modules);
     const acceptedCustomized = new Set(selectedFilesToWrite.filter(f => f.status === 'customized').map(f => canonical(f.absolutePath)));
     selectedFilesToWrite.length = 0;
     for (const f of plan.files) {
@@ -569,21 +580,27 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
 
   // ADR-014 (#265): the installed Operator runtime is listed before the final confirmation. Replacing a locally
   // modified or unowned runtime file needs an explicit yes (default No); declining stops the whole update, with no writes.
-  let runtimeConfirm: Awaited<ReturnType<typeof confirmPreflightRuntimeUpdate>>;
-  try {
-    runtimeConfirm = await confirmPreflightRuntimeUpdate({
-      runtime: preflightRuntime,
-      deployment: runtimeDeployment,
-      mode: updating ? 'update' : 'install',
-      ask,
-      output,
-    });
-  } catch (err) {
-    error(err instanceof Error ? err.message : String(err));
-    return 2;
+  const preflightEnabled = hasModule(options.modules, 'preflight');
+  const gitModuleEnabled = hasModule(options.modules, 'git');
+  let runtimeConfirm: Awaited<ReturnType<typeof confirmPreflightRuntimeUpdate>> = { proceed: true, hasWrites: false, replaceCandidates: false };
+  if (preflightEnabled) {
+    try {
+      runtimeConfirm = await confirmPreflightRuntimeUpdate({
+        runtime: preflightRuntime,
+        deployment: runtimeDeployment,
+        mode: updating ? 'update' : 'install',
+        ask,
+        output,
+      });
+    } catch (err) {
+      error(err instanceof Error ? err.message : String(err));
+      return 2;
+    }
+    if (!runtimeConfirm.proceed) return 0;
+  } else {
+    output('Preflight runtime: skipped (module "preflight" not selected).');
   }
-  if (!runtimeConfirm.proceed) return 0;
-  const runtimeChanged = runtimeConfirm.hasWrites;
+  const runtimeChanged = preflightEnabled && runtimeConfirm.hasWrites;
   const runtimeReplaceCandidates = runtimeConfirm.replaceCandidates;
 
   const targetInitial = readIfExists(plan.settingsPath);
@@ -594,8 +611,8 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const ownershipRecordNeeded = settingsPrior.kind === 'migrate'
     || (snapshot.head !== undefined && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.claudeSettingsRestored === true);
   // A user-level install has no project whose Git exclude could hold harness scratch state.
-  const exclude = scope === 'project' ? previewGitExclude(project, 'claude-code', output) : undefined;
-  const canonicalHook = scope === 'project' ? await promptCanonicalHook(project, 'claude-code', ask, output) : undefined;
+  const exclude = scope === 'project' && gitModuleEnabled ? previewGitExclude(project, 'claude-code', output) : undefined;
+  const canonicalHook = scope === 'project' && gitModuleEnabled ? await promptCanonicalHook(project, 'claude-code', ask, output) : undefined;
   const filesChanged = selectedFilesToWrite.length > 0 || configChanged || selectedSkills.size > 0 || runtimeChanged || ownershipRecordNeeded;
   if (!filesChanged && exclude?.status !== 'change' && canonicalHook?.status !== 'change' && !options.hasPendingSharedLocations) {
     output('No selected file needs changes; no files, backups, or receipts were modified.');
@@ -676,9 +693,11 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     }
   }
   // Runtime entries keep the earliest before-state; only the latest after-state changes (ADR-014 D3).
-  for (const ev of runtimeDeployment.evidence) {
-    const existing = combinedManagedFiles.find(m => canonical(m.path) === canonical(ev.path));
-    if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(structuredClone(ev));
+  if (preflightEnabled) {
+    for (const ev of runtimeDeployment.evidence) {
+      const existing = combinedManagedFiles.find(m => canonical(m.path) === canonical(ev.path));
+      if (existing) existing.after = structuredClone(ev.after); else combinedManagedFiles.push(structuredClone(ev));
+    }
   }
 
   // The settings entry always records the installed text, even when the file is already current (#295): owned entries
@@ -698,7 +717,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     targetFinal,
     {},
     options.harnessVersion,
-    { host: 'claude-code', managedFiles: combinedManagedFiles, claudeMcp: mcpSelection, ...(claudeSettings ? { claudeSettings } : {}) }
+    { host: 'claude-code', managedFiles: combinedManagedFiles, claudeMcp: mcpSelection, ...(options.modules ? { modules: options.modules } : {}), ...(claudeSettings ? { claudeSettings } : {}) }
   );
   const pending = writePendingSuccessor(snapshot, successor);
   const receiptPath = pending.path;

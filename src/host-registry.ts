@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { nativeRoles, type Ask, type NativeRole } from './native-installer.ts';
 import type { HarnessVersionStamp } from './receipt-lineage.ts';
+import type { InstallModuleSelection } from './install-modules.ts';
 import { installAntigravity, diagnoseAntigravity } from './antigravity-adapter.ts';
 import { installClaudeCode, diagnoseClaudeCode } from './claude-code-adapter.ts';
 import { diagnoseCodex, installCodex } from './codex-adapter.ts';
@@ -363,6 +364,8 @@ export interface HostAdapterInstallOptions {
   /** The harness checkout that supplies installed runtime sources (ADR-014). */
   harnessRoot?: string | undefined;
   hasPendingSharedLocations?: boolean | undefined;
+  /** Selected installation modules (BH-080 / #282). Defaults to `standard` when omitted. */
+  modules?: InstallModuleSelection | undefined;
   onBeforeApply?: (() => void) | undefined;
   onConfirmed?: (() => boolean | void) | undefined;
 }
@@ -383,6 +386,8 @@ export interface HostAdapterUpdateOptions {
   /** The harness checkout that supplies installed runtime sources (ADR-014). */
   harnessRoot?: string | undefined;
   hasPendingSharedLocations?: boolean | undefined;
+  /** Selected installation modules (BH-080 / #282). Defaults to receipt or `standard` when omitted. */
+  modules?: InstallModuleSelection | undefined;
   onBeforeApply?: (() => void) | undefined;
   onConfirmed?: (() => boolean | void) | undefined;
 }
@@ -425,6 +430,7 @@ async function installClaudeCodeFromOptions(options: HostAdapterInstallOptions |
     harnessRoot: options.harnessRoot,
     mode,
     hasPendingSharedLocations: options.hasPendingSharedLocations,
+    modules: options.modules,
     onBeforeApply: options.onBeforeApply,
     onConfirmed: options.onConfirmed,
     ask,
@@ -465,6 +471,7 @@ async function installAntigravityFromOptions(options: HostAdapterInstallOptions 
     harnessRoot: options.harnessRoot,
     mode,
     hasPendingSharedLocations: options.hasPendingSharedLocations,
+    modules: options.modules,
     onBeforeApply: options.onBeforeApply,
     onConfirmed: options.onConfirmed,
     ask,
@@ -503,6 +510,7 @@ async function installCodexFromOptions(options: HostAdapterInstallOptions | Host
     discoverModels: discoverCodexModels(),
     mode: 'role-processes',
     operation: mode,
+    modules: options.modules,
     ask: options.ask ?? (async (_q, s) => s ?? ''),
     output: options.output ?? (message => console.log(message)),
     error: options.error ?? (message => console.error(message)),

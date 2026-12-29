@@ -17,8 +17,16 @@ import { loadWorkflowCommands, planCommandDeployment, filterCommandPlanForExecut
 import { canonicalProcedurePath, discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, mergeProcedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims } from './procedure-deployment.ts';
 import { prepareOpenCodePreflightRuntime, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, applyPreflightRuntimeDeployment, formatPartialRuntimeRecoveryMessage, isPreflightRuntimeUnchanged } from './preflight-runtime-install.ts';
 import { isPreviousNpmPreflightRule } from './role-definitions.ts';
+import {
+  formatModuleSummary,
+  gateTextForModules,
+  hasModule,
+  resolveInstallModules,
+  validateInstallModuleSelection,
+  type InstallModuleSelection,
+} from './install-modules.ts';
 
-export interface InstallerFlowOptions { scope?: string; project?: string; config?: string; opencode?: string; host?: string; context?: string }
+export interface InstallerFlowOptions { scope?: string; project?: string; config?: string; opencode?: string; host?: string; context?: string; preset?: string; modules?: string }
 export interface InstallerFlowDependencies {
   ask: Ask;
   output(message: string): void;
@@ -89,6 +97,15 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
 
   const harnessRoot = deps.harnessRoot ?? resolve(fileURLToPath(new URL('..', import.meta.url)));
   const stamp = toVersionStamp(readSourceVersion(harnessRoot, deps.runCommand));
+  const selectedModules: InstallModuleSelection = resolveInstallModules({ preset: options.preset, modules: options.modules });
+  const moduleValidation = validateInstallModuleSelection(selectedModules);
+  if (!moduleValidation.ok) {
+    for (const err of moduleValidation.errors) errorOutput(`Module selection invalid: ${err}`);
+    errorOutput('No files were changed.');
+    return 2;
+  }
+  for (const warning of moduleValidation.warnings) output(`Warning: ${warning}`);
+  output(`Modules: ${formatModuleSummary(selectedModules)}`);
   if (dispatch.host) for (const line of describeModelSupport(dispatch.host)) output(line);
 
   if (dispatch.host === 'claude-code') {
@@ -103,6 +120,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
       commandsDirectory: deps.commandsDirectory,
       harnessVersion: stamp,
       harnessRoot,
+      modules: selectedModules,
       ask,
       output,
       error: errorOutput,
@@ -121,6 +139,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
       commandsDirectory: deps.commandsDirectory,
       harnessVersion: stamp,
       harnessRoot,
+      modules: selectedModules,
       ask,
       output,
       error: errorOutput,
@@ -141,6 +160,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
       context: options.context,
       harnessVersion: stamp,
       harnessRoot,
+      modules: selectedModules,
       ask,
       output,
       error: errorOutput,
@@ -178,7 +198,10 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   const preflightRuntime = prepareOpenCodePreflightRuntime({ home, scope: scope as 'project' | 'global', ...(project ? { project } : {}), harnessRoot, stamp });
   const catalog = await chooseModelCatalog(sources, { directory: project ?? cwd, ...(options.opencode ? { executable: options.opencode } : {}) }, ask, output, deps.discoverModels);
   const definitions = (deps.loadDefinitions ?? loadNativeDefinitions)(deps.agentsDirectory ?? fileURLToPath(new URL('../agents/', import.meta.url)), preflightRuntime.command);
-  const assignments = await askAssignments(definitions, sources, ask, catalog, output);
+  const effectiveDefinitions = selectedModules.preset === 'standard'
+    ? definitions
+    : Object.fromEntries(nativeRoles.map(role => [role, { ...definitions[role], system: gateTextForModules(definitions[role].system, selectedModules) }])) as typeof definitions;
+  const assignments = await askAssignments(effectiveDefinitions, sources, ask, catalog, output);
   const existingConfig = original === undefined ? {} : parseConfiguration(original, target);
   const existingAgents = existingConfig.agents && typeof existingConfig.agents === 'object' ? existingConfig.agents as Record<string, Record<string, unknown>> : {};
   const replaceModels = [] as typeof nativeRoles[number][];
@@ -194,7 +217,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   const plans: Partial<Record<typeof nativeRoles[number], ReconciliationResult>> = {};
   reconciliation.onPermissionPlan = (role, plan) => { plans[role] = plan; };
   const update = deps.updateConfiguration ?? updateNativeConfiguration;
-  let updated = update(original ?? '{}\n', definitions, assignments, setDefault, setLeadModel, replaceModels, reconciliation);
+  let updated = update(original ?? '{}\n', effectiveDefinitions, assignments, setDefault, setLeadModel, replaceModels, reconciliation);
   // ADR-014 D7: an obsolete owned rule that exactly matches the previous npm preflight form is replaced without a prompt
   // and is listed in the preview. Every other obsolete owned rule keeps the keep-by-default prompt.
   const replacedPreflightRules: { role: typeof nativeRoles[number]; rule: PermissionRule }[] = [];
@@ -207,31 +230,43 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
       state.removeObsolete = [...(state.removeObsolete ?? []), obsolete.rule];
     }
   }
-  updated = update(original ?? '{}\n', definitions, assignments, setDefault, setLeadModel, replaceModels, reconciliation);
+  updated = update(original ?? '{}\n', effectiveDefinitions, assignments, setDefault, setLeadModel, replaceModels, reconciliation);
 
-  // Workflow slash commands prompt and planning
+  // Workflow slash commands prompt and planning (only when `workflows` module is selected)
+  const workflowsEnabled = hasModule(selectedModules, 'workflows');
+  const preflightEnabled = hasModule(selectedModules, 'preflight');
+  const skillsEnabled = hasModule(selectedModules, 'skills');
+  const gitModuleEnabled = hasModule(selectedModules, 'git');
   const commandsTargetDir = project ? join(project, '.opencode', 'commands') : join(globalDirectory, 'commands');
   const commandsSourceDir = deps.commandsDirectory ?? fileURLToPath(new URL('../.opencode/commands/', import.meta.url));
-  const deployCommandsAnswer = (await ask('Install workflow slash commands (/start-issue, /review-pr, etc.)?', 'yes')).trim();
-  const shouldDeployCommands = deployCommandsAnswer === '' || /^(y|yes)$/i.test(deployCommandsAnswer);
+  const deployCommandsAnswer = workflowsEnabled ? (await ask('Install workflow slash commands (/start-issue, /review-pr, etc.)?', 'yes')).trim() : 'no';
+  const confirmedDeployCommands = workflowsEnabled && (deployCommandsAnswer === '' || /^(y|yes)$/i.test(deployCommandsAnswer));
 
   const existingManagedFiles = history.head && isLineageReceipt(history.head.receipt) && history.head.receipt.managedFiles ? history.head.receipt.managedFiles : [];
-  const runtimeDeployment = planPreflightRuntimeDeployment(preflightRuntime.plan, harnessRoot, preflightRuntime.folder, existingManagedFiles);
-  const runtimeChanged = runtimeDeployment.hasWrites;
+  const runtimeDeployment = preflightEnabled
+    ? planPreflightRuntimeDeployment(preflightRuntime.plan, harnessRoot, preflightRuntime.folder, existingManagedFiles)
+    : undefined;
+  const runtimeChanged = runtimeDeployment?.hasWrites ?? false;
 
   let commandFilesToWrite: CommandFilePlan[] = [];
   let commandEvidence: ReturnType<typeof filterCommandPlanForExecution>['managedEvidence'] = [];
   let commandPlan: CommandDeploymentPlan | undefined;
-  const skillPlan = planProcedureDeployment(discoverProcedureSkills(deps.skillsDirectory ?? fileURLToPath(new URL('../skills/', import.meta.url)), 'opencode'), project ?? globalDirectory, existingManagedFiles, scope === 'global');
+  const skillPlan = skillsEnabled
+    ? planProcedureDeployment(discoverProcedureSkills(deps.skillsDirectory ?? fileURLToPath(new URL('../skills/', import.meta.url)), 'opencode'), project ?? globalDirectory, existingManagedFiles, scope === 'global')
+    : [];
   const skillSelections = new Set<string>();
-  output('\nReusable procedure skills:');
-  for (const file of skillPlan) {
-    output(`  ${file.path}: ${file.status}${file.status === 'customized' ? ' (preserved unless explicitly replaced)' : ''}`);
-    if (file.status === 'new' || file.status === 'outdated') skillSelections.add(canonicalProcedurePath(file.path));
-    else if (file.status === 'customized' && /^(y|yes)$/i.test((await ask(`Replace customized/unowned procedure skill ${file.path}?`, 'no')).trim())) skillSelections.add(canonicalProcedurePath(file.path));
+  if (skillsEnabled) {
+    output('\nReusable procedure skills:');
+    for (const file of skillPlan) {
+      output(`  ${file.path}: ${file.status}${file.status === 'customized' ? ' (preserved unless explicitly replaced)' : ''}`);
+      if (file.status === 'new' || file.status === 'outdated') skillSelections.add(canonicalProcedurePath(file.path));
+      else if (file.status === 'customized' && /^(y|yes)$/i.test((await ask(`Replace customized/unowned procedure skill ${file.path}?`, 'no')).trim())) skillSelections.add(canonicalProcedurePath(file.path));
+    }
+  } else {
+    output('\nReusable procedure skills: skipped (module "skills" not selected).');
   }
 
-  if (shouldDeployCommands) {
+  if (confirmedDeployCommands) {
     const loadedCommands = loadWorkflowCommands(commandsSourceDir);
     commandPlan = planCommandDeployment(loadedCommands, commandsTargetDir, existingManagedFiles);
     let overwriteDiffers = false;
@@ -247,7 +282,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
 
   // Merge newly managed files with previous managed files, preserving original `before` baseline
   const combinedManagedFiles = structuredClone(existingManagedFiles);
-  for (const ev of [...commandEvidence, ...runtimeDeployment.evidence]) {
+  for (const ev of [...commandEvidence, ...(runtimeDeployment ? runtimeDeployment.evidence : [])]) {
     const existing = combinedManagedFiles.find(m => canonicalManagedPath(m.path) === canonicalManagedPath(ev.path));
     if (existing) {
       // Preserve earliest before baseline across upgrades; update only latest after state
@@ -256,7 +291,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
       combinedManagedFiles.push(ev);
     }
   }
-  mergeProcedureManagedEvidence(combinedManagedFiles, procedureManagedEvidence(skillPlan, skillSelections));
+  if (skillsEnabled) mergeProcedureManagedEvidence(combinedManagedFiles, procedureManagedEvidence(skillPlan, skillSelections));
 
   const headLineage = history.head && isLineageReceipt(history.head.receipt) ? history.head.receipt : undefined;
   const provenanceChanged = headLineage !== undefined && nativeRoles.some(role => JSON.stringify(plans[role]?.provenance ?? []) !== JSON.stringify(headLineage.permissions.find(p => p.path[1] === role)?.owned ?? []));
@@ -264,7 +299,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   const commandsChanged = commandFilesToWrite.length > 0;
   const skillsChanged = [...skillSelections].some(path => skillPlan.some(file => canonicalProcedurePath(file.path) === path && file.status !== 'current'));
   const needsReceipt = configChanged || provenanceChanged || commandsChanged || skillsChanged || runtimeChanged;
-  const receipt = needsReceipt ? createSuccessorReceipt(history, original, updated, plans, stamp, { host: 'opencode', ...(combinedManagedFiles.length ? { managedFiles: combinedManagedFiles } : {}) }) : undefined;
+  const receipt = needsReceipt ? createSuccessorReceipt(history, original, updated, plans, stamp, { host: 'opencode', modules: selectedModules, ...(combinedManagedFiles.length ? { managedFiles: combinedManagedFiles } : {}) }) : undefined;
   for (const { role, rule } of replacedPreflightRules) output(`Replaced previous npm preflight permission for ${role} (ADR-014 D7): ${JSON.stringify(rule)} is replaced by the installed preflight command rules.`);
   output('\nAssignments:');
   for (const role of nativeRoles) {
@@ -279,7 +314,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   if (collisions.length) output(`Existing roles updated: ${collisions.join(', ')}. Models/custom fields are preserved unless individually selected; unchanged attributable fields are refreshed. Permissions are reconciled as previewed.`);
   output('Preserved hidden/disabled flags, ancestor definitions, and runtime overrides may affect discovery. Verify effective agents after installation.');
   output(`Default agent: ${setDefault ? 'set to lead' : 'preserved'}; root default model: ${setLeadModel ? assignments.lead.split('#')[0] : 'preserved'}.`);
-  if (shouldDeployCommands && commandPlan) {
+  if (confirmedDeployCommands && commandPlan) {
     output(`Workflow commands target: ${commandsTargetDir}`);
     for (const f of commandPlan.files) {
       const willWrite = commandFilesToWrite.some(w => w.filename === f.filename);
@@ -293,15 +328,17 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   output('Assignments are stored inline in agents; no plugin or separate approval host is installed.');
   if (original !== undefined && configChanged) output(`A private configuration backup will be created under ${backupParent}. It may contain existing secrets; keep it local.`);
   output('After writing, runtime verification may start the OpenCode service. It will not restart/reload it or send paid model requests.');
-  const exclude = previewGitExclude(project, 'opencode', output);
-  const canonicalHook = await promptCanonicalHook(project, 'opencode', ask, output);
+  const exclude = gitModuleEnabled ? previewGitExclude(project, 'opencode', output) : undefined;
+  const canonicalHook = gitModuleEnabled ? await promptCanonicalHook(project, 'opencode', ask, output) : undefined;
   output(`Harness version: ${formatVersionStamp(stamp)}`);
-  output(`Preflight runtime: ${preflightRuntime.folder} (${runtimeDeployment.files.filter(file => file.status === 'new').length} new, ${runtimeDeployment.files.filter(file => file.status === 'outdated').length} replaced, ${runtimeDeployment.files.filter(file => file.status === 'identical').length} unchanged).`);
+  output(preflightEnabled && runtimeDeployment
+    ? `Preflight runtime: ${preflightRuntime.folder} (${runtimeDeployment.files.filter(file => file.status === 'new').length} new, ${runtimeDeployment.files.filter(file => file.status === 'outdated').length} replaced, ${runtimeDeployment.files.filter(file => file.status === 'identical').length} unchanged).`
+    : 'Preflight runtime: skipped (module "preflight" not selected).');
   if (await ask('Type install to apply these changes', 'cancel') !== 'install') { output('Cancelled. No files were changed.'); return 0; }
   if (!receipt && !configChanged && !commandsChanged && !skillsChanged && !runtimeChanged) {
     output('Configuration and workflow commands already match; no configuration, backup, or receipt writes are needed.');
-    finishGitExclude(exclude, output, errorOutput);
-    if (!finishCanonicalHook(canonicalHook, output, errorOutput)) return 1;
+    if (exclude) finishGitExclude(exclude, output, errorOutput);
+    if (canonicalHook && !finishCanonicalHook(canonicalHook, output, errorOutput)) return 1;
     return 0;
   }
   const pending = (deps.writePending ?? writePendingSuccessor)(history, receipt!);
@@ -316,10 +353,10 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
     }
     preflightProcedureFiles(skillPlan.filter(file => skillSelections.has(canonicalProcedurePath(file.path))));
     for (const file of skillPlan) assertSafeFilesystemPath(file.path, 'file');
-    if (runtimeChanged) preflightPreflightRuntimeDeployment(runtimeDeployment);
+    if (runtimeChanged && runtimeDeployment) preflightPreflightRuntimeDeployment(runtimeDeployment);
     // ADR-014 D5: runtime files are written before config save and receipt finalization so a runtime failure never
     // leaves saved configuration pointing at an absent runtime.
-    if (runtimeChanged) {
+    if (runtimeChanged && runtimeDeployment) {
       runtimeWriteStarted = true;
       (deps.applyPreflightRuntime ?? applyPreflightRuntimeDeployment)(runtimeDeployment);
     }
@@ -347,7 +384,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
       return f.status === 'current' ? current?.equals(f.content) : current === undefined ? f.current === undefined : f.current?.equals(current);
     });
     const skillFailureMayHaveBackupOrWrites = err instanceof Error && err.message.includes('Procedure skill deployment may be partial');
-    if (configMatchesOriginal && commandFilesUnchanged && skillFilesUnchanged && !skillFailureMayHaveBackupOrWrites && isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted)) {
+    if (configMatchesOriginal && commandFilesUnchanged && skillFilesUnchanged && !skillFailureMayHaveBackupOrWrites && (!runtimeDeployment || isPreflightRuntimeUnchanged(runtimeDeployment, runtimeWriteStarted))) {
       recoverFailedSuccessor(pending, original);
     } else {
       errorOutput(formatPartialRuntimeRecoveryMessage('Configuration, command, or preflight runtime', preflightRuntime.folder, receiptPath));
@@ -363,8 +400,8 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   if (skillsChanged) output('Reusable procedure skills deployed.');
   if (backup) output(`Backup: ${backup}`);
   output(`Private uninstall receipt retained at ${receiptPath}`);
-  finishGitExclude(exclude, output, errorOutput);
-  if (!finishCanonicalHook(canonicalHook, output, errorOutput)) return 1;
+  if (exclude) finishGitExclude(exclude, output, errorOutput);
+  if (canonicalHook && !finishCanonicalHook(canonicalHook, output, errorOutput)) return 1;
   const directory = project ?? cwd;
   try {
     const saved = parseConfiguration(finalText, target);

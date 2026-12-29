@@ -4,6 +4,34 @@ For macOS-specific manual prerequisites, isolated preparation steps, expected ou
 and failure handling, see the [macOS validation checklist](macos-validation.md). It is
 preparation only; live service/model validation remains a separate approval.
 
+## Installable modules and presets (BH-080)
+
+Every install deploys an always-installed **core** (guardrails, project context, version stamp, and receipts). On top of core, `harness:install` and `harness:update` select [modules](glossary.md#hosts-installation-and-permissions) through a [preset](glossary.md#hosts-installation-and-permissions) (`--preset <minimal|standard|custom>` and `--modules <list>`), or interactively when omitted. See [ADR-020](adr/0020-installable-modules-and-presets.md).
+
+| Module | Contents | Requires |
+| --- | --- | --- |
+| `memory` | Shared `MEMORY.md` and `worktreeDirectory` locations, learning review and pruning | core |
+| `git` | Local Git exclude block and opt-in canonical-checkout hook | core |
+| `preflight` | Installed preflight runtime and trusted policy | `memory` (`git` recommended) |
+| `skills` | Procedure skills (`intendedRoles` advisory metadata) | core |
+| `workflows` | Workflow commands (`/start-issue`, `/review-pr`, ...) | `memory`, `git`, `preflight` (`skills` optional) |
+
+Presets:
+
+- `minimal`: core + `skills`.
+- `standard`: core + all five modules (`memory`, `git`, `preflight`, `skills`, `workflows`).
+- `custom`: explicit comma-separated module list (or `none` for core only).
+
+Unmet dependencies (including `workflows` without `memory`, `git`, or `preflight`, or `preflight` without `memory`) are rejected with exit code `2` before any file, backup, or receipt write. Guardrails are never selectable or removable. The `5-role` [profile](glossary.md#hosts-installation-and-permissions) requires the `skills` module.
+
+Selected modules are recorded in the optional `modules` field of lineage receipts (v2 and v3). Existing receipts without `modules` remain valid and default to `standard`. When a module is omitted, generated role prompts and workflow commands replace lines referencing the absent module with an explicit `Module not installed:` notice from the single canonical source files; `harness:install` and `harness:update` never maintain a second hand-written copy.
+
+```text
+npm run harness:install -- --preset minimal --scope project --project <directory>
+npm run harness:install -- --preset custom --modules memory,git,preflight --scope global
+npm run harness:update -- --preset standard --scope project --project <directory>
+```
+
 ## Uninstall (BH021)
 
 Installer receipts are stored privately under `$HOME/Projects/advanced-harness-backups` or the isolated `ADVANCED_HARNESS_RECOVERY_DIR`. Receipt-backed uninstall discovers the active receipt for the selected target and host:

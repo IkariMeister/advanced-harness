@@ -23,6 +23,7 @@ This directory contains proposed and accepted architecture decisions for Advance
 | [ADR-017](0017-antigravity-native-plugin-packaging.md) | Package Google Antigravity Installation as a Native Plugin | Proposed | Native Antigravity plugin packaging vs. loose-file installation, coexistence, hooks, migration, and rollback |
 | [ADR-018](0018-external-ask-default-for-mcp.md) | External `* -> ask` Default for User-Installed MCP Servers | Proposed | External `* -> ask` catch-all, explicit `edit`/`subagent`/`skill` denies, and `mcp.tool` capability mapping |
 | [ADR-019](0019-codex-role-host-notes.md) | Generated Codex Host Notes for Child Role Profiles | Proposed | Mapping of OpenCode-oriented role instructions to Codex in Codex child role profiles (#328) |
+| [ADR-020](0020-installable-modules-and-presets.md) | Installable Modules and Presets | Proposed | Machine-readable installable module manifest, presets, dependency validation, receipt recording, and single-source prompt/command gating (#282, BH-080) |
 
 The November 2026 ADR review took place on 2026-11-15; ADR-004, ADR-007, and ADR-008 were accepted on 2026-11-16.
 

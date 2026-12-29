@@ -9,6 +9,7 @@ import { isSupportedHost, type HostId } from './host-registry.ts';
 import { planInstructionBlockRestore } from './instruction-block-restore.ts';
 import { validateClaudeMcpSelection, type ClaudeMcpSelection } from './claude-mcp.ts';
 import { planClaudeSettingsRestore, validateClaudeSettingsOwnership, type ClaudeSettingsOwnership } from './claude-settings-ownership.ts';
+import { isInstallModuleSelection, type InstallModuleSelection } from './install-modules.ts';
 
 /**
  * Lineage receipt versions. Version 3 is version 2 plus the optional `claudeMcp` selection, written only for
@@ -38,6 +39,8 @@ export type V2Receipt = Omit<InstallationReceipt, 'version' | 'status'> & {
   permissions: PermissionEvidence[];
   managedFiles?: ManagedFileEvidence[] | undefined;
   harnessVersion?: HarnessVersionStamp | undefined;
+  /** Selected installation modules (BH-080 / #282). Omitted on legacy receipts, which default to `standard`. */
+  modules?: InstallModuleSelection | undefined;
   /** Version 3 only: the Claude Code MCP selection recorded by the installer (doctor and update read it first). */
   claudeMcp?: ClaudeMcpSelection | undefined;
   /** Version 3 Claude Code only (#295, ADR-016): the settings.json entries the harness owns, recorded per entry. */
@@ -64,10 +67,11 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const validated = new WeakMap<object, { snapshot: ReceiptSnapshot; serialized: string }>();
 
 export function validateV2Receipt(value: unknown, target: string, allowPending = false): V2Receipt {
-  if (!record(value) || Object.keys(value).some(k => !['version', 'id', 'target', 'complete', 'status', 'provenance', 'changes', 'createdContainers', 'predecessor', 'permissions', 'harnessVersion', 'host', 'managedFiles', 'claudeMcp', 'claudeSettings', 'claudeSettingsRestored'].includes(k))) throw new Error('Unsupported lineage receipt fields.');
-  const { id, predecessor, permissions, harnessVersion, host, managedFiles, claudeMcp, claudeSettings, claudeSettingsRestored, ...base } = value;
+  if (!record(value) || Object.keys(value).some(k => !['version', 'id', 'target', 'complete', 'status', 'provenance', 'changes', 'createdContainers', 'predecessor', 'permissions', 'harnessVersion', 'host', 'managedFiles', 'modules', 'claudeMcp', 'claudeSettings', 'claudeSettingsRestored'].includes(k))) throw new Error('Unsupported lineage receipt fields.');
+  const { id, predecessor, permissions, harnessVersion, host, managedFiles, modules, claudeMcp, claudeSettings, claudeSettingsRestored, ...base } = value;
   validateLegacyReceipt({ ...base, version: 1, ...(managedFiles ? { managedFiles } : {}) }, target, allowPending);
   if (!isLineageReceiptVersion(value.version) || value.provenance !== 'installer' || !['pending', 'complete'].includes(String(value.status)) || typeof id !== 'string' || !uuid.test(id) || !Array.isArray(permissions)) throw new Error('Invalid v2/v3 receipt identity/status.');
+  if (modules !== undefined && !isInstallModuleSelection(modules)) throw new Error('Invalid modules selection in lineage receipt.');
   if (value.version === 3 && host !== 'claude-code') throw new Error('Receipt version 3 is valid only for Claude Code receipts (host claude-code).');
   if (claudeMcp !== undefined) {
     if (value.version !== 3) throw new Error('claudeMcp is valid only in receipt version 3.');
@@ -273,7 +277,7 @@ export function receiptReconciliationOptions(snapshot: ReceiptSnapshot): NativeR
   return result;
 }
 
-export function createSuccessorReceipt(snapshot: ReceiptSnapshot, before: string | undefined, after: string, plans: Partial<Record<NativeRole, ReconciliationResult>>, harnessVersion?: HarnessVersionStamp, extra?: { host?: HostId; managedFiles?: ManagedFileEvidence[]; legacyMigrations?: Partial<Record<NativeRole, PermissionRule[]>>; claudeMcp?: ClaudeMcpSelection; claudeSettings?: ClaudeSettingsOwnership; claudeSettingsRestored?: true }): V2Receipt {
+export function createSuccessorReceipt(snapshot: ReceiptSnapshot, before: string | undefined, after: string, plans: Partial<Record<NativeRole, ReconciliationResult>>, harnessVersion?: HarnessVersionStamp, extra?: { host?: HostId; managedFiles?: ManagedFileEvidence[]; modules?: InstallModuleSelection; legacyMigrations?: Partial<Record<NativeRole, PermissionRule[]>>; claudeMcp?: ClaudeMcpSelection; claudeSettings?: ClaudeSettingsOwnership; claudeSettingsRestored?: true }): V2Receipt {
   revalidateReceiptSnapshot(snapshot);
   const delta = createReceipt(snapshot.target, before, after), parent = snapshot.head;
   const stamp = harnessVersion ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.harnessVersion : undefined);
@@ -322,7 +326,8 @@ export function createSuccessorReceipt(snapshot: ReceiptSnapshot, before: string
   const containers = [...(parent?.receipt.createdContainers ?? [])];
   for (const path of delta.createdContainers) if (!containers.some(p => equal(p, path))) containers.push(path);
   const managedFiles = extra?.managedFiles ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.managedFiles : undefined);
-  const receipt: V2Receipt = { version, id: randomUUID(), target: snapshot.target, complete: true, status: 'complete', provenance: 'installer', host, predecessor: parent ? { file: parent.file, identity: parent.identity, digest: parent.digest } : null, changes, createdContainers: containers, permissions, ...(managedFiles ? { managedFiles: structuredClone(managedFiles) } : {}), ...(stamp ? { harnessVersion: structuredClone(stamp) } : {}), ...(claudeMcp ? { claudeMcp: structuredClone(claudeMcp) } : {}), ...(claudeSettings ? { claudeSettings: structuredClone(claudeSettings) } : {}), ...(claudeSettingsRestored ? { claudeSettingsRestored } : {}) };
+  const modules = extra?.modules ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.modules : undefined);
+  const receipt: V2Receipt = { version, id: randomUUID(), target: snapshot.target, complete: true, status: 'complete', provenance: 'installer', host, predecessor: parent ? { file: parent.file, identity: parent.identity, digest: parent.digest } : null, changes, createdContainers: containers, permissions, ...(managedFiles ? { managedFiles: structuredClone(managedFiles) } : {}), ...(modules ? { modules: structuredClone(modules) } : {}), ...(stamp ? { harnessVersion: structuredClone(stamp) } : {}), ...(claudeMcp ? { claudeMcp: structuredClone(claudeMcp) } : {}), ...(claudeSettings ? { claudeSettings: structuredClone(claudeSettings) } : {}), ...(claudeSettingsRestored ? { claudeSettingsRestored } : {}) };
   return validateV2Receipt(receipt, snapshot.target);
 }
 
