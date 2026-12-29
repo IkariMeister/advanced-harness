@@ -32,6 +32,8 @@ The repository ruleset on `main` requires all pull-request review threads to be 
 
 Before marking a PR ready for review (including after addressing review feedback), check against `origin/main` and ensure there are no merge conflicts; a PR ready for review must not have merge conflicts.
 
+When a PR must leave an issue open, do not use closing keywords in the PR body—even negated wording such as `Does not close #<n>`, which GitHub can still treat as a closing reference—and use a non-closing reference such as `Refs #<n>` instead. Once the PR is open (and after any PR body edit), have External verify read-only with `gh pr view <pr> --json closingIssuesReferences` that the issue is not listed (expect `[]` when no issue should close). If it is listed, report it to the human and wait for human approval of the reworded body before External updates it; do not alter PR text silently (see [Publishing text](#publishing-text)).
+
 ## Publishing text
 
 Commit messages, PR titles and bodies, and issue comments contain only the text the
