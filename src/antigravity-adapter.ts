@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { assertSafeFilesystemPath } from './installation-receipt.ts';
 import { finishGitExclude, previewGitExclude } from './git-exclude.ts';
-import { finishCanonicalHook, promptCanonicalHook } from './canonical-git-hook.ts';
+import { finishCanonicalHook, previewCanonicalHookRemoval, promptCanonicalHook } from './canonical-git-hook.ts';
 import {
   createSuccessorReceipt,
   discoverReceiptChain,
@@ -40,6 +40,7 @@ import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts
 import { applyPreflightRuntimeDeployment, confirmPreflightRuntimeUpdate, diagnosePreflightRuntime, formatPartialRuntimeRecoveryMessage, isPreflightRuntimeUnchanged, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, preparePreflightRuntime, resolvePreflightCommand, type PreflightRuntime, type PreflightRuntimeDeployment, type PreflightRuntimeReport } from './preflight-runtime-install.ts';
 import { HOST_CAPABILITIES, HOST_MODEL_PRESETS, type HostRolePreset } from './host-registry.ts';
 import {
+  askModuleSelection,
   assertRemovedModuleFilesMatch,
   defaultModuleSelection,
   diffModuleSelections,
@@ -70,6 +71,8 @@ export interface AntigravityAdapterInstallOptions {
   hasPendingSharedLocations?: boolean | undefined;
   /** Selected installation modules (BH-080 / #282). Defaults to `standard` when omitted. */
   modules?: InstallModuleSelection | undefined;
+  /** When true, `--preset custom` without `--modules` prompts after receipt discovery (R3). */
+  deferCustomModulePrompt?: boolean | undefined;
   onBeforeApply?: (() => void) | undefined;
   onConfirmed?: (() => boolean | void) | undefined;
   ask: Ask;
@@ -509,7 +512,10 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   const previousModules: InstallModuleSelection = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.modules
     ? snapshot.head.receipt.modules
     : defaultModuleSelection();
-  const effectiveModules: InstallModuleSelection = options.modules ?? previousModules;
+  const effectiveModules: InstallModuleSelection = options.deferCustomModulePrompt
+    ? await askModuleSelection(ask, previousModules, msg => output(msg))
+    : (options.modules ?? previousModules);
+  const selectionChanged = JSON.stringify(previousModules) !== JSON.stringify(effectiveModules);
   const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
   const canonicalPath = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
   const removalPlan = planRemovedModuleFiles(priorManagedFiles, moduleDiff.removed, {
@@ -647,8 +653,12 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   if (preferencePlan.writes.length) preferencePlan.writes.forEach(file => output(`  ${file.path} (${file.currentContent === undefined ? 'new' : 'update'}${file.currentContent === undefined ? '' : `; private before-state backup under ${backupParent}`})`));
   else output('  None (preferences already match).');
 
-  const exclude = gitModuleEnabled ? previewGitExclude(scope === 'project' ? project : undefined, 'antigravity', output) : undefined;
-  const canonicalHook = scope === 'project' && gitModuleEnabled ? await promptCanonicalHook(project, 'antigravity', ask, output) : undefined;
+  const exclude = gitModuleEnabled
+    ? previewGitExclude(scope === 'project' ? project : undefined, 'antigravity', output)
+    : (scope === 'project' && moduleDiff.removed.includes('git') ? previewGitExclude(project, 'antigravity', output, { remove: true }) : undefined);
+  const canonicalHook = scope === 'project' && gitModuleEnabled
+    ? await promptCanonicalHook(project, 'antigravity', ask, output)
+    : (scope === 'project' && moduleDiff.removed.includes('git') ? previewCanonicalHookRemoval(project, 'antigravity', output) : undefined);
   if (scope === 'project') {
     output('Note (project scope): generated .agents/agents/ files embed an absolute path under your home directory for the installed preflight runtime, which is machine-specific if committed for teammates or CI (ADR-014).');
   }
@@ -717,7 +727,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   }
 
   const configChanged = targetFinal !== (targetInitial ?? '');
-  const hasWrites = selectedFilesToWrite.length > 0 || preferencePlan.writes.length > 0 || selectedSkills.size > 0 || runtimeChanged;
+  const hasWrites = selectedFilesToWrite.length > 0 || preferencePlan.writes.length > 0 || selectedSkills.size > 0 || runtimeChanged || removalPlan.toRemove.length > 0 || selectionChanged;
 
   if (!hasWrites && !configChanged) {
     output('Configuration and artifacts already match; no files, backups, or receipts were modified.');

@@ -337,25 +337,33 @@ export function gateTextForModules(
     if (line.includes(absentNoticePrefix)) return line;
     const anyLineMatch = patterns.some(({ regex }) => regex.test(line));
     if (!anyLineMatch) return line;
-    // Split multi-sentence lines so unrelated instructions on the same line survive gating (N2).
+    // Split multi-sentence lines and semicolon-separated independent clauses so unrelated rules survive gating (N2, R2).
     const sentences = line.split(/(?<=[.!?])\s+/);
+    const gateClauses = (segment: string): string => {
+      const clauses = segment.split(/;\s+/);
+      if (clauses.length > 1) {
+        return clauses.map(clause => {
+          const matched = new Set<InstallModuleId>();
+          for (const { id, regex } of patterns) {
+            if (regex.test(clause)) matched.add(id);
+          }
+          if (matched.size === 0) return clause;
+          const ordered = installModuleIds.filter(id => matched.has(id));
+          return `_(${absentNoticePrefix} ${ordered.map(id => `\`${id}\``).join(', ')} not installed; corresponding action is unavailable in this configuration.)_`;
+        }).join('; ');
+      }
+      const matched = new Set<InstallModuleId>();
+      for (const { id, regex } of patterns) {
+        if (regex.test(segment)) matched.add(id);
+      }
+      if (matched.size === 0) return segment;
+      const ordered = installModuleIds.filter(id => matched.has(id));
+      return `_(${absentNoticePrefix} ${ordered.map(id => `\`${id}\``).join(', ')} not installed; corresponding action is unavailable in this configuration.)_`;
+    };
     if (sentences.length > 1) {
-      return sentences.map(sentence => {
-        const matched = new Set<InstallModuleId>();
-        for (const { id, regex } of patterns) {
-          if (regex.test(sentence)) matched.add(id);
-        }
-        if (matched.size === 0) return sentence;
-        const ordered = installModuleIds.filter(id => matched.has(id));
-        return `_(${absentNoticePrefix} ${ordered.map(id => `\`${id}\``).join(', ')} not installed; corresponding action is unavailable in this configuration.)_`;
-      }).join(' ');
+      return sentences.map(gateClauses).join(' ');
     }
-    const matched = new Set<InstallModuleId>();
-    for (const { id, regex } of patterns) {
-      if (regex.test(line)) matched.add(id);
-    }
-    const ordered = installModuleIds.filter(id => matched.has(id));
-    return `_(${absentNoticePrefix} ${ordered.map(id => `\`${id}\``).join(', ')} not installed; corresponding action is unavailable in this configuration.)_`;
+    return gateClauses(line);
   });
 
   const header = [
@@ -461,8 +469,11 @@ export function planRemovedModuleFiles(
   const keptCustomized: string[] = [];
   if (removedKinds.size === 0) return { toRemove, keptCustomized };
 
+const codexLegacyWorkflowPattern = /[/\\]\.agents[/\\]skills[/\\](?:start-issue|review-pr|address-pr-feedback|report-defect|assess-debt|grill-me|document-agents|pr-merged)[/\\]SKILL\.md$/i;
+
   for (const ev of existingManagedFiles) {
-    if (!removedKinds.has(ev.kind) || 'absent' in ev.after) continue;
+    const isLegacyCodexWorkflow = removedModules.includes('workflows') && ev.kind === 'skills' && codexLegacyWorkflowPattern.test(ev.path);
+    if ((!removedKinds.has(ev.kind) && !isLegacyCodexWorkflow) || 'absent' in ev.after) continue;
     fs.assertSafePath(ev.path);
     if (!fs.exists(ev.path)) continue;
     const disk = fs.read(ev.path);
@@ -472,7 +483,7 @@ export function planRemovedModuleFiles(
         ? disk.toString('utf8') === ev.after.content
         : ev.after.digest !== undefined && fs.sha256(disk) === ev.after.digest;
     if (matches) {
-      toRemove.push({ path: ev.path, kind: ev.kind as ModuleRemovalCandidate['kind'], expected: disk });
+      toRemove.push({ path: ev.path, kind: (isLegacyCodexWorkflow ? 'commands' : ev.kind) as ModuleRemovalCandidate['kind'], expected: disk });
     } else {
       keptCustomized.push(ev.path);
     }

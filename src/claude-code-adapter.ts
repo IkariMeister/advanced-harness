@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
 import type { HarnessVersionStamp, V2Receipt } from './receipt-lineage.ts';
 import {
+  askModuleSelection,
   assertRemovedModuleFilesMatch,
   defaultModuleSelection,
   diffModuleSelections,
@@ -17,7 +18,7 @@ import { settingsStateText, type ClaudeSettingsOwnership } from './claude-settin
 import { formatVersionStamp } from './harness-version.ts';
 import { assertSafeFilesystemPath } from './installation-receipt.ts';
 import { finishGitExclude, previewGitExclude } from './git-exclude.ts';
-import { finishCanonicalHook, promptCanonicalHook } from './canonical-git-hook.ts';
+import { finishCanonicalHook, previewCanonicalHookRemoval, promptCanonicalHook } from './canonical-git-hook.ts';
 import {
   createSuccessorReceipt,
   discoverReceiptChain,
@@ -98,6 +99,8 @@ export interface ClaudeCodeInstallOptions {
   hasPendingSharedLocations?: boolean | undefined;
   /** Selected installation modules (BH-080 / #282). Defaults to `standard` when omitted. */
   modules?: InstallModuleSelection | undefined;
+  /** When true, `--preset custom` without `--modules` prompts after receipt discovery (R3). */
+  deferCustomModulePrompt?: boolean | undefined;
   onBeforeApply?: (() => void) | undefined;
   onConfirmed?: (() => boolean | void) | undefined;
   ask: Ask;
@@ -472,7 +475,10 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const previousModules: InstallModuleSelection = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.modules
     ? snapshot.head.receipt.modules
     : defaultModuleSelection();
-  const effectiveModules: InstallModuleSelection = options.modules ?? previousModules;
+  const effectiveModules: InstallModuleSelection = options.deferCustomModulePrompt
+    ? await askModuleSelection(ask, previousModules, msg => output(msg))
+    : (options.modules ?? previousModules);
+  const selectionChanged = JSON.stringify(previousModules) !== JSON.stringify(effectiveModules);
   const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
   const removalPlan = planRemovedModuleFiles(priorManagedFiles, moduleDiff.removed, {
     assertSafePath: p => { assertSafeFilesystemPath(p, 'file'); },
@@ -629,9 +635,13 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const ownershipRecordNeeded = settingsPrior.kind === 'migrate'
     || (snapshot.head !== undefined && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.claudeSettingsRestored === true);
   // A user-level install has no project whose Git exclude could hold harness scratch state.
-  const exclude = scope === 'project' && gitModuleEnabled ? previewGitExclude(project, 'claude-code', output) : undefined;
-  const canonicalHook = scope === 'project' && gitModuleEnabled ? await promptCanonicalHook(project, 'claude-code', ask, output) : undefined;
-  const filesChanged = selectedFilesToWrite.length > 0 || configChanged || selectedSkills.size > 0 || runtimeChanged || ownershipRecordNeeded;
+  const exclude = scope === 'project' && gitModuleEnabled
+    ? previewGitExclude(project, 'claude-code', output)
+    : (scope === 'project' && moduleDiff.removed.includes('git') ? previewGitExclude(project, 'claude-code', output, { remove: true }) : undefined);
+  const canonicalHook = scope === 'project' && gitModuleEnabled
+    ? await promptCanonicalHook(project, 'claude-code', ask, output)
+    : (scope === 'project' && moduleDiff.removed.includes('git') ? previewCanonicalHookRemoval(project, 'claude-code', output) : undefined);
+  const filesChanged = selectedFilesToWrite.length > 0 || configChanged || selectedSkills.size > 0 || runtimeChanged || ownershipRecordNeeded || removalPlan.toRemove.length > 0 || selectionChanged;
   if (!filesChanged && exclude?.status !== 'change' && canonicalHook?.status !== 'change' && !options.hasPendingSharedLocations) {
     output('No selected file needs changes; no files, backups, or receipts were modified.');
     return 0;

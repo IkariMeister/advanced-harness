@@ -156,6 +156,11 @@ test('gateTextForModules preserves standard output verbatim and gates absent mod
   assert.ok(noPreflightRoles.external.instructions.includes('Inspect uncertain writes read-only; never retry automatically.'));
   assert.ok(noPreflightRoles.external.instructions.includes('Final human publication approval remains separate.'));
 
+  // Regression test (R2): Operator's AGENTS.md diff-approval clause survives when memory is omitted
+  const noMemory = { preset: 'custom' as const, modules: ['git'] as ('git')[] };
+  const noMemoryRoles = loadRoleDefinitions(agentsDir, undefined, noMemory);
+  assert.ok(noMemoryRoles.operator.instructions.includes('ask Lead for approval of any AGENTS.md diff before publication.'));
+
   // Regression test (N4): all 8 commands compile and pass post-gating placeholder check with workflows enabled and skills omitted
   const workflowsNoSkills = { preset: 'custom' as const, modules: ['memory', 'git', 'preflight', 'workflows'] as ('memory' | 'git' | 'preflight' | 'workflows')[] };
   const compiledNoSkills = loadWorkflowCommands(commandsDir, workflowsNoSkills);
@@ -251,4 +256,32 @@ test('planRemovedModuleFiles keeps customized files and assertRemovedModuleFiles
     }),
     /changed after preview/
   );
+});
+
+test('planRemovedModuleFiles removes legacy Codex workflow SKILL.md entries recorded as skills and keeps customized ones (R6)', () => {
+  const ownedPath = '/home/user/.agents/skills/start-issue/SKILL.md';
+  const customPath = '/home/user/.agents/skills/review-pr/SKILL.md';
+  const procPath = '/home/user/.agents/skills/harness-procedure-unit-tests/SKILL.md';
+  const files = new Map<string, Buffer>([
+    [ownedPath, Buffer.from('owned-workflow')],
+    [customPath, Buffer.from('customized-workflow')],
+    [procPath, Buffer.from('procedure-skill')],
+  ]);
+  const plan = planRemovedModuleFiles(
+    [
+      { path: ownedPath, kind: 'skills', after: { content: 'owned-workflow' } },
+      { path: customPath, kind: 'skills', after: { content: 'owned-workflow' } },
+      { path: procPath, kind: 'skills', after: { content: 'procedure-skill' } },
+    ],
+    ['workflows'],
+    {
+      assertSafePath: () => {},
+      exists: p => files.has(p),
+      read: p => files.get(p)!,
+      sha256: b => b.toString('hex'),
+    }
+  );
+  assert.deepEqual(plan.toRemove.map(i => i.path), [ownedPath]);
+  assert.equal(plan.toRemove[0]!.kind, 'commands');
+  assert.deepEqual(plan.keptCustomized, [customPath]);
 });

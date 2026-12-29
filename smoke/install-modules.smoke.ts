@@ -264,3 +264,68 @@ test('smoke: OpenCode standard -> minimal update cancels cleanly, removes owned 
     assert.ok(ownedEvidence && 'absent' in ownedEvidence.after);
   });
 });
+
+test('smoke: Claude Code, Antigravity, and Codex standard -> minimal transitions agree on disk and receipt (R4)', async () => {
+  const { discoverReceiptChain, isLineageReceipt } = await import('../src/receipt-lineage.ts');
+
+  // Claude Code (project)
+  await withTempWorkspace(async ({ home, project, recovery }) => {
+    const ccAsk = async (q: string) => {
+      if (/MCP server/i.test(q)) return 'none';
+      if (/Type yes to install/i.test(q)) return 'yes';
+      return '';
+    };
+    const c1 = await runInstallerFlow({ host: 'claude-code', scope: 'project', project, preset: 'standard' }, { ask: ccAsk, output: () => {}, error: () => {}, home, recoveryDirectory: recovery, cwd: project });
+    assert.equal(c1, 0);
+    const cmdFile = join(project, '.claude', 'commands', 'grill-me.md');
+    assert.equal(existsSync(cmdFile), true);
+
+    const c2 = await runUpdateFlow({ host: 'claude-code', scope: 'project', project, preset: 'minimal' }, { ask: ccAsk, output: () => {}, error: () => {}, home, recoveryDirectory: recovery, cwd: project });
+    assert.equal(c2, 0);
+    assert.equal(existsSync(cmdFile), false);
+    const chain = discoverReceiptChain(recovery, join(project, '.claude', 'settings.json'), 'claude-code');
+    assert.ok(chain.head && isLineageReceipt(chain.head.receipt));
+    assert.deepEqual(chain.head.receipt.modules, { preset: 'minimal', modules: ['skills'] });
+  });
+
+  // Antigravity (project)
+  await withTempWorkspace(async ({ home, project, recovery }) => {
+    const agAsk = async (q: string) => (/Type yes to install/i.test(q) ? 'yes' : '');
+    const a1 = await runInstallerFlow({ host: 'antigravity', scope: 'project', project, preset: 'standard' }, { ask: agAsk, output: () => {}, error: () => {}, home, recoveryDirectory: recovery, cwd: project });
+    assert.equal(a1, 0);
+    const skillCmd = join(project, '.agents', 'skills', 'grill-me', 'SKILL.md');
+    assert.equal(existsSync(skillCmd), true);
+
+    const a2 = await runUpdateFlow({ host: 'antigravity', scope: 'project', project, preset: 'minimal' }, { ask: agAsk, output: () => {}, error: () => {}, home, recoveryDirectory: recovery, cwd: project });
+    assert.equal(a2, 0);
+    assert.equal(existsSync(skillCmd), false);
+    const chain = discoverReceiptChain(recovery, join(project, '.agents', 'hooks.json'), 'antigravity');
+    assert.ok(chain.head && isLineageReceipt(chain.head.receipt));
+    assert.deepEqual(chain.head.receipt.modules, { preset: 'minimal', modules: ['skills'] });
+  });
+
+  // Codex (global)
+  await withTempWorkspace(async ({ home, project, recovery }) => {
+    const { installCodex } = await import('../src/codex-adapter.ts');
+    const { readSourceVersion, toVersionStamp } = await import('../src/harness-version.ts');
+    const stamp = toVersionStamp(readSourceVersion(process.cwd()));
+    const cxAsk = async (q: string) => {
+      if (/MCP server/i.test(q)) return '-';
+      if (/model ID/i.test(q)) return 'gpt-5';
+      if (/reasoning effort/i.test(q)) return 'medium';
+      if (/Type install/i.test(q)) return 'install';
+      return '';
+    };
+    const x1 = await installCodex({ scope: 'global', home, recoveryDirectory: recovery, mode: 'role-processes', operation: 'install', harnessVersion: stamp, modules: { preset: 'standard', modules: ['memory', 'git', 'preflight', 'skills', 'workflows'] }, ask: cxAsk, output: () => {}, error: () => {} });
+    assert.equal(x1, 0);
+    const cxCmd = join(home, '.agents', 'skills', 'grill-me', 'SKILL.md');
+    assert.equal(existsSync(cxCmd), true);
+
+    const x2 = await installCodex({ scope: 'global', home, recoveryDirectory: recovery, mode: 'role-processes', operation: 'update', harnessVersion: stamp, modules: { preset: 'minimal', modules: ['skills'] }, ask: cxAsk, output: () => {}, error: () => {} });
+    assert.equal(x2, 0);
+    assert.equal(existsSync(cxCmd), false);
+    const chain = discoverReceiptChain(recovery, join(home, '.codex', '.advanced-harness-state.json'), 'codex');
+    assert.ok(chain.head && isLineageReceipt(chain.head.receipt));
+    assert.deepEqual(chain.head.receipt.modules, { preset: 'minimal', modules: ['skills'] });
+  });
+});
