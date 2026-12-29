@@ -4,7 +4,8 @@
 // prior home. No real Codex binary is started (the live catalog prompt is answered "no").
 import { after, before, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createSandbox, realHomeFingerprintOf, tree, type Sandbox } from './support/sandbox.ts';
 import { ask, codexInstall, roles } from './support/steps.ts';
@@ -79,6 +80,26 @@ describe('SMK-CX Codex global role-process lifecycle (non-TTY piped answers)', (
     const result = await box.run('diagnose-native-harness.ts', ['--host', 'codex', '--project', empty]);
     assert.equal(result.code, 0, result.transcript);
     assert.match(result.stdout, /Role-process mode/);
+  });
+
+  // The installed launcher, with a stub Codex that refuses the MCP listing the way a sandbox without host permission does (#340).
+  // The stub is a POSIX shell script; Windows has no portable executable stub without a shell, so this case is skipped there.
+  it('CX-09 a host-permission refusal from Codex is reported clearly and starts no role', { skip: process.platform === 'win32' && 'POSIX shell stub; the classification unit tests do not depend on the platform' }, () => {
+    const stubDirectory = join(box.root, 'codex-stub');
+    mkdirSync(stubDirectory, { recursive: true });
+    const stub = join(stubDirectory, 'codex');
+    writeFileSync(stub, '#!/bin/sh\necho "failed to initialize in-process app-server client: Operation not permitted (os error 1)" >&2\nexit 1\n');
+    chmodSync(stub, 0o755);
+    // The sandbox env inherits the developer's shell; the markers are removed so the message is the one this case expects.
+    const env = Object.fromEntries(Object.entries(box.env).filter(([key]) => !/^CODEX_SANDBOX/.test(key)));
+    const launch = spawnSync(process.execPath, [join(codexHome(), 'advanced-harness', 'codex-role.mjs'), 'researcher', '--cd', box.project, '--task', 'Check the status'], {
+      cwd: box.project, env: { ...env, CODEX_HOME: codexHome(), CODEX_BIN: stub }, encoding: 'utf8', windowsHide: true, timeout: 60000,
+    });
+    assert.equal(launch.status, 2, launch.stderr);
+    assert.match(launch.stderr, /Codex could not list the MCP servers for role researcher; no role was launched\. Codex said: failed to initialize in-process app-server client: Operation not permitted \(os error 1\)\. The launcher MAY be running inside a sandbox/);
+    assert.doesNotMatch(launch.stderr, /Sandbox marker observed:/, 'the markers were removed from the env, so no marker note is printed');
+    assert.equal(launch.stdout, '', 'no status report is printed for a launch that never started');
+    assert.equal(existsSync(join(codexHome(), 'advanced-harness', 'role-threads')), false, 'no thread binding is written');
   });
 
   it('CX-06 uninstall restores the prior home, including config.toml byte for byte', async () => {
