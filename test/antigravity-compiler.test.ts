@@ -112,7 +112,7 @@ test('compileAntigravitySubagents emits deterministic YAML frontmatter files for
     },
     external: {
       title: 'Harness Remote & Service Integrator',
-      body: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source. Before pushing or opening a PR, require Operator\'s preflight handoff and Lead\'s explicit final human publication approval; stop and report to Lead if either is missing, incomplete, or uncertain. Preflight command: `npm run harness:preflight --`.',
+      body: 'Exclusively owns MCP tools, remote Git pushing, and GitHub CLI operations. Does not merge PRs or edit application source. Do not push or open/update a PR until Lead supplies the human\'s explicit final approval of the current implementation and Operator\'s preflight handoff for that state. Stop and report to Lead if evidence is missing, malformed, inconsistent, stale, blocked, or inconclusive, unless a human exception quotes the current evidence and waived checks. Preflight command: `npm run harness:preflight --`.',
     },
     researcher: {
       title: 'Codebase Researcher',
@@ -215,7 +215,11 @@ test('compileLeadOrchestrationRule generates slim rule referencing declarative s
   );
   assert.match(
     rule.content,
-    /Lead must not delegate `git push` or `gh pr create` to `External` before `Reviewer` \(and applicable `QA`\) have reported findings and the human has explicitly approved publication/
+    /Lead must not delegate pushing, or creating or updating a PR by any route \(including MCP\), to `External` before `Reviewer` \(and applicable `QA`\) have reported findings and the human has explicitly approved publication/
+  );
+  assert.match(
+    rule.content,
+    /Any later change invalidates the handoff and approval\. Missing, malformed, inconsistent, stale, blocked, or inconclusive evidence stops publication unless the human gives a quoted, scoped exception; waived is not passed\./
   );
   assert.match(rule.content, /advisory workflow guidance, not an independently enforced security gate/i);
 
