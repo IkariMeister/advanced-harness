@@ -106,8 +106,11 @@ async function assertLocalKnowledgeIsClean(repoRoot: string, expectedFiles: Set<
 
   const expectedDirs = new Set<string>();
   for (const file of expectedFiles) {
-    const dir = posixPath.dirname(file);
-    if (dir !== "knowledge") expectedDirs.add(dir);
+    let dir = posixPath.dirname(file);
+    while (dir !== "knowledge" && dir !== "." && dir !== "/") {
+      expectedDirs.add(dir);
+      dir = posixPath.dirname(dir);
+    }
   }
 
   async function walk(dir: string): Promise<void> {
