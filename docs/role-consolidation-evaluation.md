@@ -48,6 +48,8 @@ All ten BH-051 / [ADR-002](adr/0002-consolidate-agent-responsibilities.md#evalua
 
 **Strict non-observed rule:** In `#225` `result.schema.json`, numeric metric properties are required integers, so the `#226` runner records `0` for `humanInterventions`, `permissionAmbiguities`, `reviewDetectedDefects`, and `escapedDefects` (and zeroes all metrics for `skipped`, `inconclusive`, and `infrastructure_error` outcomes). Consumers and `#227` comparators **must** read `metricObservation.notObserved` and `result.reason` (`metrics not observed`) and must never treat unmeasured zeros as measured zeroes.
 
+**Optional `skillResolution` telemetry:** `result.metrics.skillResolution` is an optional companion to `skillsInvoked` that records per-status counts (`loaded`, `fallback`, `unavailable`, `not-applicable`) and structured entries (`skillId`, `status`, optional `role`) without free-text reasons. It is omitted when not observed (including by deterministic `metricsFromJourneyRecord` and the committed eight-role baseline) and is excluded from `CORE_METRIC_NAMES` so absent telemetry reports `not-observed` rather than `0` and never alters comparison verdicts.
+
 ## 4. Two-Part Evaluation Protocol
 
 ### Part A — Deterministic Protocol (`#62` and `#226`)

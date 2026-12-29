@@ -473,3 +473,215 @@ test('CLI scripts/compare-eval-runs.ts: --help and all error paths assert exit c
     rmSync(badDir, { recursive: true, force: true });
   }
 });
+
+test('compareRunRecords: skillResolution reports not-observed, mixed unobserved, and observed deltas without altering verdict (#296)', () => {
+  const baseline = loadBaseline();
+  const baseVsBase = compareRunRecords(baseline, cloneRecord(baseline));
+  assert.equal(baseVsBase.verdict, 'neutral');
+  assert.equal(baseVsBase.compatible, true);
+  for (const status of ['loaded', 'fallback', 'unavailable', 'not-applicable'] as const) {
+    assert.deepEqual(baseVsBase.metrics.skillResolution[status], {
+      baseline: 'not-observed',
+      candidate: 'not-observed',
+      delta: 'unknown',
+    });
+  }
+  assert.ok(baseVsBase.unknownValues.includes('baseline.metrics.skillResolution (not-observed)'));
+  assert.ok(baseVsBase.unknownValues.includes('candidate.metrics.skillResolution (not-observed)'));
+
+  const executedResults = baseline.results.filter((r) => r.outcome === 'pass' || r.outcome === 'fail');
+  assert.ok(executedResults.length >= 2, 'baseline has multiple executed scenarios');
+
+  // Mixed observed/unobserved comparable scenarios on candidate must report 'not-observed' (never silent 0)
+  const observedBase = cloneRecord(baseline);
+  for (const r of observedBase.results) {
+    if (r.outcome === 'pass' || r.outcome === 'fail') {
+      r.metrics.skillResolution = {
+        counts: { loaded: 1, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+        entries: [{ skillId: 'harness-procedure-unit-tests', status: 'loaded', role: 'implementer' }],
+      };
+    }
+  }
+  const mixedCand = cloneRecord(observedBase);
+  mixedCand.recordId = 'cand-mixed-sr';
+  mixedCand.recordKind = 'candidate';
+  mixedCand.baselineRef = observedBase.recordId;
+  const firstExecuted = mixedCand.results.find((r) => r.outcome === 'pass' || r.outcome === 'fail')!;
+  delete firstExecuted.metrics.skillResolution;
+
+  const mixedComp = compareRunRecords(observedBase, mixedCand);
+  assert.equal(mixedComp.verdict, 'neutral');
+  assert.equal(mixedComp.metrics.skillResolution.loaded.baseline, executedResults.length);
+  assert.equal(mixedComp.metrics.skillResolution.loaded.candidate, 'not-observed');
+  assert.equal(mixedComp.metrics.skillResolution.loaded.delta, 'unknown');
+  assert.ok(!mixedComp.unknownValues.includes('baseline.metrics.skillResolution (not-observed)'));
+  assert.ok(mixedComp.unknownValues.includes('candidate.metrics.skillResolution (not-observed)'));
+
+  // Both sides observed: exact per-status deltas in JSON and Markdown summary, verdict unchanged
+  const observedCand = cloneRecord(observedBase);
+  observedCand.recordId = 'cand-observed-sr';
+  observedCand.recordKind = 'candidate';
+  observedCand.baselineRef = observedBase.recordId;
+  const candFirst = observedCand.results.find((r) => r.outcome === 'pass' || r.outcome === 'fail')!;
+  candFirst.metrics.skillResolution = {
+    counts: { loaded: 2, fallback: 1, unavailable: 1, 'not-applicable': 1 },
+    entries: [
+      { skillId: 'harness-procedure-unit-tests', status: 'loaded', role: 'implementer' },
+      { skillId: 'harness-procedure-documentation-review', status: 'loaded', role: 'reviewer' },
+      { skillId: 'harness-procedure-static-analysis', status: 'fallback', role: 'qa' },
+      { skillId: 'harness-procedure-adr-authoring', status: 'unavailable', role: 'planner' },
+      { skillId: 'none', status: 'not-applicable', role: 'researcher' },
+    ],
+  };
+
+  const fullComp = compareRunRecords(observedBase, observedCand);
+  assert.equal(fullComp.verdict, 'neutral');
+  assert.equal(fullComp.compatible, true);
+  assert.deepEqual(fullComp.metrics.skillResolution.loaded, {
+    baseline: executedResults.length,
+    candidate: executedResults.length + 1,
+    delta: 1,
+  });
+  assert.deepEqual(fullComp.metrics.skillResolution.fallback, { baseline: 0, candidate: 1, delta: 1 });
+  assert.deepEqual(fullComp.metrics.skillResolution.unavailable, { baseline: 0, candidate: 1, delta: 1 });
+  assert.deepEqual(fullComp.metrics.skillResolution['not-applicable'], { baseline: 0, candidate: 1, delta: 1 });
+  assert.ok(!fullComp.unknownValues.some((u) => u.includes('metrics.skillResolution')));
+
+  const summary = formatComparisonSummary(fullComp);
+  assert.match(
+    summary,
+    new RegExp(
+      `- \\*\\*Skill resolution:\\*\\* loaded=${executedResults.length}->${executedResults.length + 1} \\(delta: 1\\), fallback=0->1 \\(delta: 1\\), unavailable=0->1 \\(delta: 1\\), not-applicable=0->1 \\(delta: 1\\)`,
+    ),
+  );
+
+  // CLI --format both end-to-end with observed skillResolution files
+  const tmpDir = mkdtempSync(join(tmpdir(), 'eval-compare-sr-'));
+  try {
+    const bFile = join(tmpDir, 'base.json');
+    const cFile = join(tmpDir, 'cand.json');
+    writeFileSync(bFile, JSON.stringify(observedBase));
+    writeFileSync(cFile, JSON.stringify(observedCand));
+    const cliRes = spawnSync(
+      process.execPath,
+      [SCRIPT_PATH, bFile, cFile, '--format', 'both', '--fail-on-regression'],
+      { encoding: 'utf8' },
+    );
+    assert.equal(cliRes.status, 0, cliRes.stderr);
+    assert.match(cliRes.stdout, /\*\*Skill resolution:\*\*/);
+    assert.match(cliRes.stdout, /"skillResolution":/);
+    assert.match(cliRes.stdout, /"verdict": "neutral"/);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('compareRunRecords: skillResolution handles zero comparable, all-skipped comparable, and mixed skipped+executed scenarios (REV-296-02)', () => {
+  const keepOnlyScenarios = (record: EvalRunRecord, ids: string[]): EvalRunRecord => {
+    const out = cloneRecord(record);
+    const idSet = new Set(ids);
+    out.results = out.results.filter((r) => idSet.has(r.scenarioId));
+    out.runManifest.scenarioIds = out.runManifest.scenarioIds.filter((id) => idSet.has(id));
+    out.repeatability.scenarioSummaries = out.repeatability.scenarioSummaries.filter((s) =>
+      idSet.has(s.scenarioId),
+    );
+    out.repeatability.totalScenarios = out.repeatability.scenarioSummaries.length;
+    out.repeatability.executedScenarios = out.repeatability.scenarioSummaries.filter((s) =>
+      s.outcomes.some((o) => o !== 'skipped'),
+    ).length;
+    return out;
+  };
+
+  const baseline = loadBaseline();
+  const executedIds = baseline.results
+    .filter((r) => r.outcome === 'pass' || r.outcome === 'fail')
+    .map((r) => r.scenarioId);
+  const skippedIds = baseline.results
+    .filter((r) => r.outcome === 'skipped')
+    .map((r) => r.scenarioId);
+  assert.ok(executedIds.length >= 2);
+  assert.ok(skippedIds.length >= 1);
+
+  // Edge A: comparableCount === 0, baseline has skillResolution on a non-comparable scenario, candidate lacks it
+  const baseOnlyA = keepOnlyScenarios(baseline, [executedIds[0]!]);
+  baseOnlyA.results[0]!.metrics.skillResolution = {
+    counts: { loaded: 1, fallback: 0, unavailable: 0, 'not-applicable': 0 },
+    entries: [{ skillId: 'harness-procedure-unit-tests', status: 'loaded', role: 'implementer' }],
+  };
+  const candOnlyB = keepOnlyScenarios(baseline, [executedIds[1]!]);
+  candOnlyB.recordId = 'cand-edge-a';
+  candOnlyB.recordKind = 'candidate';
+  candOnlyB.baselineRef = baseOnlyA.recordId;
+
+  const edgeA = compareRunRecords(baseOnlyA, candOnlyB);
+  assert.equal(edgeA.verdict, 'inconclusive');
+  assert.equal(edgeA.compatible, false);
+  for (const status of ['loaded', 'fallback', 'unavailable', 'not-applicable'] as const) {
+    assert.deepEqual(edgeA.metrics.skillResolution[status], {
+      baseline: 'unknown',
+      candidate: 'not-observed',
+      delta: 'unknown',
+    });
+  }
+  assert.ok(edgeA.unknownValues.includes('baseline.metrics.skillResolution (unknown)'));
+  assert.ok(edgeA.unknownValues.includes('candidate.metrics.skillResolution (not-observed)'));
+
+  // Edge B: comparableCount > 0, all comparable scenarios skipped
+  const allSkippedBase = keepOnlyScenarios(baseline, [skippedIds[0]!]);
+  allSkippedBase.metricObservation = {
+    observed: [],
+    notObserved: [...allSkippedBase.metricObservation.observed, ...allSkippedBase.metricObservation.notObserved],
+  };
+  const allSkippedCand = cloneRecord(allSkippedBase);
+  allSkippedCand.recordId = 'cand-edge-b';
+  allSkippedCand.recordKind = 'candidate';
+  allSkippedCand.baselineRef = allSkippedBase.recordId;
+
+  const edgeB = compareRunRecords(allSkippedBase, allSkippedCand);
+  assert.equal(edgeB.verdict, 'inconclusive');
+  assert.equal(edgeB.compatible, false);
+  for (const status of ['loaded', 'fallback', 'unavailable', 'not-applicable'] as const) {
+    assert.deepEqual(edgeB.metrics.skillResolution[status], {
+      baseline: 'not-observed',
+      candidate: 'not-observed',
+      delta: 'unknown',
+    });
+  }
+  assert.ok(edgeB.unknownValues.includes('baseline.metrics.skillResolution (not-observed)'));
+  assert.ok(edgeB.unknownValues.includes('candidate.metrics.skillResolution (not-observed)'));
+
+  // Edge C: 1 skipped + 1 executed comparable scenario, both sides with skillResolution on the executed scenario
+  const mixedBase = keepOnlyScenarios(baseline, [executedIds[0]!, skippedIds[0]!]);
+  const execBase = mixedBase.results.find((r) => r.scenarioId === executedIds[0]!)!;
+  execBase.metrics.skillResolution = {
+    counts: { loaded: 2, fallback: 0, unavailable: 1, 'not-applicable': 0 },
+    entries: [
+      { skillId: 'harness-procedure-unit-tests', status: 'loaded', role: 'implementer' },
+      { skillId: 'harness-procedure-documentation-review', status: 'loaded', role: 'reviewer' },
+      { skillId: 'harness-procedure-static-analysis', status: 'unavailable', role: 'qa' },
+    ],
+  };
+  const mixedCand = cloneRecord(mixedBase);
+  mixedCand.recordId = 'cand-edge-c';
+  mixedCand.recordKind = 'candidate';
+  mixedCand.baselineRef = mixedBase.recordId;
+  const execCand = mixedCand.results.find((r) => r.scenarioId === executedIds[0]!)!;
+  execCand.metrics.skillResolution = {
+    counts: { loaded: 3, fallback: 1, unavailable: 0, 'not-applicable': 0 },
+    entries: [
+      { skillId: 'harness-procedure-unit-tests', status: 'loaded', role: 'implementer' },
+      { skillId: 'harness-procedure-documentation-review', status: 'loaded', role: 'reviewer' },
+      { skillId: 'harness-procedure-static-analysis', status: 'loaded', role: 'qa' },
+      { skillId: 'harness-procedure-adr-authoring', status: 'fallback', role: 'planner' },
+    ],
+  };
+
+  const edgeC = compareRunRecords(mixedBase, mixedCand);
+  assert.equal(edgeC.verdict, 'neutral');
+  assert.equal(edgeC.compatible, true);
+  assert.deepEqual(edgeC.metrics.skillResolution.loaded, { baseline: 2, candidate: 3, delta: 1 });
+  assert.deepEqual(edgeC.metrics.skillResolution.fallback, { baseline: 0, candidate: 1, delta: 1 });
+  assert.deepEqual(edgeC.metrics.skillResolution.unavailable, { baseline: 1, candidate: 0, delta: -1 });
+  assert.deepEqual(edgeC.metrics.skillResolution['not-applicable'], { baseline: 0, candidate: 0, delta: 0 });
+  assert.ok(!edgeC.unknownValues.some((u) => u.includes('metrics.skillResolution')));
+});

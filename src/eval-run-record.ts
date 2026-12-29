@@ -621,10 +621,11 @@ function assertNonObservedResultHasZeroMetrics(result: EvalResult, path: string)
     m.permissionAmbiguities !== 0 ||
     m.reviewDetectedDefects !== 0 ||
     m.escapedDefects !== 0 ||
-    m.tokenCostUsd !== undefined
+    m.tokenCostUsd !== undefined ||
+    m.skillResolution !== undefined
   ) {
     throw new Error(
-      `${path} has non-decided outcome "${result.outcome}" and must record zero/empty metrics without tokenCostUsd.`,
+      `${path} has non-decided outcome "${result.outcome}" and must record zero/empty metrics without tokenCostUsd or skillResolution.`,
     );
   }
 }

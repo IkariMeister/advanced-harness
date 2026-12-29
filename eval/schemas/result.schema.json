@@ -115,7 +115,59 @@
         "permissionAmbiguities": { "type": "integer", "minimum": 0 },
         "reviewDetectedDefects": { "type": "integer", "minimum": 0 },
         "escapedDefects": { "type": "integer", "minimum": 0 },
-        "tokenCostUsd": { "type": "number", "minimum": 0 }
+        "tokenCostUsd": { "type": "number", "minimum": 0 },
+        "skillResolution": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["counts", "entries"],
+          "properties": {
+            "counts": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["loaded", "fallback", "unavailable", "not-applicable"],
+              "properties": {
+                "loaded": { "type": "integer", "minimum": 0 },
+                "fallback": { "type": "integer", "minimum": 0 },
+                "unavailable": { "type": "integer", "minimum": 0 },
+                "not-applicable": { "type": "integer", "minimum": 0 }
+              }
+            },
+            "entries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["skillId", "status"],
+                "properties": {
+                  "skillId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9._-]+$",
+                    "not": { "enum": [".", ".."] }
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": ["loaded", "fallback", "unavailable", "not-applicable"]
+                  },
+                  "role": {
+                    "type": "string",
+                    "enum": [
+                      "lead",
+                      "operator",
+                      "external",
+                      "researcher",
+                      "planner",
+                      "implementer",
+                      "reviewer",
+                      "qa",
+                      "engineer",
+                      "operations"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     }
   },
