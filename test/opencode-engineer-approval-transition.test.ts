@@ -276,6 +276,46 @@ test('a failed cp or cmp in step 11a stops before Phase-B inspection or launch a
   assert.ok(section.includes('If `cp` or `cmp` fails, stop before Phase-B inspection or launch, record the run as inconclusive, and run the step 14 cleanup (as in step 13a).'));
 });
 
+test('steps 5, 11a, and 13a run cp and cmp as one && chain and stop before inspection or launch if either fails', () => {
+  const installChain = (block: string): string => `cp "$HOME/opencode-probe/blocks/${block}.json" "$HOME/opencode-probe/xdg/config/opencode/opencode.json" && cmp "$HOME/opencode-probe/blocks/${block}.json" "$HOME/opencode-probe/xdg/config/opencode/opencode.json"`;
+  const steps = [
+    {
+      name: 'step 5',
+      start: '5. Install the pre-approval block',
+      end: '6. Inspect the effective configuration',
+      chain: installChain('pre-approval'),
+      stop: 'If `cp` or `cmp` fails, stop before inspection or launch, record the run as inconclusive, and run the step 14 cleanup.',
+    },
+    {
+      name: 'step 11a',
+      start: '    - a. Quit the TUI. Install the phase-B block',
+      end: '    - b. Repeat step 6 with the phase-B block',
+      chain: installChain('phase-b'),
+      stop: 'If `cp` or `cmp` fails, stop before Phase-B inspection or launch, record the run as inconclusive, and run the step 14 cleanup (as in step 13a).',
+    },
+    {
+      name: 'step 13a',
+      start: '    - a. Quit the TUI. Install the pre-approval block again',
+      end: '    - b. Repeat step 6 for the pre-approval block',
+      chain: installChain('pre-approval'),
+      stop: 'If `cp` or `cmp` fails, stop before inspection or launch, record the run as inconclusive, and run the step 14 cleanup.',
+    },
+  ];
+  for (const step of steps) {
+    const from = transitionDoc.indexOf(step.start);
+    const to = transitionDoc.indexOf(step.end, from + 1);
+    assert.ok(from >= 0 && to > from, `${step.name} section exists`);
+    const section = transitionDoc.slice(from, to);
+    const lines = section.split('\n').map(line => line.trim());
+    assert.ok(lines.includes(step.chain), `${step.name} has the cp && cmp chain as one command line`);
+    assert.ok(!lines.some(line => line.startsWith('cmp ')), `${step.name} has no standalone cmp line that could run after a failed cp`);
+    assert.ok(section.includes(step.stop), `${step.name} states the stop on a failed cp or cmp`);
+    const chainAt = section.indexOf(step.chain);
+    assert.ok(section.indexOf('opencode debug') > chainAt || !section.includes('opencode debug'), `${step.name} inspection follows the install check`);
+    assert.ok(section.indexOf('opencode --standalone') < 0 || section.indexOf('opencode --standalone') > chainAt, `${step.name} launch follows the install check`);
+  }
+});
+
 test('step 2 stops on an existing probe directory instead of reusing it', () => {
   // A pasted multi-line bash block does not stop at a failed line, so step 2 must be one
   // && chain whose first part is the fixture check. Every later write sits after that check.

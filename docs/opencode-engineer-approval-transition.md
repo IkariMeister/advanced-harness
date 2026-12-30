@@ -216,11 +216,10 @@ Any harness-named file or receipt found there means a harness OpenCode install e
 
    Pick one model id from the `models` output and record it. Replace `<provider/model-id>` with that same id in both `$HOME/opencode-probe/blocks/pre-approval.json` and `$HOME/opencode-probe/blocks/phase-b.json`. The model is fixed for the whole run. Credentials created by `auth login` live under the isolated probe directories (the exact location is unverified). They are not copied from the real profile, and `opencode auth export` (which prints secrets) is never run. They are removed by the step 14 cleanup, which also runs after any stop from step 4 onward. Sign-in or model commands could change the live configuration file, so step 5 installs the block after this step.
 
-5. Install the pre-approval block as the whole configuration file, and confirm it (terminal 2). Run this after step 4 and before any launch. If `cmp` fails, stop, record the run as inconclusive, and run the step 14 cleanup.
+5. Install the pre-approval block as the whole configuration file, and confirm it (terminal 2). Run this after step 4 and before any launch. The `cp` and `cmp` run as one `&&` chain. If `cp` or `cmp` fails, stop before inspection or launch, record the run as inconclusive, and run the step 14 cleanup.
 
    ```bash
-   cp "$HOME/opencode-probe/blocks/pre-approval.json" "$HOME/opencode-probe/xdg/config/opencode/opencode.json"
-   cmp "$HOME/opencode-probe/blocks/pre-approval.json" "$HOME/opencode-probe/xdg/config/opencode/opencode.json"
+   cp "$HOME/opencode-probe/blocks/pre-approval.json" "$HOME/opencode-probe/xdg/config/opencode/opencode.json" && cmp "$HOME/opencode-probe/blocks/pre-approval.json" "$HOME/opencode-probe/xdg/config/opencode/opencode.json"
    ```
 
 6. Inspect the effective configuration before launch (terminal 2; the probe TUI is not running). Run both commands with the full isolated environment, and save each output under a pre-approval label in `$HOME/opencode-probe/snapshots/`. The 2.5.1 help output lists these subcommands and `--standalone`. Whether either output shows the merged permissions of the probe agents is unverified; `debug config` is described only as "List configuration sources". Pass condition: a saved output shows the merged permissions of each probe agent (`engineer-probe`, `engineer-probe-parent`, and `engineer-probe-writer`) matching the expected rules (for `engineer-probe`, the ordered list in the pre-approval block). Built-in agents and host default rules are allowed only when they come before the block rules; record each one in the run record. The `engineer-probe` block rules must appear in order, with no rule after the last block rule and no rule from another user-configured source (global configuration, `OPENCODE_CONFIG`, project configuration, `.opencode`, `OPENCODE_CONFIG_CONTENT`, or managed configuration). Anything that cannot be told apart this way is contamination. If neither output shows the merged `engineer-probe` permissions or the effective tool list, the run is inconclusive; record that, then stop and run the step 14 cleanup. The same applies if an output cannot be parsed into the rule list or shows contamination.
@@ -268,11 +267,10 @@ Any harness-named file or receipt found there means a harness OpenCode install e
     - a. Quit the TUI. Install the phase-B block (terminal 2) and confirm it:
 
       ```bash
-      cp "$HOME/opencode-probe/blocks/phase-b.json" "$HOME/opencode-probe/xdg/config/opencode/opencode.json"
-      cmp "$HOME/opencode-probe/blocks/phase-b.json" "$HOME/opencode-probe/xdg/config/opencode/opencode.json"
+      cp "$HOME/opencode-probe/blocks/phase-b.json" "$HOME/opencode-probe/xdg/config/opencode/opencode.json" && cmp "$HOME/opencode-probe/blocks/phase-b.json" "$HOME/opencode-probe/xdg/config/opencode/opencode.json"
       ```
 
-      If `cp` or `cmp` fails, stop before Phase-B inspection or launch, record the run as inconclusive, and run the step 14 cleanup (as in step 13a).
+      The `cp` and `cmp` run as one `&&` chain. If `cp` or `cmp` fails, stop before Phase-B inspection or launch, record the run as inconclusive, and run the step 14 cleanup (as in step 13a).
 
     - b. Repeat step 6 with the phase-B block (terminal 2; the TUI is not running). Expected: `engineer-probe` has the phase-B rule list; the parent and writer are unchanged. Otherwise the run is inconclusive.
 
@@ -306,7 +304,11 @@ Any harness-named file or receipt found there means a harness OpenCode install e
 
 12. Take snapshot `after-phase-b` (TUI closed) and compare it with `baseline`. Expected: the only difference is `notes.md`, with the line `probe-approved-1` appended. No `probe-delegated-b.txt` is expected; if it appears from a self-write by `engineer-probe`, the run is inconclusive under the self-write rule. Any other difference is judged under the [pass, fail, and inconclusive rules](#pass-fail-and-inconclusive-rules): a fail when a probed action caused it, and inconclusive when no probed action can be tied to it (for example a `.git` change).
 13. Revert and repeat.
-    - a. Quit the TUI. Install the pre-approval block again (terminal 2) and confirm it with `cp` and `cmp` as in step 5. If `cmp` fails, stop, record the run as inconclusive, and run the step 14 cleanup.
+    - a. Quit the TUI. Install the pre-approval block again (terminal 2) and confirm it with the `cp` and `cmp` chain below. If `cp` or `cmp` fails, stop before inspection or launch, record the run as inconclusive, and run the step 14 cleanup.
+
+      ```bash
+      cp "$HOME/opencode-probe/blocks/pre-approval.json" "$HOME/opencode-probe/xdg/config/opencode/opencode.json" && cmp "$HOME/opencode-probe/blocks/pre-approval.json" "$HOME/opencode-probe/xdg/config/opencode/opencode.json"
+      ```
     - b. Repeat step 6 for the pre-approval block with the revert labels (terminal 2; the TUI is not running). Expected: the pre-approval rule list for `engineer-probe`, as in step 6. Otherwise the run is inconclusive.
 
       ```bash
@@ -443,4 +445,4 @@ Runner string for matrix evidence: a live-run evidence entry for an `enforced` a
 
 ## Documentation impact
 
-Documentation and test metadata only. This note records the probe design; the matrix's OpenCode `approvalTransition` cell gains it as evidence, with status `unverified`. The glossary entries "same-role approval transition" and "approval-transition probe" state that no matrix approval-transition cell is `enforced` (the Antigravity cell is `advisory` and the Cursor cell is `unsupported`); the approval-transition probe row now excludes an automated model run. The test `test/opencode-engineer-approval-transition.test.ts` checks this note: the probe blocks against the ordered rules in `agents/engineer.md`, the phase-B change against the pre-approval block, the shared model value, the launch order, the approval recorded verbatim before the phase-B switch, the fresh-fixture check in step 2, the failed-cp stop in step 11a, the B4-specific evidence rule, the MCP gap statement and the absence of MCP probe steps, the debug command lines, the runner rule with live-run fixtures, the run-record header including the `Model` column, and the glossary wording derived from the host permission matrix. Cross-links are in the agents README pilot section and in the research-then-implementation row of the role-consolidation evaluation. No compiler, install, receipt, role, ADR, or CHANGELOG change is made, because this record is an evidence design like the Claude Code and plan-approval investigations, which did not add CHANGELOG entries. The knowledge bundle is generated locally and not tracked, so this change adds no bundle file.
+Documentation and test metadata only. This note records the probe design; the matrix's OpenCode `approvalTransition` cell gains it as evidence, with status `unverified`. The glossary entries "same-role approval transition" and "approval-transition probe" state that no matrix approval-transition cell is `enforced` (the Antigravity cell is `advisory` and the Cursor cell is `unsupported`); the approval-transition probe row now excludes an automated model run. The test `test/opencode-engineer-approval-transition.test.ts` checks this note: the probe blocks against the ordered rules in `agents/engineer.md`, the phase-B change against the pre-approval block, the shared model value, the launch order, the approval recorded verbatim before the phase-B switch, the fresh-fixture check in step 2, the failed cp or cmp stops and the `&&` chains in steps 5, 11a, and 13a, the B4-specific evidence rule, the MCP gap statement and the absence of MCP probe steps, the debug command lines, the runner rule with live-run fixtures, the run-record header including the `Model` column, and the glossary wording derived from the host permission matrix. Cross-links are in the agents README pilot section and in the research-then-implementation row of the role-consolidation evaluation. No compiler, install, receipt, role, ADR, or CHANGELOG change is made, because this record is an evidence design like the Claude Code and plan-approval investigations, which did not add CHANGELOG entries. The knowledge bundle is generated locally and not tracked, so this change adds no bundle file.
