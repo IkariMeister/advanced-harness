@@ -101,6 +101,8 @@ export interface ClaudeCodeInstallOptions {
   modules?: InstallModuleSelection | undefined;
   /** When true, `--preset custom` without `--modules` prompts after receipt discovery (R3). */
   deferCustomModulePrompt?: boolean | undefined;
+  /** Called right after `effectiveModules` is resolved to prepare deferred shared locations (Q1). */
+  onModulesResolved?: ((effectiveModules: InstallModuleSelection) => Promise<boolean>) | undefined;
   onBeforeApply?: (() => void) | undefined;
   onConfirmed?: (() => boolean | void) | undefined;
   ask: Ask;
@@ -478,6 +480,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   const effectiveModules: InstallModuleSelection = options.deferCustomModulePrompt
     ? await askCustomModuleList(ask, previousModules, msg => output(msg))
     : (options.modules ?? previousModules);
+  const deferredSharedPending = options.onModulesResolved ? await options.onModulesResolved(effectiveModules) : false;
   const selectionChanged = JSON.stringify(previousModules) !== JSON.stringify(effectiveModules);
   const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
   const removalPlan = planRemovedModuleFiles(priorManagedFiles, moduleDiff.removed, {
@@ -643,7 +646,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     ? await promptCanonicalHook(project, 'claude-code', ask, output)
     : (scope === 'project' ? previewCanonicalHookRemoval(project, 'claude-code', output) : undefined);
   const filesChanged = selectedFilesToWrite.length > 0 || configChanged || selectedSkills.size > 0 || runtimeChanged || ownershipRecordNeeded || removalPlan.toRemove.length > 0 || selectionChanged;
-  if (!filesChanged && exclude?.status !== 'change' && canonicalHook?.status !== 'change' && !options.hasPendingSharedLocations) {
+  if (!filesChanged && exclude?.status !== 'change' && canonicalHook?.status !== 'change' && !options.hasPendingSharedLocations && !deferredSharedPending) {
     output('No selected file needs changes; no files, backups, or receipts were modified.');
     return 0;
   }

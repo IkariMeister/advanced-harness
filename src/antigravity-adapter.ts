@@ -73,6 +73,8 @@ export interface AntigravityAdapterInstallOptions {
   modules?: InstallModuleSelection | undefined;
   /** When true, `--preset custom` without `--modules` prompts after receipt discovery (R3). */
   deferCustomModulePrompt?: boolean | undefined;
+  /** Called right after `effectiveModules` is resolved to prepare deferred shared locations (Q1). */
+  onModulesResolved?: ((effectiveModules: InstallModuleSelection) => Promise<boolean>) | undefined;
   onBeforeApply?: (() => void) | undefined;
   onConfirmed?: (() => boolean | void) | undefined;
   ask: Ask;
@@ -515,6 +517,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   const effectiveModules: InstallModuleSelection = options.deferCustomModulePrompt
     ? await askCustomModuleList(ask, previousModules, msg => output(msg))
     : (options.modules ?? previousModules);
+  const deferredSharedPending = options.onModulesResolved ? await options.onModulesResolved(effectiveModules) : false;
   const selectionChanged = JSON.stringify(previousModules) !== JSON.stringify(effectiveModules);
   const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
   const canonicalPath = (path: string) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
@@ -730,7 +733,7 @@ export async function installAntigravity(options: AntigravityAdapterInstallOptio
   const configChanged = targetFinal !== (targetInitial ?? '');
   const hasWrites = selectedFilesToWrite.length > 0 || preferencePlan.writes.length > 0 || selectedSkills.size > 0 || runtimeChanged || removalPlan.toRemove.length > 0 || selectionChanged;
 
-  if (!hasWrites && !configChanged) {
+  if (!hasWrites && !configChanged && !deferredSharedPending) {
     output('Configuration and artifacts already match; no files, backups, or receipts were modified.');
     finishGitExclude(exclude, output, error);
     if (!finishCanonicalHook(canonicalHook, output, error)) return 1;

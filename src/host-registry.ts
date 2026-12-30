@@ -390,6 +390,8 @@ export interface HostAdapterUpdateOptions {
   modules?: InstallModuleSelection | undefined;
   /** When true, `--preset custom` without `--modules` prompts after the host discovers its receipt (R3). */
   deferCustomModulePrompt?: boolean | undefined;
+  /** Called right after the host resolves `effectiveModules` to prepare deferred shared locations (Q1). */
+  onModulesResolved?: ((effectiveModules: InstallModuleSelection) => Promise<boolean>) | undefined;
   onBeforeApply?: (() => void) | undefined;
   onConfirmed?: (() => boolean | void) | undefined;
 }
@@ -434,6 +436,7 @@ async function installClaudeCodeFromOptions(options: HostAdapterInstallOptions |
     hasPendingSharedLocations: options.hasPendingSharedLocations,
     modules: options.modules,
     ...('deferCustomModulePrompt' in options && options.deferCustomModulePrompt ? { deferCustomModulePrompt: true } : {}),
+    ...('onModulesResolved' in options && options.onModulesResolved ? { onModulesResolved: options.onModulesResolved } : {}),
     onBeforeApply: options.onBeforeApply,
     onConfirmed: options.onConfirmed,
     ask,
@@ -476,6 +479,7 @@ async function installAntigravityFromOptions(options: HostAdapterInstallOptions 
     hasPendingSharedLocations: options.hasPendingSharedLocations,
     modules: options.modules,
     ...('deferCustomModulePrompt' in options && options.deferCustomModulePrompt ? { deferCustomModulePrompt: true } : {}),
+    ...('onModulesResolved' in options && options.onModulesResolved ? { onModulesResolved: options.onModulesResolved } : {}),
     onBeforeApply: options.onBeforeApply,
     onConfirmed: options.onConfirmed,
     ask,
