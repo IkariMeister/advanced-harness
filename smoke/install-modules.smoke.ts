@@ -365,8 +365,14 @@ test('smoke: Claude Code global, Antigravity global downgrades and OpenCode mini
     assert.deepEqual(chain.head.receipt.modules, { preset: 'minimal', modules: ['skills'] });
   });
 
-  // OpenCode (project) upgrade: minimal -> standard
+  // OpenCode (project) upgrade: minimal -> standard (also verifies Q2 git exclude block added and user entries kept)
   await withTempWorkspace(async ({ home, project, recovery }) => {
+    const { execFileSync } = await import('node:child_process');
+    const { writeFileSync } = await import('node:fs');
+    execFileSync('git', ['init'], { cwd: project, stdio: 'ignore' });
+    const excludePath = join(project, '.git', 'info', 'exclude');
+    writeFileSync(excludePath, '# user entry\n*.local-tmp\n', 'utf8');
+
     const xdgConfigHome = join(home, '.config');
     assert.equal(await runInstallerFlow(
       { host: 'opencode', scope: 'project', project, preset: 'minimal' },
@@ -384,6 +390,7 @@ test('smoke: Claude Code global, Antigravity global downgrades and OpenCode mini
     ), 0);
     const cmdFile = join(project, '.opencode', 'commands', 'grill-me.md');
     assert.equal(existsSync(cmdFile), false);
+    assert.ok(!readFileSync(excludePath, 'utf8').includes('.harness/'));
 
     assert.equal(await runUpdateFlow(
       { host: 'opencode', scope: 'project', project, preset: 'standard' },
@@ -395,6 +402,9 @@ test('smoke: Claude Code global, Antigravity global downgrades and OpenCode mini
       }
     ), 0);
     assert.equal(existsSync(cmdFile), true);
+    const updatedExclude = readFileSync(excludePath, 'utf8');
+    assert.ok(updatedExclude.includes('*.local-tmp'));
+    assert.ok(updatedExclude.includes('.harness/'));
     const chain = discoverReceiptChain(recovery, join(project, 'opencode.jsonc'), 'opencode');
     assert.ok(chain.head && isLineageReceipt(chain.head.receipt));
     assert.deepEqual(chain.head.receipt.modules, { preset: 'standard', modules: ['memory', 'git', 'preflight', 'skills', 'workflows'] });

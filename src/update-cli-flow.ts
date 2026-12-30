@@ -246,6 +246,26 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       return false;
     }
   };
+  const prepareDeferredSharedLocations = async (resolved: InstallModuleSelection): Promise<boolean> => {
+    if (!project || !deferCustomModulePrompt || deferredSharedLocations || !hasModule(resolved, 'memory')) return false;
+    const lookup = lookupGlobalDefaults({ home, environment: env, xdgConfigHome: deps.xdgConfigHome });
+    const notice = globalDefaultsNotice(lookup);
+    if (notice) output(notice);
+    const sharedDeps = {
+      ask,
+      output,
+      home,
+      globalDefaults: lookup.defaults,
+      backupParent: deps.recoveryDirectory ?? env.ADVANCED_HARNESS_RECOVERY_DIR ?? join(home, 'Projects', 'advanced-harness-backups'),
+      changeLocations: options.changeSharedLocations,
+    };
+    if (deps.sharedLocations) {
+      await deps.sharedLocations(project, sharedDeps);
+      return false;
+    }
+    deferredSharedLocations = await prepareSharedLocationStep(project, sharedDeps);
+    return deferredSharedLocations.status === 'saved';
+  };
 
   if (dispatch.host === 'claude-code') {
     const adapter = (deps.getHostAdapter ?? getHostAdapter)('claude-code');
@@ -260,9 +280,9 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       harnessVersion: toVersionStamp(readSourceVersion(harnessRoot, deps.runCommand)),
       harnessRoot,
       modules: requestedModules,
-      ...(deferCustomModulePrompt ? { deferCustomModulePrompt: true } : {}),
+      ...(deferCustomModulePrompt ? { deferCustomModulePrompt: true, onModulesResolved: prepareDeferredSharedLocations } : {}),
       hasPendingSharedLocations: deferredSharedLocations?.status === 'saved',
-      onBeforeApply: deferredSharedLocations?.preflight,
+      onBeforeApply: () => deferredSharedLocations?.preflight?.(),
       onConfirmed: applyDeferredSharedLocations,
       ask,
       output,
@@ -305,9 +325,9 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
       harnessVersion: toVersionStamp(readSourceVersion(harnessRoot, deps.runCommand)),
       harnessRoot,
       modules: requestedModules,
-      ...(deferCustomModulePrompt ? { deferCustomModulePrompt: true } : {}),
+      ...(deferCustomModulePrompt ? { deferCustomModulePrompt: true, onModulesResolved: prepareDeferredSharedLocations } : {}),
       hasPendingSharedLocations: deferredSharedLocations?.status === 'saved',
-      onBeforeApply: deferredSharedLocations?.preflight,
+      onBeforeApply: () => deferredSharedLocations?.preflight?.(),
       onConfirmed: applyDeferredSharedLocations,
       ask,
       output,
@@ -341,25 +361,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   const effectiveModules: InstallModuleSelection = deferCustomModulePrompt
     ? await askCustomModuleList(ask, previousModules, msg => output(msg))
     : (requestedModules ?? previousModules);
-  if (project && deferCustomModulePrompt && !deferredSharedLocations && hasModule(effectiveModules, 'memory')) {
-    // Prepare shared locations after resolving the deferred custom selection when memory is included (P3).
-    const lookup = lookupGlobalDefaults({ home, environment: env, xdgConfigHome: deps.xdgConfigHome });
-    const notice = globalDefaultsNotice(lookup);
-    if (notice) output(notice);
-    const sharedDeps = {
-      ask,
-      output,
-      home,
-      globalDefaults: lookup.defaults,
-      backupParent,
-      changeLocations: options.changeSharedLocations,
-    };
-    if (deps.sharedLocations) {
-      await deps.sharedLocations(project, sharedDeps);
-    } else {
-      deferredSharedLocations = await prepareSharedLocationStep(project, sharedDeps);
-    }
-  }
+  await prepareDeferredSharedLocations(effectiveModules);
   const moduleDiff = diffModuleSelections(previousModules, effectiveModules);
   const workflowsEnabled = hasModule(effectiveModules, 'workflows');
   const skillsEnabled = hasModule(effectiveModules, 'skills');
@@ -730,9 +732,9 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     for (const item of moduleFilesToRemove) output(`    - remove owned file: ${item.path}`);
     for (const kept of moduleFilesKeptCustomized) output(`    = keep customized/modified file: ${kept}`);
   }
-  // Retry git exclude / hook retirement whenever `git` is disabled so prior drift/failure is cleaned up on the next update (P4).
-  const excludeRemoval = !gitModuleEnabled && project
-    ? previewGitExclude(project, 'opencode', output, { remove: true })
+  // Add the git exclude block when `git` is enabled, or retry retirement when disabled (P4/Q2).
+  const gitExclude = project
+    ? previewGitExclude(project, 'opencode', output, gitModuleEnabled ? {} : { remove: true })
     : undefined;
   const canonicalHook = gitModuleEnabled
     ? await promptCanonicalHook(project, 'opencode', ask, output, { updateOnly: true })
@@ -883,7 +885,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
   }
   output(`Successor receipt finalized at: ${receiptPath}`);
   if (!applyDeferredSharedLocations()) return 1;
-  if (excludeRemoval) finishGitExclude(excludeRemoval, output, errorOutput);
+  if (gitExclude) finishGitExclude(gitExclude, output, errorOutput);
   if (canonicalHook && !finishCanonicalHook(canonicalHook, output, errorOutput)) return 1;
 
   if (runtimeChanged) {
