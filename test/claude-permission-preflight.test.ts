@@ -153,7 +153,7 @@ test('Claude single-host install/update dispatches to its adapter; mixed and uns
   });
   const ask = async () => 'no';
   try {
-    assert.equal(await runInstallerFlow({ scope: 'project', project, host: 'claude-code' }, {
+    assert.equal(await runInstallerFlow({ scope: 'project', project, host: 'claude-code', profile: '8-role' }, {
       ask, output: () => {}, error: () => {}, home: root, recoveryDirectory: recovery, agentsDirectory
     }), 0);
     assert.equal(await runUpdateFlow({ scope: 'project', project, host: 'claude-code' }, {

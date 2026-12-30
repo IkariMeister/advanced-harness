@@ -173,7 +173,14 @@ const editJson = (text: string, path: (string | number)[], value: unknown): stri
  * Returns the exact prior bytes when the result equals the prior settings, and removes the file only when it was
  * absent before and nothing else remains.
  */
-export function planClaudeSettingsRestore(ownership: ClaudeSettingsOwnership, file: { path: string; before: SettingsEvidenceState }, current: Buffer | undefined): ClaudeSettingsRestore {
+export function planClaudeSettingsRestore(
+  ownership: ClaudeSettingsOwnership,
+  file: { path: string; before: SettingsEvidenceState },
+  current: Buffer | undefined,
+  /** False for the solo profile (#281): the harness never writes `agent`, so an agent value is never restored or removed. */
+  options: { restoreAgent?: boolean } = {}
+): ClaudeSettingsRestore {
+  const restoreAgent = options.restoreAgent ?? true;
   const path = file.path;
   const conflict = (reason: string): ClaudeSettingsRestore => ({ kind: 'conflict', reason });
   const beforeAbsent = file.before.absent === true;
@@ -200,7 +207,7 @@ export function planClaudeSettingsRestore(ownership: ClaudeSettingsOwnership, fi
   const created = new Set(ownership.createdKeys);
   const actions: string[] = [];
   let edited = text;
-  if ('absent' in ownership.agentBefore) {
+  if (restoreAgent && 'absent' in ownership.agentBefore) {
     if (settings.agent === 'lead') edited = editJson(edited, ['agent'], undefined);
     else if (settings.agent !== undefined) actions.push(`${path}: kept agent "${String(settings.agent)}" (changed after install)`);
   }

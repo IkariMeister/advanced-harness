@@ -168,11 +168,53 @@ export const hostPermissionMatrix: Readonly<Record<HostId, HostPermissionRow>> =
   },
 };
 
+/** A profile row for one host (#281, ADR-0021). Kept apart from the per-host matrix so host iteration is unchanged. */
+export interface ProfilePermissionRow extends HostPermissionRow { readonly profile: 'solo' }
+
+/**
+ * Claude Code solo profile (#281, ADR-0021 D1): one session agent, so there are no child-role boundaries to record.
+ * Recorded evidence only; the statuses do not grant permissions and do not claim parity with the 8-role profile.
+ */
+export const claudeSoloPermissionRow: ProfilePermissionRow = {
+  host: 'claude-code',
+  profile: 'solo',
+  capabilities: {
+    approvalTransition: {
+      status: 'unverified',
+      scope: 'One session agent: there is no separate same-role approval boundary. Approval gates are conversational instructions only.',
+      evidence: [doc('docs/installation.md'), regression('test/solo-profile.test.ts')],
+    },
+    localRemoteIsolation: {
+      status: 'advisory',
+      scope: 'Project settings deny gh pr merge, destructive Git, and sensitive credential paths for the session. Remote Git push, pull, and clone and gh routes other than the merge are instruction only; bundled short force flags (for example git push -uf) and gh api merge routes are not matched.',
+      evidence: [doc('SECURITY.md'), regression('test/solo-profile.test.ts')],
+    },
+    roleCommands: {
+      status: 'unsupported',
+      scope: 'No child roles: there is no per-role command scoping and no independent Reviewer or QA re-run.',
+      evidence: [doc('docs/adr/0021-installation-profiles-and-solo-profile.md')],
+    },
+    roleExposure: {
+      status: 'unsupported',
+      scope: 'No child-role tool lists and no MCP selection (External is absent). Procedure-skill role names are instruction only.',
+      evidence: [doc('docs/adr/0021-installation-profiles-and-solo-profile.md')],
+    },
+    modelRouting: {
+      status: 'unsupported',
+      scope: 'One session model; there is no per-role model routing.',
+      evidence: [doc('docs/adr/0021-installation-profiles-and-solo-profile.md')],
+    },
+  },
+};
+
 /** Pure presentation: preserves recorded statuses even when installation/catalog checks pass. */
-export function formatHostPermissionRow(row: HostPermissionRow): string[] {
+export function formatHostPermissionRow(row: HostPermissionRow | ProfilePermissionRow): string[] {
+  const profile = (row as Partial<ProfilePermissionRow>).profile;
+  const label = profile ? `${row.host} ${profile}` : row.host;
+  const anchor = profile ? `${row.host}-${profile}-profile` : row.host;
   const lines = [
-    'Host permission capability matrix [' + row.host + '] (recorded evidence; not a live enforcement check)',
-    'Reference: docs/host-permission-capabilities.md#' + row.host,
+    'Host permission capability matrix [' + label + '] (recorded evidence; not a live enforcement check)',
+    'Reference: docs/host-permission-capabilities.md#' + anchor,
     'Installation health, configured permissions and catalog presence do not upgrade these statuses.',
   ];
   for (const [key, label] of Object.entries(permissionCapabilities)) {

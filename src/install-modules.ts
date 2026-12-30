@@ -1,3 +1,5 @@
+import type { HostId } from './host-registry.ts';
+
 type ModuleAsk = (question: string, suggested?: string) => Promise<string>;
 
 /**
@@ -113,6 +115,75 @@ export const isInstallPresetId = (value: unknown): value is InstallPresetId =>
 
 export const isInstallProfileId = (value: unknown): value is InstallProfileId =>
   typeof value === 'string' && profileSet.has(value);
+
+/** Profiles the installer can deploy (#281). `5-role` is named but never available (ADR-0021 D6). */
+export type SupportedInstallProfileId = Exclude<InstallProfileId, '5-role'>;
+export type InstallScope = 'project' | 'global';
+
+export const FIVE_ROLE_UNAVAILABLE = 'Profile "5-role" is not available on any host: needs #128, #129, #228.';
+
+export interface ProfileAvailability {
+  id: InstallProfileId;
+  available: boolean;
+  /** Agents the profile deploys, counted as shown to the human. Undefined for 5-role, which is not available. */
+  agentCount?: number | undefined;
+  /** Why the profile is blocked for this host and scope; undefined when available. */
+  reason?: string | undefined;
+}
+
+/**
+ * Availability of every profile for one host and scope (ADR-0021 D1, D6). Solo is the Claude Code pilot at project
+ * scope only; 5-role is never available. 8-role stays available on every host and scope.
+ */
+export function profileAvailability(host: HostId, scope: InstallScope): ProfileAvailability[] {
+  const solo: ProfileAvailability = host !== 'claude-code'
+    ? { id: 'solo', available: false, agentCount: 1, reason: `Profile "solo" is available only for Claude Code (pilot, #281); host "${host}" keeps 8-role.` }
+    : scope !== 'project'
+      ? { id: 'solo', available: false, agentCount: 1, reason: 'Profile "solo" is available only at project scope (pilot, #281); global solo is deferred.' }
+      : { id: 'solo', available: true, agentCount: 1 };
+  return [
+    solo,
+    { id: '5-role', available: false, reason: FIVE_ROLE_UNAVAILABLE },
+    { id: '8-role', available: true, agentCount: 8 },
+  ];
+}
+
+/** The reason a profile cannot be installed for this host and scope, or undefined when it can. */
+export function profileBlockReason(profile: InstallProfileId, host: HostId, scope: InstallScope): string | undefined {
+  const entry = profileAvailability(host, scope).find(item => item.id === profile);
+  return entry?.available ? undefined : (entry?.reason ?? `Profile "${profile}" is not available.`);
+}
+
+/** Parses a `--profile` value. 5-role is refused by name; unknown values are refused. Throws before any write. */
+export function parseInstallProfile(raw: string): InstallProfileId {
+  const value = raw.trim().toLowerCase();
+  if (value === '5-role') throw new Error(FIVE_ROLE_UNAVAILABLE);
+  if (!isInstallProfileId(value)) throw new Error(`Invalid --profile "${raw}". Valid profiles: solo, 8-role.`);
+  return value;
+}
+
+/** Summary with the real agent counts (ADR-0021 D4): "8-role: 8 agents (Lead + 7 child roles)" and "solo: 1 session agent, 0 child roles". */
+export function formatProfileSummary(profile: InstallProfileId): string {
+  if (profile === 'solo') return 'solo: 1 session agent, 0 child roles';
+  if (profile === '8-role') return '8-role: 8 agents (Lead + 7 child roles)';
+  return `5-role: ${FIVE_ROLE_UNAVAILABLE}`;
+}
+
+/**
+ * The install-time profile prompt (ADR-0021 D4). Asked only when --profile is omitted and solo is offered for the host and
+ * scope. Enter keeps 8-role; an invalid answer is re-asked.
+ */
+export async function askInstallProfile(
+  ask: ModuleAsk,
+  notice: (message: string) => void = () => {}
+): Promise<SupportedInstallProfileId> {
+  while (true) {
+    const answer = (await ask('Install profile (solo: 1 session agent, 0 child roles; 8-role: 8 agents)', '8-role')).trim().toLowerCase();
+    if (answer === '' || answer === '8-role') return '8-role';
+    if (answer === 'solo') return 'solo';
+    notice(`Invalid profile "${answer}". Choose solo or 8-role (5-role is not available on any host).`);
+  }
+}
 
 /** Canonical module order matching `installModuleIds`, deduplicated. */
 export function normalizeModuleIds(ids: readonly InstallModuleId[]): InstallModuleId[] {

@@ -6,7 +6,8 @@ import { resolveInstallModules, validateInstallModuleSelection } from '../src/in
 
 const args = process.argv.slice(2);
 if (args.includes('--help')) {
-  console.log('Usage: npm run harness:update -- [--host <opencode|claude-code|antigravity|codex|cursor|all>] [--scope project|global] [--project <directory>] [--config <file>] [--context <in-project Markdown>] [--opencode <CLI path>] [--preset <minimal|standard|custom>] [--modules <list>] [--check-remote] [--change-shared-locations]');
+  console.log('Usage: npm run harness:update -- [--host <opencode|claude-code|antigravity|codex|cursor|all>] [--scope project|global] [--project <directory>] [--config <file>] [--context <in-project Markdown>] [--opencode <CLI path>] [--preset <minimal|standard|custom>] [--modules <list>] [--profile <solo|8-role>] [--check-remote] [--change-shared-locations]');
+  console.log('Update never prompts for a profile: the recorded profile is kept. A differing --profile exits 2 with no writes (switching is not supported yet).');
   console.log('Safe harness update workflow. Discovers newer versions, previews prompt & permission updates, preserves customizations, and records recovery receipts.');
   console.log('Valid saved worktree and shared MEMORY.md locations are not asked about again; --change-shared-locations reopens those prompts.');
 } else {
@@ -22,7 +23,7 @@ if (args.includes('--help')) {
       continue;
     }
     const value = args[index + 1];
-    if (!flag || !['--scope', '--project', '--config', '--context', '--opencode', '--host', '--preset', '--modules'].includes(flag) || !value || value.startsWith('--') || options[flag]) {
+    if (!flag || !['--scope', '--project', '--config', '--context', '--opencode', '--host', '--preset', '--modules', '--profile'].includes(flag) || !value || value.startsWith('--') || options[flag]) {
       throw new Error('Unknown, duplicate, or incomplete option. Run --help.');
     }
     options[flag] = value;
@@ -55,6 +56,7 @@ if (args.includes('--help')) {
           ...(options['--config'] ? { config: String(options['--config']) } : {}),
           ...(options['--context'] ? { context: String(options['--context']) } : {}),
           ...(options['--opencode'] ? { opencode: String(options['--opencode']) } : {}),
+          ...(options['--profile'] ? { profile: String(options['--profile']) } : {}),
           ...(deferCustomPrompt ? { preset: 'custom' } : selectedModules ? { preset: selectedModules.preset } : {}),
           ...(selectedModules?.preset === 'custom' ? { modules: selectedModules.modules.length > 0 ? selectedModules.modules.join(',') : 'none' } : {}),
           ...(options['--check-remote'] ? { checkRemote: true } : {}),

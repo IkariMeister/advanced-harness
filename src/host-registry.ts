@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { nativeRoles, type Ask, type NativeRole } from './native-installer.ts';
-import type { HarnessVersionStamp } from './receipt-lineage.ts';
+import type { HarnessVersionStamp, ReceiptProfile } from './receipt-lineage.ts';
 import type { InstallModuleSelection } from './install-modules.ts';
 import { installAntigravity, diagnoseAntigravity } from './antigravity-adapter.ts';
 import { installClaudeCode, diagnoseClaudeCode } from './claude-code-adapter.ts';
@@ -157,6 +157,17 @@ export function describeModelSupport(host: HostId): string[] {
   return [`Model selection: ${selection}; model discovery: ${discovery}.`, limitation];
 }
 
+/**
+ * Claude Code solo profile disclosures (#281, ADR-0021 D1, D5). Solo deploys no role agents, so these replace the 8-role
+ * role disclosures for a solo install. configLocations above already covers every solo deployment path (asserted in tests).
+ */
+export const CLAUDE_SOLO_DISCLOSURES: readonly string[] = [
+  'Solo profile (project scope, Claude Code pilot): one session agent (you) and no child role agents; no .claude/agents files and no Lead block are written. Separation of duties is lost; self-review is not a Reviewer.',
+  'Solo writes an instruction block to CLAUDE.md (never AGENTS.md) with its own solo markers, the @AGENTS.md reference, and project settings deny/ask rules shared with 8-role; it writes no agent key in .claude/settings.json.',
+  'Only /grill-me is deployed as a workflow command, and only with the workflows module. Solo is not verified against 8-role parity; no comparison is claimed (ADR-0021 consequences).',
+  'Solo is refused (exit 2, no writes) while a global Claude Code harness install is present, and a stray agent key in .claude/settings.json or .claude/settings.local.json is refused or reported. Solo applies to this project only; a global install would also apply its Lead rules here.',
+];
+
 export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
   opencode: {
     host: 'opencode',
@@ -187,7 +198,9 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
     isolationModel: 'native-subagents',
     permissionModel: 'settings-permissions-and-disallowed-tools',
     configLocations: {
-      project: ['CLAUDE.md', '.claude/agents', '.claude/commands', '.claude/settings.json', '~/.advanced-harness/preflight/claude-code-project-<project ID>'],
+      // Solo (#281) deploys a subset of these paths: CLAUDE.md, .claude/settings.json, .claude/commands, .claude/skills (procedure skills), and the preflight folder.
+      // .claude/skills is covered for both profiles; the test derives the planned paths from planClaudeDeployment (F8).
+      project: ['CLAUDE.md', '.claude/agents', '.claude/commands', '.claude/settings.json', '.claude/skills', '~/.advanced-harness/preflight/claude-code-project-<project ID>'],
       global: ['~/.claude/settings.json', '~/.claude.json', '~/.advanced-harness/preflight/claude-code-global'],
     },
     ghPrMergeGuard: 'Project .claude/settings.json denies Bash(gh pr merge) and gh.exe variants; prefix patterns are a workflow guardrail, not a sandbox.',
@@ -201,7 +214,7 @@ export const HOST_CAPABILITIES: Record<HostId, HostCapabilityProfile> = {
       'Per-role tools use tools/disallowedTools allowlists. Implementer, Reviewer, and QA have no Bash tool because per-role Bash scoping cannot be expressed exactly. Operator has Bash for local Git/worktrees (ADR-005): its git fetch --upload-pack/-u denies are project settings deny rules for every role; its git push, git pull, git clone and gh denies are advisory, and Operator Bash calls use Claude\'s default prompts.',
       'MCP is External-only and only for MCP server prefixes the human selects at install (mcp__<server>__* tools plus typed read-only allow rules); every other role denies mcp__*. No .mcp.json is written and no server or tool is discovered. Selected allow rules in settings.json apply to every Claude session on the machine in global scope. MCP aliases (jira, github, figma, stitch) and OpenCode Code Mode have no verified Claude identity.',
       'Claude permission evaluation is deny > ask > allow; source ordered-last-match exceptions are downgraded to Claude prompts, never to allows.',
-      'Project .claude/settings.json denies Read/Edit of sensitive paths (keystores, signing/local properties, google-services.json, private keys, ~/.ssh, ~/.aws, gh credentials) and Bash git reset --hard, git clean, force pushes, and git fetch --upload-pack/-u for every session and subagent.',
+      'Project .claude/settings.json denies Read/Edit of sensitive paths (keystores, signing/local properties, google-services.json, private keys, ~/.ssh, ~/.aws, gh credentials) and Bash git reset --hard, git clean, force pushes in the listed forms (--force, -f, --force-with-lease, +refspec), and git fetch --upload-pack/-u for every session and subagent. Bundled short force flags such as git push -uf are not matched on Claude Code.',
       'Project scope or global ~/.claude scope (CLI and Desktop). Claude Code runtime discovery, agent selection, and model aliases are not verified by this harness.',
       'Deploys a self-contained preflight runtime into ~/.advanced-harness/preflight/claude-code-project-<project ID> (project; embedded absolute home paths in .claude/agents/ are machine-specific if committed) or ~/.advanced-harness/preflight/claude-code-global (global); adds no preflight allow rule, so Operator runs the installed command at Claude Code\'s default Bash prompt (ADR-014).',
     ],
@@ -364,6 +377,8 @@ export interface HostAdapterInstallOptions {
   /** The harness checkout that supplies installed runtime sources (ADR-014). */
   harnessRoot?: string | undefined;
   hasPendingSharedLocations?: boolean | undefined;
+  /** Installation profile (#281, ADR-0021). Claude Code only for solo; omitted means 8-role. */
+  profile?: ReceiptProfile | undefined;
   /** Selected installation modules (BH-080 / #282). Defaults to `standard` when omitted. */
   modules?: InstallModuleSelection | undefined;
   onBeforeApply?: (() => void) | undefined;
@@ -386,6 +401,8 @@ export interface HostAdapterUpdateOptions {
   /** The harness checkout that supplies installed runtime sources (ADR-014). */
   harnessRoot?: string | undefined;
   hasPendingSharedLocations?: boolean | undefined;
+  /** Installation profile (#281, ADR-0021). Omitted keeps the recorded profile; a differing profile is refused before any write. */
+  profile?: ReceiptProfile | undefined;
   /** Selected installation modules (BH-080 / #282). Defaults to receipt or `standard` when omitted. */
   modules?: InstallModuleSelection | undefined;
   /** When true, `--preset custom` without `--modules` prompts after the host discovers its receipt (R3). */
@@ -409,7 +426,8 @@ export interface HostAdapter {
   host: HostId;
   install(options: HostAdapterInstallOptions): Promise<void | number>;
   update?(options: HostAdapterUpdateOptions): Promise<void | number>;
-  doctor?(options: HostAdapterDoctorOptions): Promise<{ ok: boolean; issues: string[]; warnings?: string[]; notes: string[] }>;
+  /** `profile` is set by adapters with installation profiles (Claude Code, #281); absent or undefined means not installed or no profile. */
+  doctor?(options: HostAdapterDoctorOptions): Promise<{ ok: boolean; issues: string[]; warnings?: string[]; notes: string[]; profile?: ReceiptProfile | undefined }>;
 }
 
 const registeredAdapters = new Map<HostId, HostAdapter>();
@@ -424,6 +442,7 @@ async function installClaudeCodeFromOptions(options: HostAdapterInstallOptions |
   const output = options.output ?? ((msg: string) => console.log(msg));
   const error = options.error ?? ((msg: string) => console.error(msg));
   return await installClaudeCode({
+    profile: options.profile,
     scope: options.scope,
     project: options.project,
     home: options.home,

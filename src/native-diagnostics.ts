@@ -198,9 +198,12 @@ export function printReport(report: Report): void {
   console.log('If the UI disagrees with this server, check its project/server connection. Restarting the shared service may interrupt work; do it deliberately, not automatically.');
 }
 
-import { hostPermissionMatrix, formatHostPermissionRow, type HostPermissionRow } from './host-permission-capabilities.ts';
+import { hostPermissionMatrix, claudeSoloPermissionRow, formatHostPermissionRow, type HostPermissionRow } from './host-permission-capabilities.ts';
 
-import { HOST_CAPABILITIES, HOST_MODEL_PRESETS, describeModelSupport, getHostAdapter, type HostId, type HostRolePreset } from './host-registry.ts';
+import { CLAUDE_SOLO_DISCLOSURES, HOST_CAPABILITIES, HOST_MODEL_PRESETS, describeModelSupport, getHostAdapter, type HostId, type HostRolePreset } from './host-registry.ts';
+
+/** The solo profile has no child roles, so its report carries no role presets (F3). */
+const NO_ROLE_PRESETS = {} as Record<NativeRole, HostRolePreset>;
 
 export interface HostDiagnosticReport {
   permissionCapabilities: HostPermissionRow;
@@ -212,7 +215,9 @@ export interface HostDiagnosticReport {
   /** Non-blocking findings, printed separately from issues; they never change ok. */
   warnings?: string[];
   notes: string[];
-  disclosures: string[];
+  disclosures: readonly string[];
+  /** The installed profile for Claude Code (#281). Solo reports carry solo disclosures, the solo row, and no role presets (F3). */
+  profile?: 'solo' | '8-role' | undefined;
   rolePresets: Record<NativeRole, HostRolePreset>;
   opencodeReport?: Report;
   sourcePolicy?: ClaudePermissionPreflightReport;
@@ -231,10 +236,9 @@ export async function diagnoseHost(
   const notes: string[] = [];
   const procedureSkills = diagnoseProcedureSkills({ host, ...(project ? { project } : {}), home, ...(options.globalDirectory ? { globalDirectory: options.globalDirectory } : {}), ...(options.scope ? { scope: options.scope } : {}) });
   issues.push(...procedureSkills.issues);
-  const sourcePolicy = host === 'claude-code'
+  let sourcePolicy: ClaudePermissionPreflightReport | undefined = host === 'claude-code'
     ? preflightClaudePermissions(loadRoleDefinitions(options.agentsDirectory ?? fileURLToPath(new URL('../agents/', import.meta.url))))
     : undefined;
-  if (sourcePolicy) notes.push('Source-policy findings are static OpenCode-to-Claude translation notes, separate from the installed configuration footprint; the compiler applies fail-closed mappings and runtime enforcement is unverified.');
 
   let installed = false;
   if (host === 'opencode') {
@@ -293,7 +297,25 @@ export async function diagnoseHost(
     issues.push(...res.issues);
     notes.push(...res.notes);
     const warnings = res.warnings ?? [];
-    return { host, displayName: cap.displayName, ok: res.ok && procedureSkills.issues.length === 0, installed, issues, ...(warnings.length ? { warnings } : {}), notes, disclosures: cap.disclosures, permissionCapabilities: hostPermissionMatrix[host], rolePresets: presets, procedureSkills, ...(sourcePolicy ? { sourcePolicy } : {}) };
+    // Solo (#281, F3) has no child roles: its report uses the solo disclosures and row, no role presets, and no 8-role source-policy findings.
+    const solo = res.profile === 'solo';
+    if (solo) sourcePolicy = undefined;
+    if (sourcePolicy) notes.push('Source-policy findings are static OpenCode-to-Claude translation notes, separate from the installed configuration footprint; the compiler applies fail-closed mappings and runtime enforcement is unverified.');
+    return {
+      host,
+      displayName: cap.displayName,
+      ok: res.ok && procedureSkills.issues.length === 0,
+      installed,
+      issues,
+      ...(warnings.length ? { warnings } : {}),
+      notes,
+      disclosures: solo ? CLAUDE_SOLO_DISCLOSURES : cap.disclosures,
+      permissionCapabilities: solo ? claudeSoloPermissionRow : hostPermissionMatrix[host],
+      rolePresets: solo ? NO_ROLE_PRESETS : presets,
+      procedureSkills,
+      ...(res.profile ? { profile: res.profile } : {}),
+      ...(sourcePolicy ? { sourcePolicy } : {}),
+    };
   }
 
   return {
@@ -339,20 +361,26 @@ export function printHostDiagnosticReport(report: HostDiagnosticReport): void {
     }
   }
   for (const line of formatHostPermissionRow(report.permissionCapabilities)) console.log(line);
-  console.log('Model Selection & Discovery:');
-  for (const line of describeModelSupport(report.host)) console.log(`  ${line}`);
-  console.log('Fixed Role / Model Presets:');
-  for (const role of nativeRoles) {
-    const p = report.rolePresets[role];
-    if (!p) continue;
-    const details = [
-      p.model ? `model: ${p.model}` : '',
-      p.variant ? `variant: ${p.variant}` : '',
-      p.reasoningTier ? `reasoning: ${p.reasoningTier}` : '',
-      p.tier ? `tier: ${p.tier}` : '',
-      p.notes ? `(${p.notes})` : '',
-    ].filter(Boolean).join(', ');
-    console.log(`  [${role}]: ${details}`);
+  if (report.profile === 'solo') {
+    console.log('Model Selection & Discovery:');
+    console.log('  Solo profile: one session model; there is no per-role model selection.');
+    console.log('Fixed Role / Model Presets: none (solo profile has no child roles).');
+  } else {
+    console.log('Model Selection & Discovery:');
+    for (const line of describeModelSupport(report.host)) console.log(`  ${line}`);
+    console.log('Fixed Role / Model Presets:');
+    for (const role of nativeRoles) {
+      const p = report.rolePresets[role];
+      if (!p) continue;
+      const details = [
+        p.model ? `model: ${p.model}` : '',
+        p.variant ? `variant: ${p.variant}` : '',
+        p.reasoningTier ? `reasoning: ${p.reasoningTier}` : '',
+        p.tier ? `tier: ${p.tier}` : '',
+        p.notes ? `(${p.notes})` : '',
+      ].filter(Boolean).join(', ');
+      console.log(`  [${role}]: ${details}`);
+    }
   }
   console.log('Capability & Enforcement Disclosures:');
   for (const disc of report.disclosures) console.log(`  ℹ ${disc}`);

@@ -66,6 +66,12 @@ The OpenCode, Claude Code, and Antigravity presets above are only the default su
 
 OpenCode, Antigravity, and Cursor presets are preferences to validate against the active connection, not evidence of access. The Codex installer asks for an explicit model ID and reasoning effort for each child role; no guessed default or fallback is used. LiteLLM endpoints, deployment IDs, and reasoning mappings must be supplied explicitly. Selecting a primary agent does not necessarily change the session's selected model; verify both.
 
+## Installation profiles
+
+`harness:install` and `harness:update` take `--profile 8-role|solo`. The default `8-role` installs Lead plus seven child role agents. The **solo** profile (Claude Code, project scope only; pilot, #281) installs one **session agent** and no child roles: the same project settings deny rules, one solo block in `CLAUDE.md`, and only `/grill-me` when the workflows module is selected. A solo install or update is refused while a global Claude Code harness install is present. The 5-role profile is listed but not available on any host.
+
+Solo loses separation of duties: no independent Reviewer, QA, or Operator runs, and its self-review rule does not replace independent review. It is not claimed to match the 8-role profile, and no comparison has been run. Installation details, the enforced and instruction-only controls, and the switching rule are in [installation](docs/installation.md#installation-profiles-and-the-solo-profile-281). Decision record: [ADR-0021](docs/adr/0021-installation-profiles-and-solo-profile.md).
+
 ## Human control in the Lead conversation
 
 1. Lead presents the latest plan and **waits until you explicitly approve it**. For example: “I approve this plan.” No terminal token or separate approval UI is required. User-provided scoping, design, or configuration clarifications never supply plan approval, and no implementation edits or dependency installs may start until you explicitly approve the presented plan.

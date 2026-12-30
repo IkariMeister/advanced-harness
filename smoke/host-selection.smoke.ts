@@ -19,6 +19,7 @@ describe('SMK-HS host selection prompt (non-TTY piped answers)', () => {
       ask('Select host (', 'opencode, claude-code, antigravity'),
       ask('Select host (', 'all'),
       ask('Select host (', 'claude-code'),
+      ask('Install profile', ''),
       ...claudeCodeInstall(''),
     ] });
     assert.equal(result.code, 1, result.transcript);

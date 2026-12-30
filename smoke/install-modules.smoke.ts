@@ -275,7 +275,7 @@ test('smoke: Claude Code, Antigravity, and Codex standard -> minimal transitions
       if (/Type yes to install/i.test(q)) return 'yes';
       return '';
     };
-    const c1 = await runInstallerFlow({ host: 'claude-code', scope: 'project', project, preset: 'standard' }, { ask: ccAsk, output: () => {}, error: () => {}, home, recoveryDirectory: recovery, cwd: project });
+    const c1 = await runInstallerFlow({ host: 'claude-code', scope: 'project', project, preset: 'standard', profile: '8-role' },{ ask: ccAsk, output: () => {}, error: () => {}, home, recoveryDirectory: recovery, cwd: project });
     assert.equal(c1, 0);
     const cmdFile = join(project, '.claude', 'commands', 'grill-me.md');
     assert.equal(existsSync(cmdFile), true);
