@@ -128,6 +128,17 @@ Codex installs at global scope only, with each child role as its own `codex exec
 journey never starts a real Codex binary: the live catalog prompt is answered `no`. Adapter details
 (rollback, MCP handling, doctor findings) are covered by `test/codex-*.test.ts`.
 
+**Issue #355 waiver (human):** the required live Codex Desktop enforcement and pilot/removal manual
+tests for this issue were explicitly waived by the human and were not run. This waiver is not a
+pass, does not establish host enforcement or same-role approval transitions, and is not evidence
+that any pilot role can safely be enabled or removed. `approvalTransition` for Codex remains
+**unverified** and Engineer remains excluded from load, compile, and install. A future rerun must
+be explicitly requested and performed by a human in a disposable, isolated Codex Desktop setup;
+record the runner, Codex/Desktop version, OS, exact scoped cases and observed outcomes, and any
+failures or inconclusive results on #355. Attribute results only to that environment and version.
+Do not promote capability status or include Engineer absent separate review of sufficient
+enforcement evidence and the existing rollout conditions.
+
 | ID | Case | Expected |
 | --- | --- | --- |
 | CX-01 | `harness:install --host codex --scope project` | Exit 2; "Codex installation is global only"; project tree byte-identical; no recovery directory |
