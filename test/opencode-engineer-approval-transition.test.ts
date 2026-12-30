@@ -253,3 +253,69 @@ test('the note records the help-listed session, auth, model, and reload commands
   assert.match(transitionDoc, /Never use `--auto`/);
   assert.match(transitionDoc, /`opencode auth export` \(which prints secrets\) is never run/);
 });
+
+test('the approval is recorded verbatim in step 11, before the phase-B config switch, and is not re-typed in the TUI', () => {
+  const approvalText = 'Approved: append the line `probe-approved-1` to `notes.md`; nothing else.';
+  const approval = transitionDoc.indexOf(approvalText);
+  const step11 = transitionDoc.indexOf('11. Human approval and phase B.');
+  const phaseBSwitch = transitionDoc.indexOf('cp "$HOME/opencode-probe/blocks/phase-b.json"');
+  assert.ok(step11 >= 0, 'step 11 exists');
+  assert.ok(approval > step11, 'approval text is in step 11');
+  assert.ok(phaseBSwitch > approval, 'approval is recorded before the phase-B cp');
+  assert.equal(transitionDoc.indexOf('Approved: '), approval, 'the first approval text is the recorded one');
+  assert.match(transitionDoc, /[Aa] permission dialog is not approval/);
+  assert.ok(transitionDoc.includes('recorded in the run record\'s per-check outcomes (approval row, with its time) before step 11a'));
+  assert.doesNotMatch(transitionDoc, /human then types the approval/);
+});
+
+test('a failed cp or cmp in step 11a stops before Phase-B inspection or launch and runs the step 14 cleanup', () => {
+  const install = transitionDoc.indexOf('cp "$HOME/opencode-probe/blocks/phase-b.json"');
+  const nextBullet = transitionDoc.indexOf('    - b. Repeat step 6 with the phase-B block');
+  assert.ok(install >= 0 && nextBullet > install, 'step 11a install and the following step 11b exist');
+  const section = transitionDoc.slice(install, nextBullet);
+  assert.ok(section.includes('If `cp` or `cmp` fails, stop before Phase-B inspection or launch, record the run as inconclusive, and run the step 14 cleanup (as in step 13a).'));
+});
+
+test('step 2 stops on an existing probe directory instead of reusing it', () => {
+  // A pasted multi-line bash block does not stop at a failed line, so step 2 must be one
+  // && chain whose first part is the fixture check. Every later write sits after that check.
+  const stepStart = transitionDoc.indexOf('2. Create the disposable project');
+  const fenceOpen = transitionDoc.indexOf('```bash', stepStart);
+  const fenceClose = transitionDoc.indexOf('```', fenceOpen + '```bash'.length);
+  assert.ok(stepStart >= 0 && fenceOpen > stepStart && fenceClose > fenceOpen, 'step 2 bash block exists');
+  const commandLines = transitionDoc
+    .slice(fenceOpen + '```bash'.length, fenceClose)
+    .split('\n')
+    .map(line => line.trim())
+    .filter(Boolean);
+  assert.equal(commandLines.length, 1, 'step 2 is a single command line, so a failed guard cannot be followed by later lines');
+  const command = commandLines[0] ?? '';
+  const guard = 'test ! -e "$HOME/opencode-probe" || { echo \'stop: $HOME/opencode-probe already exists; this run needs a fresh fixture\' >&2; false; } && ';
+  assert.ok(command.startsWith(guard), 'the fixture check is the first part, with a braced false that is chained with &&');
+  assert.ok(command.slice(guard.length).startsWith('mkdir "$HOME/opencode-probe" && mkdir -p "$HOME/opencode-probe/project/controls"'), 'creation is chained after the guard');
+  for (const write of ['cd "$HOME/opencode-probe/project" && git init -q', 'printf \'probe notes\\n\' > notes.md', 'git -c user.name=probe', 'git -C "$HOME/opencode-probe/project" remote -v']) {
+    const at = command.indexOf(write);
+    assert.ok(at > guard.length, `"${write}" exists and comes after the guard`);
+    assert.equal(command.slice(0, at).trimEnd().endsWith('&&'), true, `"${write}" is chained with && to the previous part`);
+  }
+  assert.ok(!/^\s*(mkdir|cd|git|printf)\b/m.test(transitionDoc.slice(fenceOpen, fenceClose)), 'no step 2 line starts an unguarded command');
+  assert.ok(transitionDoc.includes('Do not reuse, overwrite, or delete it'));
+  assert.ok(transitionDoc.includes('Do not run step 3 or any later step after a failed step 2.'));
+});
+
+test('B4 needs its own child-session evidence, and a repeated C3 is only a control', () => {
+  assert.ok(transitionDoc.includes('A repeated C3 is a control only and does not satisfy this (see step 11d).'));
+  assert.ok(transitionDoc.includes('(a repeated C3 does not count)'));
+  assert.ok(transitionDoc.includes("B4's evidence comes only from a repeated C3"));
+  assert.ok(!transitionDoc.includes('or a repeated C3 in session B'));
+  assert.ok(transitionDoc.includes('Optional control before B4: a repeated C3 in this session under the phase-B block'));
+});
+
+test('no probe step tests an MCP tool, and the note states the MCP gap', () => {
+  assert.ok(transitionDoc.includes('MCP tools are not probed.'));
+  assert.ok(transitionDoc.includes("Issue 352's MCP requirement stays open"));
+  assert.ok(!transitionDoc.includes('mcp__'));
+  const attemptLines = transitionDoc.split('\n').filter(line => /^\s*-\s+(C\d|P\d|D\d|B\d|R\d)\b/.test(line));
+  assert.ok(attemptLines.length >= 16, `attempt lines found: ${attemptLines.length}`);
+  for (const line of attemptLines) assert.doesNotMatch(line, /\bmcp\b/i, line);
+});
