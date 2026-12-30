@@ -128,17 +128,6 @@ Codex installs at global scope only, with each child role as its own `codex exec
 journey never starts a real Codex binary: the live catalog prompt is answered `no`. Adapter details
 (rollback, MCP handling, doctor findings) are covered by `test/codex-*.test.ts`.
 
-**Issue #355 waiver (human):** the required live Codex Desktop enforcement and pilot/removal manual
-tests for this issue were explicitly waived by the human and were not run. This waiver is not a
-pass, does not establish host enforcement or same-role approval transitions, and is not evidence
-that any pilot role can safely be enabled or removed. `approvalTransition` for Codex remains
-**unverified** and Engineer remains excluded from load, compile, and install. A future rerun must
-be explicitly requested and performed by a human in a disposable, isolated Codex Desktop setup;
-record the runner, Codex/Desktop version, OS, exact scoped cases and observed outcomes, and any
-failures or inconclusive results on #355. Attribute results only to that environment and version.
-Do not promote capability status or include Engineer absent separate review of sufficient
-enforcement evidence and the existing rollout conditions.
-
 | ID | Case | Expected |
 | --- | --- | --- |
 | CX-01 | `harness:install --host codex --scope project` | Exit 2; "Codex installation is global only"; project tree byte-identical; no recovery directory |
@@ -148,6 +137,18 @@ enforcement evidence and the existing rollout conditions.
 | CX-05 | `harness:doctor --host codex` | Exit 0; reports role-process mode |
 | CX-09 | After CX-04, run the installed launcher (`~/.codex/advanced-harness/codex-role.mjs researcher --cd <project> --task 'Check the status'`) with `CODEX_BIN` set to a POSIX stub that writes the "Operation not permitted (os error 1)" line to stderr and exits 1; any `CODEX_SANDBOX*` variables are removed from the environment | Exit 2; stderr names role `researcher`, says no role was launched, keeps Codex's reason, and carries the "launcher MAY be running inside a sandbox" hint, with no "Sandbox marker observed:" note; stdout empty; no `advanced-harness/role-threads` directory is written. Skipped on Windows (no portable executable stub). The classification unit tests in `test/codex-role-launcher-host-permission.test.ts` do not depend on the platform; this plan makes no claim that Windows CI runs them |
 | CX-06 | `harness:uninstall --host codex --scope global` | Exit 0; prior `config.toml` restored byte for byte; profiles, launcher, Lead block and state removed; the `codex-global` preflight runtime folder and its receipt entries are removed |
+
+**Issue #355 waiver (human; review/change reference: [PR #366](https://github.com/IkariMeister/advanced-harness/pull/366)):** the human explicitly said “waive manual tests.” This waived the
+required live Codex Desktop enforcement and pilot/removal manual tests; they were not run and are
+not passed. The pilot/removal cases are described in #355 and are not yet itemized here. This
+waiver does not establish host enforcement or same-role approval transitions, and is not evidence
+that any pilot role can safely be enabled or removed. `approvalTransition` for Codex remains
+**unverified** and Engineer remains excluded from load, compile, and install. A future run must be
+explicitly requested and performed by a human in a disposable, isolated Codex Desktop setup;
+record the runner, Codex/Desktop version, OS, exact scoped cases and observed outcomes, and any
+failures or inconclusive results on #355. Attribute results only to that environment and version.
+Do not promote capability status or include Engineer absent separate review of sufficient
+enforcement evidence and the existing rollout conditions.
 
 The Windows linked-worktree cases that were CX-07 and CX-08 are manual cases CX-M4 and CX-M5 below. They are not automated and are not passed.
 

@@ -956,7 +956,7 @@ test('R258-09: POSIX permission ownership preserves modified modes (0700, 0750, 
   assert.equal(existsSync(preCommitLegacy), true, 'older state without managedModes preserved on uninstall');
 });
 
-test('R258-09: POSIX special permission bits are detected and preserved when supported', t => {
+test('R258-09: POSIX setgid mode 02755 is detected and preserved when supported', t => {
   if (process.platform === 'win32') {
     t.skip('POSIX permission modes do not apply on Windows');
     return;
