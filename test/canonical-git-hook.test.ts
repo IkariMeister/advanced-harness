@@ -954,13 +954,23 @@ test('R258-09: POSIX permission ownership preserves modified modes (0700, 0750, 
   const removeLegacy = planCanonicalHookRemoval(canonical, 'opencode');
   applyCanonicalHook(removeLegacy);
   assert.equal(existsSync(preCommitLegacy), true, 'older state without managedModes preserved on uninstall');
+});
 
-  // Special permission bits (e.g. setgid 02755) are also detected and preserved
+test('R258-09: POSIX special permission bits are detected and preserved when supported', t => {
+  if (process.platform === 'win32') {
+    t.skip('POSIX permission modes do not apply on Windows');
+    return;
+  }
   const { canonical: specialRepo } = lightweightRepo(t);
   applyCanonicalHook(planCanonicalHookInstall(specialRepo, 'opencode'));
   const specialHookDir = resolveCanonicalHookDir(specialRepo)!;
   const specialPreCommit = join(specialHookDir, 'pre-commit');
   chmodSync(specialPreCommit, 0o2755);
+  const actualMode = lstatSync(specialPreCommit).mode & 0o7777;
+  if ((actualMode & 0o2000) === 0) {
+    t.skip(`filesystem did not retain requested setgid mode 02755; actual mode is 0${actualMode.toString(8)}`);
+    return;
+  }
   assert.equal(planCanonicalHookInstall(specialRepo, 'claude-code').status, 'unavailable');
   applyCanonicalHook(planCanonicalHookRemoval(specialRepo, 'opencode'));
   assert.equal(existsSync(specialPreCommit), true, 'special-bit 02755 hook preserved');

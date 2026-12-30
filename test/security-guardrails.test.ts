@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { loadNativeDefinitions, nativeRoles } from '../src/native-installer.ts';
 import { loadRoleDefinitions } from '../src/role-definitions.ts';
@@ -180,7 +179,7 @@ test('Codex rules forbid destructive Git prefixes and doctor reports a missing o
   }));
   for (const command of ['git push -uf origin HEAD', 'git push -fu origin HEAD', 'git push -vuf', 'git push origin --force', 'git push origin -f main', 'git push upstream -uf', 'git push origin --force-with-lease']) assert.ok(forbidden(command), command);
   for (const command of ['git push -u origin feature', 'git push origin feature', 'git push --follow-tags', 'git push origin -u feature']) assert.ok(!forbidden(command), command);
-  const root = mkdtempSync(join(tmpdir(), 'codex-guardrails-'));
+  const root = makeTempRoot('codex-guardrails-');
   const project = join(root, 'project'), home = join(root, 'home'); mkdirSync(project); mkdirSync(home);
   const answers = ['', ...nativeRoles.flatMap(() => ['gpt-example', 'medium']), 'install'];
   assert.equal(await installCodex({ scope: 'project', project, home, ask: async () => answers.shift() ?? '', output() {}, error() {} }), 0);
