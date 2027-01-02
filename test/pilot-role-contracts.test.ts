@@ -28,27 +28,28 @@ function tempRoleDirectory(t: TestContext, names: readonly string[]): string {
   return dir;
 }
 
-test('pilot engineer source is excluded from the loaded role set', () => {
-  assert.deepEqual([...pilotRoleSources], ['engineer.md']);
+test('pilot engineer and operations sources are excluded from the loaded role set', () => {
+  assert.deepEqual([...pilotRoleSources], ['engineer.md', 'operations.md']);
   const loaded = Object.keys(loadRoleDefinitions(agentsDirectory)).sort();
   assert.deepEqual(loaded, [...nativeRoles].sort());
   const loadedNames: readonly string[] = loaded;
   assert.ok(!loadedNames.includes('engineer'));
+  assert.ok(!loadedNames.includes('operations'));
 });
 
-test('the eight canonical sources plus the pilot engineer source load as exactly the eight roles', t => {
-  const dir = tempRoleDirectory(t, [...eightFiles, 'engineer.md']);
+test('the eight canonical sources plus the pilot engineer and operations sources load as exactly the eight roles', t => {
+  const dir = tempRoleDirectory(t, [...eightFiles, 'engineer.md', 'operations.md']);
   assert.deepEqual(Object.keys(loadRoleDefinitions(dir)).sort(), [...nativeRoles].sort());
 });
 
 test('an unknown extra role source still fails the exact-eight check', t => {
-  const dir = tempRoleDirectory(t, [...eightFiles, 'engineer.md']);
+  const dir = tempRoleDirectory(t, [...eightFiles, 'engineer.md', 'operations.md']);
   writeFileSync(join(dir, 'other.md'), source('engineer.md'));
   assert.throws(() => loadRoleDefinitions(dir), /exactly the eight canonical role files/);
 });
 
-test('a missing canonical role still fails even when the pilot source is present', t => {
-  const dir = tempRoleDirectory(t, [...eightFiles.filter(name => name !== 'lead.md'), 'engineer.md']);
+test('a missing canonical role still fails even when the pilot sources are present', t => {
+  const dir = tempRoleDirectory(t, [...eightFiles.filter(name => name !== 'lead.md'), 'engineer.md', 'operations.md']);
   assert.throws(() => loadRoleDefinitions(dir), /exactly the eight canonical role files/);
 });
 
