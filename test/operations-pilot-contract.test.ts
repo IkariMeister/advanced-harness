@@ -9,7 +9,7 @@ import { supportedHosts } from '../src/host-registry.ts';
 import { loadRoleDefinition, pilotRoleSources } from '../src/role-definitions.ts';
 
 const agentsDirectory = fileURLToPath(new URL('../agents/', import.meta.url));
-const adrPath = fileURLToPath(new URL('../docs/adr/0021-operations-pilot-contract-and-per-host-split.md', import.meta.url));
+const adrPath = fileURLToPath(new URL('../docs/adr/0022-operations-pilot-contract-and-per-host-split.md', import.meta.url));
 const source = (name: string) => readFileSync(join(agentsDirectory, name), 'utf8');
 const frontmatter = (text: string) => {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(text);
@@ -240,7 +240,7 @@ test('the Operations contract never names Operations as combining local Git, wor
 
 const requiredBodyStatements: readonly RegExp[] = [
   /ADR-002/,
-  /ADR-021/,
+  /ADR-022/,
   /issue 129/,
   /not installed on any host/,
   /installed alongside Operator and External, never instead of them/,
@@ -300,15 +300,15 @@ test('tripwire: no supported host records enforced localRemoteIsolation while op
   }
 });
 
-test('ADR-021 per-host table lists every supported host plus Pi', () => {
+test('ADR-022 per-host table lists every supported host plus Pi', () => {
   const rows = readFileSync(adrPath, 'utf8').split('\n').filter(line => line.startsWith('|'));
   const rowFor = (host: string) => rows.find(line => line.split('|')[1]?.includes(`\`${host}\``));
   for (const host of supportedHosts) {
     const row = rowFor(host);
-    assert.ok(row, `ADR-021 table has a row for ${host}`);
+    assert.ok(row, `ADR-022 table has a row for ${host}`);
     assert.match(row, /split retained/, `${host} keeps the split`);
   }
   const piRow = rowFor('pi');
-  assert.ok(piRow, 'ADR-021 table has a row for pi');
+  assert.ok(piRow, 'ADR-022 table has a row for pi');
   assert.match(piRow, /not applicable: not a supported host, #75/);
 });

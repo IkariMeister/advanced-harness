@@ -200,7 +200,7 @@ export function loadRoleDefinition(text: string, id: NativeRole, source = `${id}
 
 /**
  * Pilot role contract sources kept in the role-source directory but excluded from loading, compilation, and install on
- * every host: `engineer.md` (ADR-002) and `operations.md` (ADR-002, ADR-021). They are not part of the eight-role setup;
+ * every host: `engineer.md` (ADR-002) and `operations.md` (ADR-002, ADR-022). They are not part of the eight-role setup;
  * enabling one needs per-host evidence and a separately approved plan.
  */
 export const pilotRoleSources = ['engineer.md', 'operations.md'] as const;
