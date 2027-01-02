@@ -164,12 +164,12 @@ test('Claude Code install and uninstall add and release the exclude owner throug
     agentsDirectory: fileURLToPath(new URL('../agents/', import.meta.url)),
     commandsDirectory: fileURLToPath(new URL('../commands/', import.meta.url)),
   });
-  assert.equal(await runInstallerFlow({ scope: 'project', project, host: 'claude-code' }, deps('no')), 1);
+  assert.equal(await runInstallerFlow({ scope: 'project', project, host: 'claude-code', profile: '8-role' }, deps('no')), 1);
   assert.equal(readFileSync(exclude(), 'utf8'), before, 'cancelled install leaves the exclude file');
   assert.equal(existsSync(recovery), false);
 
   const lines: string[] = [];
-  assert.equal(await runInstallerFlow({ scope: 'project', project, host: 'claude-code' }, deps('yes', lines)), 0);
+  assert.equal(await runInstallerFlow({ scope: 'project', project, host: 'claude-code', profile: '8-role' }, deps('yes', lines)), 0);
   assert.ok(lines.some(line => /^Local Git exclude: .*update harness block/.test(line)));
   assert.match(readFileSync(exclude(), 'utf8'), /owners=claude-code,setup\n/);
   assert.equal(readFileSync(join(project, '.gitignore'), 'utf8'), 'build/\n');

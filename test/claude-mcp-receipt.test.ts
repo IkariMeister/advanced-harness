@@ -26,7 +26,7 @@ function fixture(t: { after(fn: () => void): void }) {
   mkdirSync(project);
   const recovery = join(root, 'recovery');
   const settingsPath = join(project, '.claude', 'settings.json');
-  const install = async (mcp: Mcp) => runInstallerFlow({ scope: 'project', project, host: 'claude-code' }, {
+  const install = async (mcp: Mcp) => runInstallerFlow({ scope: 'project', project, host: 'claude-code', profile: '8-role' }, {
     ask: async (question: string, suggested?: string) => question.startsWith('External MCP server names') ? mcp.servers
       : question.startsWith('Read-only MCP allow rules') ? mcp.allow
         : question.startsWith('Type yes') ? 'yes' : (suggested ?? ''),

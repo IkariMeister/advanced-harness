@@ -22,7 +22,7 @@ Presets:
 - `standard`: core + all five modules (`memory`, `git`, `preflight`, `skills`, `workflows`).
 - `custom`: explicit comma-separated module list (or `none` for core only).
 
-Unmet dependencies (including `workflows` without `memory`, `git`, or `preflight`, or `preflight` without `memory`) are rejected with exit code `2` before any file, backup, or receipt write. Guardrails are never selectable or removable. The `5-role` [profile](glossary.md#hosts-installation-and-permissions) requires the `skills` module.
+Unmet dependencies (including `workflows` without `memory`, `git`, or `preflight`, or `preflight` without `memory`) are rejected with exit code `2` before any file, backup, or receipt write. Guardrails are never selectable or removable. The `5-role` [profile](glossary.md#hosts-installation-and-permissions) is listed but not available on any host (see Installation profiles below).
 
 Selected modules are recorded in the optional `modules` field of lineage receipts (v2 and v3). Existing receipts without `modules` remain valid and default to `standard`. When a module is omitted, generated role prompts and workflow commands replace only the matched sentence/clause referencing the absent module with an explicit `Module not installed:` notice from the single canonical source files; `harness:install` and `harness:update` never maintain a second hand-written copy. `harness:doctor` reports the active `Modules (<scope>)` summary for OpenCode and scans OpenCode role system prompts and receipt-owned Markdown command files for references to omitted modules, emitting a warning if any file is unreadable; module-reference scanning for Claude Code, Antigravity, and Codex emitted artifacts is not yet implemented in doctor.
 
@@ -140,6 +140,46 @@ The same adapter handles `harness:update --host claude-code`, including the mode
 **Preflight runtime (ADR-014, #265).** Install and update also write the installed preflight runtime for each scope to `<home>/.advanced-harness/preflight/claude-code-global` or `<home>/.advanced-harness/preflight/claude-code-project-<project ID>`, with forward slashes on every OS. It stays outside the project and outside `~/.claude`. Operator's prompt then runs `node "<that folder>/scripts/preflight.ts"` in place of `npm run harness:preflight --` and points to `<that folder>/docs/preflight.md`, so Operator's preflight does not depend on the harness checkout at run time. Both install and update write the runtime files before finalizing the successor receipt; the runtime files and `runtime.json` are receipt entries recorded by digest. Install refuses a locally modified or unowned runtime file before any prompt, with nothing written. Update lists the runtime files in its preview and asks before it replaces a locally modified or unowned one, with default No; declining cancels the whole update with no configuration, receipt, backup, or runtime change. Install and update still need the harness checkout, which supplies the runtime sources. `harness:doctor --host claude-code` prints the status and drift of each inspected scope's runtime folder, read-only; like the OpenCode report, it does not change the exit status. See [the preflight guide](preflight.md#installed-preflight-runtime-and-update). Project-scope `.claude/agents/` files embed an absolute path under the installer's home directory, which is machine-specific if committed for teammates or CI.
 
 Not verified here: Claude Code discovery of subagents, `agent: lead`, `Agent(...)` delegation, `tools`/`disallowedTools` semantics, Bash deny matching, command placeholders, or MCP wildcard matching. Operator's advisory denies and the prompt behaviour of its Bash calls are not runtime-verified either. Run the documented human smoke before relying on these behaviors.
+
+### Installation profiles and the solo profile (#281)
+
+`harness:install` and `harness:update` accept `--profile solo|8-role`. `8-role` is the default: Lead plus seven child role agents (eight agents). Each profile is reported with its real count, for example `8-role: 8 agents (Lead + 7 child roles)` or `solo: 1 session agent, 0 child roles`.
+
+| Profile | Where it is available | What it installs |
+| --- | --- | --- |
+| `8-role` | every host and scope | The current eight-agent install, unchanged |
+| `solo` | Claude Code, project scope only | One solo block in `CLAUDE.md` (never `AGENTS.md`), no `.claude/agents/*.md` files, no Lead block, no `agent` key in `.claude/settings.json`, and only `/grill-me` (with the `workflows` module) |
+| `5-role` | none | Listed as unavailable: not available on any host (needs #128, #129, #228) |
+
+Solo is blocked with exit code 2 and no writes for global scope, for any other host, and for `5-role`. Install prompts for a profile only when `--profile` is omitted, no profile is recorded for the project, and solo is offered for the host and scope; Enter keeps `8-role`, and an invalid answer is asked again. When a profile is already recorded (an active install), the install keeps it without a prompt. Scripted runs should pass `--profile`:
+
+```bash
+npm run harness:install -- --host claude-code --scope project --project "$HOME/Projects/app" --profile solo
+```
+
+`harness:update` never asks for a profile. It keeps the recorded profile. A different `--profile` exits 2 with the message "Profile switching not yet supported; uninstall, then install with --profile <profile>", and nothing is written. Switching is a migration and is deferred (ADR-0021 D7). To change profile, run `npm run harness:uninstall -- --host claude-code --scope project --project <directory>`, then install with the other profile. After that uninstall the project has no installed profile, so either profile may be installed next; uninstalling the second install restores the project files as they were before it.
+
+**Global Claude Code harness install.** Solo is project scope only, and a global Lead install would also apply its rules to the project. While a global Claude Code harness install is present, a solo install or update exits 2 before any prompt, backup, or write, and names what it found: an active receipt for `~/.claude/settings.json`, or the harness Lead file or block in `~/.claude`. A global install that was uninstalled does not count. Remove the global install with `npm run harness:uninstall -- --host claude-code --scope global`, then rerun. If a global install appears after a solo install, `harness:doctor` reports it as a problem for the project.
+
+The solo profile keeps the same project settings deny and ask rules as `8-role`, with the same per-entry ownership. Presets and modules work as before. `harness:doctor` reports the profile and flags, as problems, a harness-marked file at a role name under `.claude/agents/`, an agent key in `.claude/settings.json` or `.claude/settings.local.json`, a global harness install, a missing solo block, or missing deny rules. A file at a role name with no harness marker is a non-blocking warning: it is your file, so the doctor gives no removal advice and leaves it alone.
+
+**Separation of duties is lost.** The solo profile has no independent Reviewer, QA, or Operator. Its self-review rule states that self-review does not replace independent review. The solo profile is not claimed to match the 8-role profile in outcome; no comparison has been run.
+
+Enforced versus instruction only, for the Claude Code solo profile:
+
+| Control | Enforced by the project settings | Instruction only |
+| --- | --- | --- |
+| `gh pr merge` (and the `gh.exe` variant) | Denied | Human-only merge in the solo block |
+| Destructive Git (`git reset --hard`, `git clean`), force pushes in the listed forms (`--force`, `-f`, `--force-with-lease`, `+refspec`), `git fetch --upload-pack`/`-u` | Denied | Also stated in the solo block |
+| Read and Edit of sensitive credential paths | Denied | None |
+| Read of `.env` and `.env.*` | Ask (prompts; not a deny) | None |
+| Conversational approval gates and the human-only plan approval | None | Instruction only |
+| Self-review before presenting work | None | Instruction only; not independent review |
+| Remote Git push, pull, and clone; `gh` routes other than the merge | None | Instruction only (no Operator role scopes them) |
+| Bundled short force flags such as `git push -uf` (not matched on Claude Code); `gh api` merge routes | Not matched by the deny rules (residual gap) | Instruction only |
+| Procedure skills that name Reviewer, QA, or Operator | None | Read as "you, with the human's approval" |
+
+Claude Code's loading of settings and its deny-rule matching are not runtime-verified by this harness (see the Claude Code notes above). Run the documented human smoke before you rely on solo's enforcement.
 
 ### Google Antigravity
 

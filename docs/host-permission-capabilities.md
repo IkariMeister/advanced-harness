@@ -53,6 +53,18 @@ Host follow-up: [#43](https://github.com/IkariMeister/advanced-harness/issues/43
 | Skills and MCP tool exposure scoped per role | advisory | Tools use allowlists. MCP tools are supported for External only through MCP server prefixes the human selects at install (`mcp__<server>__*` in External tools; `mcp__*` denied for every other role, Lead included), with typed read-only allow rules. Wildcard matching and the `mcp__*` deny are unverified at runtime, and MCP service aliases (jira, github, figma, stitch) have no verified Claude identity (#279). OpenCode skill.load per-role scoping has no verified Claude per-skill binding (unmapped; procedure skills follow Claude Code defaults, unverified), and procedure-skill intended-role guidance does not enforce discovery. | [documentation](../docs/adr/0013-claude-code-external-mcp-exposure.md); [regression-test](../test/claude-permission-preflight.test.ts); [regression-test](../test/claude-code-compiler.test.ts); [documentation](../skills/README.md) |
 | Per-role model routing | unverified | Explicit per-role aliases or model IDs are syntax-checked; runtime model assignment and availability are not verified (BH-043 #70). | [documentation](../README.md#agents-and-fixed-per-host-model-presets); [regression-test](../test/claude-code-compiler.test.ts) |
 
+## Claude Code solo profile
+
+Recorded for the solo profile (#281, [ADR-0021](adr/0021-installation-profiles-and-solo-profile.md)): one session agent, Claude Code project scope only. The statuses describe the solo profile itself and are not a parity claim against the 8-role profile.
+
+| Capability | Status | Scope and limitation | Evidence |
+| --- | --- | --- | --- |
+| Read-only before approval, write/execute after approval for the same role | unverified | One session agent: there is no separate same-role approval boundary. Approval gates are conversational instructions only. | [documentation](../docs/installation.md); [regression-test](../test/solo-profile.test.ts) |
+| Isolation of local Git from external/remote writes | advisory | Project settings deny `gh pr merge`, destructive Git, and sensitive credential paths for the session. Remote Git push, pull, and clone and `gh` routes other than the merge are instruction only; bundled short force flags (for example `git push -uf`) and `gh api` merge routes are not matched. | [documentation](../SECURITY.md); [regression-test](../test/solo-profile.test.ts) |
+| Command execution scoped per role (Reviewer/QA re-run path) | unsupported | No child roles: there is no per-role command scoping and no independent Reviewer or QA re-run. | [documentation](adr/0021-installation-profiles-and-solo-profile.md) |
+| Skills and MCP tool exposure scoped per role | unsupported | No child-role tool lists and no MCP selection (External is absent). Procedure-skill role names are instruction only. | [documentation](adr/0021-installation-profiles-and-solo-profile.md) |
+| Per-role model routing | unsupported | One session model; there is no per-role model routing. | [documentation](adr/0021-installation-profiles-and-solo-profile.md) |
+
 <a id="antigravity"></a>
 
 ## Antigravity

@@ -107,7 +107,7 @@ test('typing yes installs the full project footprint, and a repeated run writes 
   second.deps.recoveryDirectory = h.recovery;
   second.deps.home = h.root;
   const repeatedProject = h.project;
-  const repeated = await runInstallerFlow({ scope: 'project', project: repeatedProject, host: 'claude-code' }, second.deps);
+  const repeated = await runInstallerFlow({ scope: 'project', project: repeatedProject, host: 'claude-code', profile: '8-role' }, second.deps);
   assert.equal(repeated, 0);
   assert.equal(backupCount(h.recovery), backupsBefore, 'no new backup or receipt for an unchanged install');
   assert.ok(second.output.some(line => /No selected file needs changes/.test(line)));
@@ -155,7 +155,7 @@ test('a customized command is preserved by default and replaced only on explicit
   overwrite.deps.recoveryDirectory = h.recovery;
   overwrite.deps.home = h.root;
   const overwriteProject = h.project;
-  const status = await runInstallerFlow({ scope: 'project', project: overwriteProject, host: 'claude-code' }, overwrite.deps);
+  const status = await runInstallerFlow({ scope: 'project', project: overwriteProject, host: 'claude-code', profile: '8-role' }, overwrite.deps);
   assert.equal(status, 0);
   assert.notEqual(readFileSync(join(h.project, '.claude', 'commands', 'start-issue.md'), 'utf8'), 'my custom start\n');
   assert.ok(backupCount(h.recovery) > 0);
@@ -361,7 +361,7 @@ async function runWith(h: ReturnType<typeof harness>, answer: Answer, extra: { a
   const prompts: string[] = [];
   const output: string[] = [];
   const errors: string[] = [];
-  const status = await runInstallerFlow({ scope: 'project', project: h.project, host: 'claude-code' }, {
+  const status = await runInstallerFlow({ scope: 'project', project: h.project, host: 'claude-code', profile: '8-role' }, {
     ask: async (question, suggested) => { prompts.push(question); return answer(question, suggested); },
     output: message => { output.push(message); },
     error: message => { errors.push(message); },
@@ -448,7 +448,7 @@ test('install stamps harnessVersion on the Claude Code receipt and prints it bef
   // The Claude Code install plans the installed preflight runtime from the checkout (ADR-014), so the fixture carries its sources.
   copyRuntimeSources(harnessRoot);
   const runCommand = (_executable: string, args: string[]) => args[0] === 'rev-parse' ? commit : '';
-  assert.equal(await runInstallerFlow({ scope: 'project', project: h.project, host: 'claude-code' }, { ...h.deps, harnessRoot, runCommand }), 0);
+  assert.equal(await runInstallerFlow({ scope: 'project', project: h.project, host: 'claude-code', profile: '8-role' }, { ...h.deps, harnessRoot, runCommand }), 0);
   assert.equal(versionBeforeConfirm, true, 'version line printed before the final confirmation');
   const head = discoverReceiptChain(h.recovery, join(h.project, '.claude', 'settings.json'), 'claude-code').head;
   assert.equal(head?.receipt.version, 3, 'Claude Code receipts are written as version 3 (#279)');

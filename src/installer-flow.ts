@@ -6,7 +6,7 @@ import { agentDirectories, askAssignments, chooseConfiguration, discoverConfigur
 import { DiagnosticError, printReport, verifyRuntime } from './native-diagnostics.ts';
 import { chooseModelCatalog, type ModelDiscovery } from './opencode-model-catalog.ts';
 import { assertSafeFilesystemPath, canonicalManagedPath } from './installation-receipt.ts';
-import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, receiptReconciliationOptions, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor } from './receipt-lineage.ts';
+import { createSuccessorReceipt, discoverReceiptChain, finalizeSuccessor, isLineageReceipt, receiptReconciliationOptions, recoverFailedSuccessor, revalidatePendingSuccessor, writePendingSuccessor, type ReceiptProfile } from './receipt-lineage.ts';
 import { nowLiveLines, type PermissionRule, type ReconciliationResult } from './permission-reconciliation.ts';
 import { finishGitExclude, previewGitExclude } from './git-exclude.ts';
 import { finishCanonicalHook, promptCanonicalHook } from './canonical-git-hook.ts';
@@ -18,16 +18,23 @@ import { emitOpenCodeCommand, loadWorkflowCommands as loadValidatedWorkflowComma
 import { canonicalProcedurePath, discoverProcedureSkills, planProcedureDeployment, procedureManagedEvidence, mergeProcedureManagedEvidence, applyProcedureFiles, preflightProcedureFiles, assertNoForeignManagedFileClaims } from './procedure-deployment.ts';
 import { prepareOpenCodePreflightRuntime, planPreflightRuntimeDeployment, preflightPreflightRuntimeDeployment, applyPreflightRuntimeDeployment, formatPartialRuntimeRecoveryMessage, isPreflightRuntimeUnchanged } from './preflight-runtime-install.ts';
 import { isPreviousNpmPreflightRule } from './role-definitions.ts';
+import { recordedClaudeProfile } from './claude-code-adapter.ts';
 import {
+  askInstallProfile,
   formatModuleSummary,
+  formatProfileSummary,
   gateTextForModules,
   hasModule,
+  parseInstallProfile,
+  profileAvailability,
+  profileBlockReason,
   resolveInstallModules,
   validateInstallModuleSelection,
   type InstallModuleSelection,
+  type InstallProfileId,
 } from './install-modules.ts';
 
-export interface InstallerFlowOptions { scope?: string; project?: string; config?: string; opencode?: string; host?: string; context?: string; preset?: string; modules?: string }
+export interface InstallerFlowOptions { scope?: string; project?: string; config?: string; opencode?: string; host?: string; context?: string; preset?: string; modules?: string; profile?: string }
 export interface InstallerFlowDependencies {
   ask: Ask;
   output(message: string): void;
@@ -96,6 +103,37 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   if (options.context && dispatch.host !== 'antigravity') throw new Error('--context for model preferences is supported only with --host antigravity.');
   if (options.context && scope !== 'project') throw new Error('--context can be used only with project scope.');
 
+  // Profile (#281, ADR-0021 D4): resolved before any write. The prompt runs only when --profile is omitted and solo is offered
+  // for this host and scope; Enter keeps 8-role. A blocked profile (5-role, solo off Claude Code or at global scope) exits 2.
+  const profileHost = dispatch.host!;
+  const profileScope = scope as 'project' | 'global';
+  let profile: ReceiptProfile;
+  if (options.profile !== undefined) {
+    let requested: InstallProfileId;
+    try {
+      requested = parseInstallProfile(options.profile);
+    } catch (err) {
+      errorOutput(`${err instanceof Error ? err.message : String(err)} No files were changed.`);
+      return 2;
+    }
+    const reason = profileBlockReason(requested, profileHost, profileScope);
+    if (reason) {
+      errorOutput(`${reason} No files were changed.`);
+      return 2;
+    }
+    profile = requested as ReceiptProfile;
+  } else if (profileAvailability(profileHost, profileScope).some(entry => entry.id === 'solo' && entry.available)) {
+    // F6: an installed profile is kept without a prompt (solo or 8-role). The prompt runs only when no profile is recorded, for
+    // example after an uninstall; a restored receipt is not an installed profile (F1).
+    const recorded = profileHost === 'claude-code'
+      ? recordedClaudeProfile({ scope: profileScope, ...(project ? { project } : {}), home, recoveryDirectory: deps.recoveryDirectory ?? env.ADVANCED_HARNESS_RECOVERY_DIR })
+      : undefined;
+    profile = recorded ?? await askInstallProfile(ask, message => output(message));
+  } else {
+    profile = '8-role';
+  }
+  output(`Profile: ${formatProfileSummary(profile)}`);
+
   const harnessRoot = deps.harnessRoot ?? resolve(fileURLToPath(new URL('..', import.meta.url)));
   const stamp = toVersionStamp(readSourceVersion(harnessRoot, deps.runCommand));
   const selectedModules: InstallModuleSelection = resolveInstallModules({ preset: options.preset, modules: options.modules });
@@ -107,7 +145,8 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
   }
   for (const warning of moduleValidation.warnings) output(`Warning: ${warning}`);
   output(`Modules: ${formatModuleSummary(selectedModules)}`);
-  if (dispatch.host) for (const line of describeModelSupport(dispatch.host)) output(line);
+  // Solo has one session model and no role models, so the per-role model text is not shown for it (F3).
+  if (dispatch.host && !(dispatch.host === 'claude-code' && profile === 'solo')) for (const line of describeModelSupport(dispatch.host)) output(line);
 
   if (dispatch.host === 'claude-code') {
     const adapter = (deps.getHostAdapter ?? getHostAdapter)('claude-code');
@@ -122,6 +161,7 @@ export async function runInstallerFlow(options: InstallerFlowOptions, deps: Inst
       harnessVersion: stamp,
       harnessRoot,
       modules: selectedModules,
+      profile,
       ask,
       output,
       error: errorOutput,

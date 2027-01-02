@@ -5,15 +5,18 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parseDocument } from 'yaml';
 import type { HarnessVersionStamp, V2Receipt } from './receipt-lineage.ts';
+import { isRestoredReceipt, profileOfReceipt, type ReceiptProfile } from './receipt-lineage.ts';
 import {
   askCustomModuleList,
   assertRemovedModuleFilesMatch,
   defaultModuleSelection,
   diffModuleSelections,
+  formatProfileSummary,
   hasModule,
   planRemovedModuleFiles,
   type InstallModuleSelection,
 } from './install-modules.ts';
+import { compileClaudeSoloBlock, soloEnforcedLines, soloInstructionOnlyLines } from './solo-profile.ts';
 import { settingsStateText, type ClaudeSettingsOwnership } from './claude-settings-ownership.ts';
 import { formatVersionStamp } from './harness-version.ts';
 import { assertSafeFilesystemPath } from './installation-receipt.ts';
@@ -34,6 +37,7 @@ import {
   claudeMcpServerOfToolEntry,
   claudeMcpServersFromTools,
   claudeMcpToolEntry,
+  emptyClaudeMcpSelection,
   normalizeClaudeMcpServers,
   validateClaudeMcpAllowRule,
   type ClaudeMcpSelection,
@@ -56,12 +60,13 @@ import {
   type PreflightRuntimeDeployment,
   type PreflightRuntimeReport,
 } from './preflight-runtime-install.ts';
-import { loadWorkflowCommands, workflowCommandIds } from './workflow-commands.ts';
+import { loadWorkflowCommands, profileCommandIds, workflowCommandIds } from './workflow-commands.ts';
 import {
   claudeAdvisories,
   claudeChildRoles,
   claudeDisclosures,
   claudeMarkers,
+  claudeSoloMarkers,
   claudeModelAliases,
   claudePresetModels,
   isClaudeModelValue,
@@ -99,6 +104,11 @@ export interface ClaudeCodeInstallOptions {
   hasPendingSharedLocations?: boolean | undefined;
   /** Selected installation modules (BH-080 / #282). Defaults to `standard` when omitted. */
   modules?: InstallModuleSelection | undefined;
+  /**
+   * Installation profile (#281, ADR-0021). Omitted means the recorded profile, else 8-role. A differing profile on an existing
+   * install stops before any write: switching is not supported yet.
+   */
+  profile?: ReceiptProfile | undefined;
   /** When true, `--preset custom` without `--modules` prompts after receipt discovery (R3). */
   deferCustomModulePrompt?: boolean | undefined;
   /** Called right after `effectiveModules` is resolved to prepare deferred shared locations (Q1). */
@@ -125,6 +135,8 @@ export interface ClaudeCodeDoctorResult {
   /** Non-blocking findings (for example External has no MCP prefix). They never make ok false. */
   warnings: string[];
   notes: string[];
+  /** The profile the checked install is on (#281). Undefined when the harness is not installed. */
+  profile?: ReceiptProfile | undefined;
 }
 
 export interface ClaudeCodeDeploymentItem {
@@ -332,6 +344,72 @@ export async function askClaudeMcp(installed: ClaudeMcpSelection, ask: Ask, outp
   return { servers, allow };
 }
 
+/**
+ * The installed profile of the active receipt head (#281, ADR-0021 D2). Undefined when there is no head, or when the head is a
+ * restored receipt (F1): an uninstalled installation is no installed profile, so a reinstall may choose either profile.
+ */
+const installedProfileOfHead = (head: ReceiptSnapshot['head']): ReceiptProfile | undefined =>
+  head === undefined || isRestoredReceipt(head.receipt) ? undefined : profileOfReceipt(head.receipt);
+
+/**
+ * The profile recorded by the active Claude Code receipt for this scope, or undefined when no installed profile is recorded
+ * (no receipt, or a restored one). Read-only; the installer and update flows use it to keep the recorded profile.
+ */
+export function recordedClaudeProfile(options: { scope: 'project' | 'global'; project?: string | undefined; home: string; recoveryDirectory?: string | undefined }): ReceiptProfile | undefined {
+  if (options.scope === 'project' && !options.project) return undefined;
+  const target = claudeTarget(options.scope, options.scope === 'global' ? options.home : resolve(options.project!));
+  const backupParent = options.recoveryDirectory ?? process.env.ADVANCED_HARNESS_RECOVERY_DIR ?? join(options.home, 'Projects', 'advanced-harness-backups');
+  const head = discoverReceiptChain(backupParent, join(target.claudeDirectory, 'settings.json'), 'claude-code').head;
+  return installedProfileOfHead(head);
+}
+
+/** The Lead preface and the child-role preface that the compiler writes into every role file (claude-code-compiler.ts). */
+const harnessPrefacePattern = /^(?:Lead for this Claude Code project\.|Generated advanced-harness subagent\.)/m;
+
+/**
+ * The agent key state of the project's .claude/settings.local.json, which Claude Code also reads (F2, F8). An unreadable or
+ * unparsable file is 'unreadable' (N5): solo cannot confirm that it sets no agent key, so the caller fails closed.
+ */
+function localSettingsAgentKey(target: ClaudeTarget): 'none' | 'agent-key' | 'unreadable' {
+  const path = join(target.claudeDirectory, 'settings.local.json');
+  if (!existsSync(path)) return 'none';
+  let parsed: unknown;
+  try { parsed = JSON.parse(readFileSync(path, 'utf8')); } catch { return 'unreadable'; }
+  return (parsed as Record<string, unknown> | null)?.agent !== undefined ? 'agent-key' : 'none';
+}
+
+/**
+ * A global Claude Code harness install, described for a refusal message, or undefined when none is found (F2). An active receipt
+ * for ~/.claude/settings.json counts; a restored (uninstalled) one does not. Without a receipt, the harness-named Lead file or a
+ * harness block in ~/.claude/CLAUDE.md counts. Generic files in ~/.claude do not.
+ */
+export function globalClaudeHarnessInstall(home: string, recoveryDirectory: string): string | undefined {
+  const global = claudeTarget('global', resolve(home));
+  const settingsPath = join(global.claudeDirectory, 'settings.json');
+  // N2: a pending or forked global chain cannot be read as "no install". It counts as found, so solo install refuses and doctor reports it.
+  let head: ReceiptSnapshot['head'];
+  try { head = discoverReceiptChain(recoveryDirectory, settingsPath, 'claude-code').head; }
+  catch (err) { return `an unreadable receipt chain for ${settingsPath} in ${recoveryDirectory} (${err instanceof Error ? err.message : String(err)}); its state is unknown`; }
+  if (head !== undefined && !isRestoredReceipt(head.receipt)) return `an active receipt for ${settingsPath} in ${recoveryDirectory}`;
+  const lead = join(global.claudeDirectory, 'agents', 'lead.md');
+  if (readIfExists(lead)?.includes('Lead for this Claude Code project.')) return lead;
+  const memoryPath = join(global.memoryDirectory, 'CLAUDE.md');
+  const memory = readIfExists(memoryPath);
+  if (memory !== undefined && (memory.includes(claudeMarkers.start) || memory.includes(claudeSoloMarkers.start))) return `the harness block in ${memoryPath}`;
+  return undefined;
+}
+
+/** Removes the agent key from settings text for planning only (the doctor compiles the expected files around a stray key). */
+function settingsTextWithoutAgentKey(text: string | undefined): string | undefined {
+  if (text === undefined) return undefined;
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object' || parsed.agent === undefined) return undefined;
+    delete parsed.agent;
+    return JSON.stringify(parsed, null, 2) + '\n';
+  } catch { return undefined; }
+}
+
 export function planClaudeDeployment(
   targetOrProject: string | ClaudeTarget,
   agentsDirectory: string,
@@ -344,10 +422,15 @@ export function planClaudeDeployment(
   /** The Operator preflight command substituted into role text (ADR-014 D7). Required so callers never fall back silently. */
   preflightCommand: string,
   /** Selected installation modules (BH-080 / #282). Defaults to `standard` when omitted. */
-  modules?: InstallModuleSelection
+  modules?: InstallModuleSelection,
+  /** Installation profile (#281, ADR-0021). Solo deploys no role agents, no Lead block, and no agent key. */
+  profile: ReceiptProfile = '8-role',
+  /** Planning-only settings text that replaces the file on disk (the doctor passes it without a stray agent key). */
+  settingsText?: string | undefined
 ): { files: ClaudeCodeDeploymentItem[]; mappings: Record<NativeRole, ClaudeRoleMapping>; settingsPath: string; models: Record<NativeRole, string>; skills: ProcedureFilePlan[]; mcp: ClaudeMcpSelection; settings: SettingsMerge } {
   const target = asTarget(targetOrProject);
   const { claudeDirectory, label } = target;
+  const solo = profile === 'solo';
   const roles = loadRoleDefinitions(agentsDirectory, preflightCommand, modules);
   const mappings = mappingsFor(roles, mcp);
   const workflowsEnabled = hasModule(modules, 'workflows');
@@ -359,14 +442,21 @@ export function planClaudeDeployment(
 
   const raw: Array<Omit<ClaudeCodeDeploymentItem, 'currentContent' | 'status'>> = [];
   const memoryPath = join(target.memoryDirectory, 'CLAUDE.md');
+  // The solo block has its own markers and never shares a file with the Lead block (ADR-0021 D3).
+  const blockPair = solo ? claudeSoloMarkers : claudeMarkers;
   raw.push({
     relativePath: memoryLabel(target),
     absolutePath: memoryPath,
-    content: mergeClaudeMemory(readIfExists(memoryPath), compileClaudeLeadBlock(mappings, models, target.scope), target.scope === 'project'),
+    content: mergeClaudeMemory(
+      readIfExists(memoryPath),
+      solo ? compileClaudeSoloBlock(modules, preflightCommand) : compileClaudeLeadBlock(mappings, models, target.scope),
+      target.scope === 'project',
+      blockPair
+    ),
     kind: 'instructions',
     merged: true,
   });
-  for (const role of nativeRoles) {
+  for (const role of solo ? [] : nativeRoles) {
     raw.push({
       relativePath: `${label}agents/${role}.md`,
       absolutePath: join(claudeDirectory, 'agents', `${role}.md`),
@@ -376,7 +466,7 @@ export function planClaudeDeployment(
     });
   }
   if (workflowsEnabled && commands) {
-    for (const id of workflowCommandIds) {
+    for (const id of profileCommandIds(profile)) {
       raw.push({
         relativePath: `${label}commands/${id}.md`,
         absolutePath: join(claudeDirectory, 'commands', `${id}.md`),
@@ -387,7 +477,7 @@ export function planClaudeDeployment(
     }
   }
   const settingsPath = join(claudeDirectory, 'settings.json');
-  const settingsMerge = mergeClaudeSettingsWithOwnership(readIfExists(settingsPath), mcp, settingsPrior);
+  const settingsMerge = mergeClaudeSettingsWithOwnership(settingsText ?? readIfExists(settingsPath), mcp, settingsPrior, profile);
   raw.push({
     relativePath: `${label}settings.json`,
     absolutePath: settingsPath,
@@ -407,11 +497,11 @@ export function planClaudeDeployment(
     } else if (item.kind === 'instructions') {
       // Only the managed block is compared. A hand-edited block that the harness did not write
       // (not equal to the prior receipt's block) requires explicit overwrite confirmation.
-      const existingBlock = extractClaudeLeadBlock(currentContent);
-      const compiledBlock = extractClaudeLeadBlock(item.content);
+      const existingBlock = extractClaudeLeadBlock(currentContent, blockPair);
+      const compiledBlock = extractClaudeLeadBlock(item.content, blockPair);
       const prior = priorByPath.get(canonical(item.absolutePath));
       const priorText = prior && !('absent' in prior.after) && typeof prior.after.content === 'string' ? prior.after.content : undefined;
-      const priorBlock = priorText === undefined ? undefined : extractClaudeLeadBlock(priorText);
+      const priorBlock = priorText === undefined ? undefined : extractClaudeLeadBlock(priorText, blockPair);
       status = existingBlock !== undefined && existingBlock !== compiledBlock && existingBlock !== priorBlock ? 'customized' : 'outdated';
     } else if (item.merged) {
       // The merge already preserved unrelated user content; only the managed part changes.
@@ -434,6 +524,19 @@ export function planClaudeDeployment(
   return { files, mappings, settingsPath, models, skills, mcp, settings: settingsMerge };
 }
 
+/**
+ * Evidence a reinstall may carry over from a restored head (#281 N1). The uninstall ended ownership of every file it removed or
+ * restored, so its entries are stale: a later uninstall would compare them with the user's edits or restore an old before-state.
+ * Only the settings entry (its ownership restarts, #295) survives, plus every preflight-runtime entry with an active digest whose
+ * file exists at reinstall time (unchanged or locally modified; #281 R1). Planning then reports an unchanged file as identical or
+ * outdated, and a modified file still refuses or asks. Entries for removed files are dropped.
+ */
+function restoredHeadManagedFiles(managedFiles: readonly ManagedFileEvidence[]): ManagedFileEvidence[] {
+  const retainedRuntimeFile = (m: ManagedFileEvidence): boolean =>
+    m.kind === 'preflight-runtime' && !('absent' in m.after) && m.after.digest !== undefined && existsSync(m.path);
+  return managedFiles.filter(m => m.kind === 'config' || retainedRuntimeFile(m));
+}
+
 export async function installClaudeCode(options: ClaudeCodeInstallOptions): Promise<number> {
   const { scope, project, ask, output, error } = options;
   const home = options.home ?? process.env.USERPROFILE ?? process.env.HOME ?? '';
@@ -443,6 +546,10 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   }
   if (scope === 'global' && !home) {
     error('Cannot locate the home directory for a global Claude Code install. No files were changed.');
+    return 2;
+  }
+  if (options.profile === 'solo' && scope !== 'project') {
+    error('Profile solo is available only at project scope (pilot, #281); global solo is deferred. No files were changed.');
     return 2;
   }
   const target = claudeTarget(scope, scope === 'global' ? home : project!);
@@ -471,8 +578,36 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   }
 
   const snapshot = discoverReceiptChain(backupParent, join(target.claudeDirectory, 'settings.json'), 'claude-code');
+  // Profile (#281, ADR-0021 D2, D7): omitted keeps the recorded profile. A differing profile stops before any prompt or write.
+  const installedProfile: ReceiptProfile | undefined = installedProfileOfHead(snapshot.head);
+  const profile: ReceiptProfile = options.profile ?? installedProfile ?? '8-role';
+  if (installedProfile !== undefined && profile !== installedProfile) {
+    error(`Profile switching not yet supported; uninstall, then install with --profile ${profile}. The installed profile is ${installedProfile}. No files were changed.`);
+    return 2;
+  }
+  // F2 (ADR-0021): solo is project scope only. A global harness install would apply its Lead rules to this project too, and a
+  // stray agent key in .claude/settings.local.json would override the solo profile. Both stop before any prompt, backup, or write.
+  if (profile === 'solo') {
+    const globalFound = globalClaudeHarnessInstall(home, backupParent);
+    if (globalFound !== undefined) {
+      error(`Profile solo is refused: a global Claude Code harness install was found (${globalFound}). Solo is project scope only, and the global Lead rules would also apply to this project. Remove the global install first with npm run harness:uninstall -- --host claude-code --scope global, then rerun. No files were changed.`);
+      return 2;
+    }
+    const localAgent = localSettingsAgentKey(target);
+    if (localAgent === 'agent-key') {
+      error(`${target.label}settings.local.json already sets an agent key; the solo profile never writes one and will not change it. Remove it by hand, then rerun. No files were changed.`);
+      return 2;
+    }
+    if (localAgent === 'unreadable') {
+      error(`${target.label}settings.local.json could not be read or parsed, so the solo profile cannot confirm that it sets no agent key. Fix it by hand, then rerun. No files were changed.`);
+      return 2;
+    }
+  }
+  output(`Profile: ${formatProfileSummary(profile)}`);
+  // A restored head no longer owns the files its uninstall removed (F1, N1): stale evidence is dropped, so the reinstall neither
+  // claims them nor restores a stale state on a later uninstall. Settings evidence is kept; its ownership restarts below.
   const priorManagedFiles = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.managedFiles
-    ? snapshot.head.receipt.managedFiles
+    ? (isRestoredReceipt(snapshot.head.receipt) ? restoredHeadManagedFiles(snapshot.head.receipt.managedFiles) : snapshot.head.receipt.managedFiles)
     : [];
   const previousModules: InstallModuleSelection = snapshot.head && isLineageReceipt(snapshot.head.receipt) && snapshot.head.receipt.modules
     ? snapshot.head.receipt.modules
@@ -489,7 +624,8 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     read: p => readFileSync(p),
     sha256: buf => createHash('sha256').update(buf).digest('hex'),
   });
-  const installedMcp = installedClaudeMcp(target, snapshot.head);
+  // Solo has no External agent, so no MCP selection is read, asked, or written (ADR-0021 D5).
+  const installedMcp = profile === 'solo' ? emptyClaudeMcpSelection() : installedClaudeMcp(target, snapshot.head);
 
   const settingsPath = join(target.claudeDirectory, 'settings.json');
   let settingsPrior: SettingsPrior;
@@ -499,7 +635,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   let plan: ReturnType<typeof planClaudeDeployment>;
   try {
     // Plan once with the installed models and MCP selection so malformed targets stop before any prompt.
-    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, undefined, installedMcp, settingsPrior, preflightRuntime.command, effectiveModules);
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, undefined, installedMcp, settingsPrior, preflightRuntime.command, effectiveModules, profile);
   } catch (err) {
     error(err instanceof Error ? err.message : String(err));
     return 2;
@@ -515,39 +651,46 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     return 2;
   }
 
-  let models: Record<NativeRole, string>;
-  try {
-    models = await askClaudeModels(plan.models, ask, output);
-  } catch (err) {
-    error(err instanceof Error && err.message.endsWith('No files were changed.') ? err.message : 'Claude Code model prompt was closed or rejected. No files were changed.');
-    return 2;
-  }
-  let mcpSelection: ClaudeMcpSelection;
-  try {
-    mcpSelection = await askClaudeMcp(installedMcp, ask, output);
-  } catch (err) {
-    error(err instanceof Error && err.message.endsWith('No files were changed.') ? err.message : 'Claude Code MCP prompt was closed or rejected. No files were changed.');
-    return 2;
+  // Solo has no role models and no External MCP (ADR-0021 D5): those prompts are not asked.
+  let models: Record<NativeRole, string> = plan.models;
+  let mcpSelection: ClaudeMcpSelection = installedMcp;
+  if (profile !== 'solo') {
+    try {
+      models = await askClaudeModels(plan.models, ask, output);
+    } catch (err) {
+      error(err instanceof Error && err.message.endsWith('No files were changed.') ? err.message : 'Claude Code model prompt was closed or rejected. No files were changed.');
+      return 2;
+    }
+    try {
+      mcpSelection = await askClaudeMcp(installedMcp, ask, output);
+    } catch (err) {
+      error(err instanceof Error && err.message.endsWith('No files were changed.') ? err.message : 'Claude Code MCP prompt was closed or rejected. No files were changed.');
+      return 2;
+    }
   }
   const mcpChanged = JSON.stringify(mcpSelection) !== JSON.stringify(plan.mcp);
   if (mcpChanged || nativeRoles.some(role => models[role] !== plan.models[role])) {
     try {
-      plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, mcpSelection, settingsPrior, preflightRuntime.command, effectiveModules);
+      plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, mcpSelection, settingsPrior, preflightRuntime.command, effectiveModules, profile);
     } catch (err) {
       error(err instanceof Error ? err.message : String(err));
       return 2;
     }
   }
-  output('\nModel assignments (availability unverified):');
-  for (const role of nativeRoles) output(`  ${role}: ${models[role]}`);
+  if (profile !== 'solo') {
+    output('\nModel assignments (availability unverified):');
+    for (const role of nativeRoles) output(`  ${role}: ${models[role]}`);
+  }
   const externalPath = canonical(join(target.claudeDirectory, 'agents', 'external.md'));
   // The external.md overwrite decision is still open when its file is customized and the MCP selection changes (#292).
   const mcpDecisionPending = mcpChanged && plan.files.some(f => f.status === 'customized' && canonical(f.absolutePath) === externalPath);
   const [externalMcpLine, allowRulesLine] = claudeMcpSummaryLines(mcpSelection, mcpDecisionPending
     ? { external: 'External MCP (requested; depends on the external.md overwrite decision)', allow: 'MCP allow rules (requested)' }
     : { external: 'External MCP (normalized)', allow: 'MCP allow rules (permissions.allow)' });
-  output(`\n${externalMcpLine}`);
-  output(allowRulesLine);
+  if (profile !== 'solo') {
+    output(`\n${externalMcpLine}`);
+    output(allowRulesLine);
+  }
 
   if (scope === 'project' && !existsSync(join(project!, 'AGENTS.md'))) {
     output('Warning: AGENTS.md was not found in this project. The @AGENTS.md reference in CLAUDE.md will add nothing until it exists.');
@@ -578,7 +721,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
   if (externalKept) {
     // External's tools live in the kept file, so the new selection must not reach any other file or the receipt.
     mcpSelection = installedMcp;
-    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, settingsPrior, preflightRuntime.command, effectiveModules);
+    plan = planClaudeDeployment(target, agentsDir, commandsDir, priorManagedFiles, models, installedMcp, settingsPrior, preflightRuntime.command, effectiveModules, profile);
     const acceptedCustomized = new Set(selectedFilesToWrite.filter(f => f.status === 'customized').map(f => canonical(f.absolutePath)));
     selectedFilesToWrite.length = 0;
     for (const f of plan.files) {
@@ -651,14 +794,19 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     return 0;
   }
 
-  output('Settings and CLAUDE.md are merged: unrelated content is preserved. Unsupported mappings are withheld, not approximated:');
-  for (const line of claudeDisclosures(plan.mappings)) output(`  - ${line}`);
-  const advisories = claudeAdvisories(plan.mappings);
+  if (profile === 'solo') {
+    output('Solo profile: settings.json and CLAUDE.md are merged; unrelated content is preserved. Enforced for the session:');
+    for (const line of soloEnforcedLines) output(`  - ${line}`);
+  } else {
+    output('Settings and CLAUDE.md are merged: unrelated content is preserved. Unsupported mappings are withheld, not approximated:');
+    for (const line of claudeDisclosures(plan.mappings)) output(`  - ${line}`);
+  }
+  const advisories = profile === 'solo' ? [...soloInstructionOnlyLines] : claudeAdvisories(plan.mappings);
   if (advisories.length) {
     output('Advisory on Claude Code (instruction only, not enforced):');
     for (const line of advisories) output(`  - ${line}`);
   }
-  if (scope === 'project') {
+  if (scope === 'project' && profile !== 'solo') {
     output('Note (project scope): generated .claude/agents/ files embed an absolute path under your home directory for the installed preflight runtime, which is machine-specific if committed for teammates or CI (ADR-014).');
   }
   if (scope === 'global') {
@@ -758,7 +906,7 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
     targetFinal,
     {},
     options.harnessVersion,
-    { host: 'claude-code', managedFiles: combinedManagedFiles, claudeMcp: mcpSelection, modules: effectiveModules, ...(claudeSettings ? { claudeSettings } : {}) }
+    { host: 'claude-code', managedFiles: combinedManagedFiles, claudeMcp: mcpSelection, modules: effectiveModules, profile, ...(claudeSettings ? { claudeSettings } : {}) }
   );
   const pending = writePendingSuccessor(snapshot, successor);
   const receiptPath = pending.path;
@@ -822,12 +970,20 @@ export async function installClaudeCode(options: ClaudeCodeInstallOptions): Prom
 
   output('\nClaude Code harness deployment complete (runtime not verified).');
   if (selectedSkills.size) output('Reusable procedure skills deployed.');
-  output(`• ${memoryLabel(target)} Lead block and ${target.label}settings.json (agent: lead, gh pr merge denied) are configured.`);
-  output(`• Subagents: ${claudeChildRoles.join(', ')} plus lead in ${target.label}agents.`);
-  output(`• Workflow commands: ${workflowCommandIds.join(', ')} in ${target.label}commands.`);
-  output(`• External MCP: ${mcpSelection.servers.length ? mcpSelection.servers.map(claudeMcpToolEntry).join(', ') : 'none selected'}; read-only allow rules: ${mcpSelection.allow.length ? mcpSelection.allow.join(', ') : 'none'}. Every other role denies mcp__*.`);
-  output('Withheld or unsupported on Claude Code:');
-  for (const line of claudeDisclosures(plan.mappings)) output(`  - ${line}`);
+  if (profile === 'solo') {
+    output(`• ${memoryLabel(target)} solo block and ${target.label}settings.json (deny rules; no agent key; gh pr merge denied) are configured.`);
+    output('• Subagents: none (solo profile: 1 session agent, 0 child roles); no role files or Lead block are written.');
+    if (hasModule(effectiveModules, 'workflows')) output(`• Workflow commands: ${profileCommandIds(profile).join(', ')} in ${target.label}commands.`);
+    output('Enforced for the session on Claude Code:');
+    for (const line of soloEnforcedLines) output(`  - ${line}`);
+  } else {
+    output(`• ${memoryLabel(target)} Lead block and ${target.label}settings.json (agent: lead, gh pr merge denied) are configured.`);
+    output(`• Subagents: ${claudeChildRoles.join(', ')} plus lead in ${target.label}agents.`);
+    output(`• Workflow commands: ${workflowCommandIds.join(', ')} in ${target.label}commands.`);
+    output(`• External MCP: ${mcpSelection.servers.length ? mcpSelection.servers.map(claudeMcpToolEntry).join(', ') : 'none selected'}; read-only allow rules: ${mcpSelection.allow.length ? mcpSelection.allow.join(', ') : 'none'}. Every other role denies mcp__*.`);
+    output('Withheld or unsupported on Claude Code:');
+    for (const line of claudeDisclosures(plan.mappings)) output(`  - ${line}`);
+  }
   if (advisories.length) {
     output('Advisory on Claude Code (instruction only, not enforced):');
     for (const line of advisories) output(`  - ${line}`);
@@ -858,32 +1014,64 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
   // A plain CLAUDE.md or settings.json is common without the harness, so only harness-owned markers
   // (Lead agent file or Lead block) decide between a project and a global install.
   const hasHarnessMarker = (target: ClaudeTarget) => existsSync(join(target.claudeDirectory, 'agents', 'lead.md'))
-    || (readIfExists(join(target.memoryDirectory, 'CLAUDE.md'))?.includes(claudeMarkers.start) ?? false);
+    || (readIfExists(join(target.memoryDirectory, 'CLAUDE.md'))?.includes(claudeMarkers.start) ?? false)
+    || (readIfExists(join(target.memoryDirectory, 'CLAUDE.md'))?.includes(claudeSoloMarkers.start) ?? false);
   const projectHarness = project !== undefined && hasHarnessMarker(claudeTarget('project', project));
   const global = options.home ? claudeTarget('global', resolve(options.home)) : undefined;
-  const globalInstalled = global !== undefined && hasHarnessMarker(global);
+  // Receipts (F1, F5): a restored head is an uninstalled install and counts as none; an active project receipt is a project install.
+  const recoveryDirectory = options.recoveryDirectory ?? process.env.ADVANCED_HARNESS_RECOVERY_DIR ?? join(options.home ?? homedir(), 'Projects', 'advanced-harness-backups');
+  let receiptError: string | undefined;
+  const headOf = (target: ClaudeTarget): ReceiptSnapshot['head'] => {
+    try {
+      return discoverReceiptChain(recoveryDirectory, join(target.claudeDirectory, 'settings.json'), 'claude-code').head;
+    } catch (err) {
+      receiptError ??= err instanceof Error ? err.message : String(err);
+      return undefined;
+    }
+  };
+  const projectTarget = project !== undefined ? claudeTarget('project', project) : undefined;
+  const projectHead = projectTarget ? headOf(projectTarget) : undefined;
+  const projectReceiptActive = projectHead !== undefined && !isRestoredReceipt(projectHead.receipt);
+  const globalHead = global ? headOf(global) : undefined;
+  const globalReceiptActive = globalHead !== undefined && !isRestoredReceipt(globalHead.receipt);
+  const globalInstalled = global !== undefined && (hasHarnessMarker(global) || globalReceiptActive);
   // Without a global install, generic project files still get a detailed (incomplete) project report.
-  const projectInstalled = projectHarness || (!globalInstalled && project !== undefined && markers.some(rel => existsSync(join(project, rel))));
+  const projectInstalled = projectHarness || projectReceiptActive || (!globalInstalled && project !== undefined && markers.some(rel => existsSync(join(project, rel))));
   if (!projectInstalled && !globalInstalled) {
     issues.push(project
       ? 'Claude Code harness is not installed in this project (no CLAUDE.md, .claude/settings.json, or .claude/agents/lead.md) or in ~/.claude.'
       : 'Claude Code harness is not installed in ~/.claude (no agents/lead.md or Lead block in CLAUDE.md).');
     return { ok: false, issues, warnings, notes };
   }
-  const target = projectInstalled ? claudeTarget('project', project!) : global!;
+  const target = projectInstalled ? projectTarget! : global!;
   if (target.scope === 'global') notes.push(`Inspecting the global Claude Code install in ${target.claudeDirectory}.`);
   const settingsLabel = `${target.label}settings.json`;
 
   // The installed MCP selection comes from the active receipt; installs from before #279 fall back to External's files.
-  let head: ReceiptSnapshot['head'] = undefined;
-  try {
-    const recoveryDirectory = options.recoveryDirectory ?? process.env.ADVANCED_HARNESS_RECOVERY_DIR ?? join(options.home ?? homedir(), 'Projects', 'advanced-harness-backups');
-    head = discoverReceiptChain(recoveryDirectory, join(target.claudeDirectory, 'settings.json'), 'claude-code').head;
-  } catch (err) {
-    notes.push(`Recovery receipts could not be read; the MCP selection falls back to installed External files (${err instanceof Error ? err.message : String(err)}).`);
-  }
+  const head = projectInstalled ? projectHead : globalHead;
+  if (receiptError !== undefined) notes.push(`Recovery receipts could not be read; the MCP selection falls back to installed External files (${receiptError}).`);
   const mcp = installedClaudeMcp(target, head);
   notes.push(`External MCP selection: ${mcp.servers.length ? mcp.servers.map(claudeMcpToolEntry).join(', ') : 'none'}; allow rules: ${mcp.allow.length ? mcp.allow.join(', ') : 'none'}.`);
+  // Profile (#281, ADR-0021 D2): the active receipt decides; a solo block in CLAUDE.md is the fallback when no installed profile is recorded.
+  const activeHead = head && !isRestoredReceipt(head.receipt) ? head : undefined;
+  const profile: ReceiptProfile = activeHead
+    ? profileOfReceipt(activeHead.receipt)
+    : (readIfExists(join(target.memoryDirectory, 'CLAUDE.md'))?.includes(claudeSoloMarkers.start) ? 'solo' : '8-role');
+  const headReceipt = activeHead && isLineageReceipt(activeHead.receipt) ? activeHead.receipt : undefined;
+  const soloModules: InstallModuleSelection | undefined = profile === 'solo' ? headReceipt?.modules : undefined;
+  notes.push(profile === 'solo' ? 'Profile: solo (1 session agent, 0 child roles).' : 'Profile: 8-role (8 agents: Lead + 7 child roles).');
+  // The settings.json agent key is reported below with the other solo findings (F8): it no longer stops the check.
+  const settingsPath = join(target.claudeDirectory, 'settings.json');
+  if (profile === 'solo') {
+    notes.push(...soloEnforcedLines.map(line => `Enforced: ${line}`));
+    notes.push(...soloInstructionOnlyLines.map(line => `Instruction only (not enforced): ${line}`));
+    // F2: a global harness install is a problem for the project solo install, whenever it appears.
+    const globalFound = target.scope === 'project' && options.home !== undefined ? globalClaudeHarnessInstall(options.home, recoveryDirectory) : undefined;
+    if (globalFound !== undefined) issues.push(`A global Claude Code harness install was found (${globalFound}). Solo is project scope only, and the global Lead rules also apply to this project. Remove the global install with npm run harness:uninstall -- --host claude-code --scope global.`);
+    const localAgent = localSettingsAgentKey(target);
+    if (localAgent === 'agent-key') issues.push(`${target.label}settings.local.json has an agent key; the solo profile writes none and Claude Code reads this file too. Remove it by hand, then rerun the doctor.`);
+    else if (localAgent === 'unreadable') issues.push(`${target.label}settings.local.json could not be read or parsed; the solo profile cannot confirm that it sets no agent key. Fix it by hand, then rerun the doctor.`);
+  }
 
   let plan: ReturnType<typeof planClaudeDeployment>;
   try {
@@ -894,10 +1082,12 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
       scope: target.scope,
       ...(target.scope === 'project' ? { project: project! } : {}),
     }).command;
-    plan = planClaudeDeployment(target, options.agentsDirectory ?? defaultAgentsDirectory(), options.commandsDirectory ?? defaultCommandsDirectory(), [], undefined, mcp, { kind: 'fresh' }, preflightCommand);
+    // A stray agent key is planned around (the merge would refuse it); the settings checks below still report it.
+    const settingsForPlan = profile === 'solo' ? settingsTextWithoutAgentKey(readIfExists(settingsPath)) : undefined;
+    plan = planClaudeDeployment(target, options.agentsDirectory ?? defaultAgentsDirectory(), options.commandsDirectory ?? defaultCommandsDirectory(), [], undefined, mcp, { kind: 'fresh' }, preflightCommand, soloModules, profile, settingsForPlan);
   } catch (err) {
     issues.push(`Cannot compile the expected Claude Code files: ${err instanceof Error ? err.message : String(err)}`);
-    return { ok: false, issues, warnings, notes };
+    return { ok: false, issues, warnings, notes, profile };
   }
 
   for (const f of plan.files) {
@@ -910,10 +1100,30 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
   if (target.scope === 'global') {
     if (memory.status !== 'current') issues.push('~/.claude/CLAUDE.md Lead orchestration block is missing or outdated.');
     else notes.push('~/.claude/CLAUDE.md contains the Lead orchestration block.');
-  } else if (memory.status !== 'current') issues.push('CLAUDE.md Lead orchestration block or @AGENTS.md reference is missing or outdated.');
-  else notes.push('CLAUDE.md contains the Lead orchestration block and @AGENTS.md reference.');
+  } else if (memory.status !== 'current') issues.push(profile === 'solo'
+    ? 'CLAUDE.md solo harness block or @AGENTS.md reference is missing or outdated.'
+    : 'CLAUDE.md Lead orchestration block or @AGENTS.md reference is missing or outdated.');
+  else notes.push(profile === 'solo'
+    ? 'CLAUDE.md contains the solo harness block and @AGENTS.md reference.'
+    : 'CLAUDE.md contains the Lead orchestration block and @AGENTS.md reference.');
 
-  for (const role of nativeRoles) {
+  if (profile === 'solo') {
+    // The solo profile deploys no role files (ADR-0021 D3). Claude Code loads any file at a role path as a child agent. A file is
+    // a harness file only on the harness preface marker or in the active receipt's managed files (F4); its removal is advised only
+    // then. Any other file at a role path is a non-blocking warning, and the user's own file is left alone.
+    const receiptManaged = activeHead && isLineageReceipt(activeHead.receipt) ? activeHead.receipt.managedFiles ?? [] : [];
+    for (const role of nativeRoles) {
+      const path = join(target.claudeDirectory, 'agents', `${role}.md`);
+      if (!existsSync(path)) continue;
+      const harnessFile = harnessPrefacePattern.test(readFileSync(path, 'utf8')) || receiptManaged.some(m => canonical(m.path) === canonical(path));
+      if (harnessFile) {
+        issues.push(`${target.label}agents/${role}.md is a harness role file; the solo profile deploys none. Remove it by hand.`);
+      } else {
+        warnings.push(`${target.label}agents/${role}.md exists but is not a harness file (no harness marker in it); the solo profile deploys no role agents, and Claude Code loads it as a child agent. It is left alone.`);
+      }
+    }
+  }
+  for (const role of profile === 'solo' ? [] : nativeRoles) {
     const path = join(target.claudeDirectory, 'agents', `${role}.md`);
     if (!existsSync(path)) continue;
     const meta = frontmatterOf(readFileSync(path, 'utf8'));
@@ -945,7 +1155,6 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
     }
   }
 
-  const settingsPath = join(target.claudeDirectory, 'settings.json');
   if (existsSync(settingsPath)) {
     let settings: Record<string, unknown> | undefined;
     try {
@@ -955,7 +1164,11 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
       issues.push(`${settingsLabel} is not valid JSON.`);
     }
     if (settings) {
-      if (settings.agent !== 'lead') issues.push(`${settingsLabel} does not select lead as the default agent.`);
+      if (profile === 'solo') {
+        if (settings.agent !== undefined) issues.push(`${settingsLabel} has an agent key; the solo profile writes none. Remove it by hand, then rerun the doctor.`);
+      } else if (settings.agent !== 'lead') {
+        issues.push(`${settingsLabel} does not select lead as the default agent.`);
+      }
       const permissions = settings.permissions && typeof settings.permissions === 'object' ? settings.permissions as Record<string, unknown> : {};
       const deny = Array.isArray(permissions.deny) ? permissions.deny.map(String) : [];
       const ask = Array.isArray(permissions.ask) ? permissions.ask.map(String) : [];
@@ -973,17 +1186,21 @@ export async function diagnoseClaudeCode(options: ClaudeCodeDoctorOptions): Prom
         try { accepted = validateClaudeMcpAllowRule(rule, mcp.servers) === entry; } catch { accepted = false; }
         if (!accepted) warnings.push(`${settingsLabel} permissions.allow entry "${entry}" is a malformed or server-wide MCP rule; use an exact tool or prefix glob.`);
       }
-      if (!issues.some(issue => issue.startsWith(settingsLabel))) notes.push(`${settingsLabel} selects lead, denies gh pr merge, sensitive-path Read/Edit, destructive Git, and git fetch --upload-pack/-u (ADR-005), and prompts for .env reads.`);
+      if (!issues.some(issue => issue.startsWith(settingsLabel))) notes.push(`${settingsLabel} ${profile === 'solo' ? 'has no agent key and' : 'selects lead,'} denies gh pr merge, sensitive-path Read/Edit, destructive Git, force pushes in the listed forms (--force, -f, --force-with-lease, +refspec), and git fetch --upload-pack/-u (ADR-005), and prompts for .env reads. Bundled short force flags such as git push -uf are not matched on Claude Code.`);
     }
   } else {
     issues.push(`${settingsLabel} is missing.`);
   }
 
-  notes.push(...claudeDisclosures(plan.mappings).map(line => `Withheld or unsupported: ${line}`));
-  notes.push(...claudeAdvisories(plan.mappings).map(line => `Advisory (not enforced): ${line}`));
+  if (profile !== 'solo') {
+    notes.push(...claudeDisclosures(plan.mappings).map(line => `Withheld or unsupported: ${line}`));
+    notes.push(...claudeAdvisories(plan.mappings).map(line => `Advisory (not enforced): ${line}`));
+  }
   notes.push('Discovery is checked by file presence and frontmatter only; Claude Code runtime discovery, agent: lead, and Agent(...) delegation are not verified (no claude CLI or session was invoked).');
-  notes.push(`Expected Lead marker: ${claudeMarkers.start} ... ${claudeMarkers.end}`);
-  return { ok: issues.length === 0, issues, warnings, notes };
+  notes.push(profile === 'solo'
+    ? `Expected solo marker: ${claudeSoloMarkers.start} ... ${claudeSoloMarkers.end}`
+    : `Expected Lead marker: ${claudeMarkers.start} ... ${claudeMarkers.end}`);
+  return { ok: issues.length === 0, issues, warnings, notes, profile };
 }
 
 /**

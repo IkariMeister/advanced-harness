@@ -235,7 +235,7 @@ test('update reselects a model from the live catalog; cancel writes nothing and 
 test('non-OpenCode install reports the host model limitation before its adapter runs', async t => {
   const { root, project } = installSandbox(t);
   const output: string[] = [];
-  const status = await runInstallerFlow({ host: 'claude-code', scope: 'project', project }, {
+  const status = await runInstallerFlow({ host: 'claude-code', scope: 'project', project, profile: '8-role' }, {
     ask: async () => '', output: text => output.push(text), error: text => output.push(text), home: root,
     getHostAdapter: () => ({ host: 'claude-code', install: async () => { output.push('adapter'); return 0; } }),
   });

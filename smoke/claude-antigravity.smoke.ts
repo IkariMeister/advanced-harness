@@ -33,7 +33,7 @@ describe('SMK-CC Claude Code project lifecycle (non-TTY piped answers)', () => {
   after(() => box.dispose());
 
   it('SMK-CC-01 Enter at the install confirmation cancels with no writes', async () => {
-    const result = await box.run('install-native-harness.ts', args(), { steps: claudeCodeInstall('') });
+    const result = await box.run('install-native-harness.ts', [...args(), '--profile', '8-role'], { steps: claudeCodeInstall('') });
     assert.equal(result.code, 1);
     assert.match(result.stdout, /Installation canceled by user\. No files written\./);
     assert.deepEqual(tree(box.project), pristine);
@@ -41,7 +41,7 @@ describe('SMK-CC Claude Code project lifecycle (non-TTY piped answers)', () => {
   });
 
   it('SMK-CC-02 install with one selected MCP server deploys CLAUDE.md, settings, eight agents, and eight commands; External-only MCP; Operator Bash and advisory denies (ADR-005); AGENTS.md preserved', async () => {
-    const result = await box.run('install-native-harness.ts', args(), { steps: claudeCodeInstall('yes', 'no', { servers: 'github', allow: 'mcp__github__get_*' }) });
+    const result = await box.run('install-native-harness.ts', [...args(), '--profile', '8-role'], { steps: claudeCodeInstall('yes', 'no', { servers: 'github', allow: 'mcp__github__get_*' }) });
     assert.equal(result.code, 0, result.transcript);
     assert.match(result.stdout, /Harness version: \d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \([0-9a-f]{40}\)/);
     assert.ok(receiptsFor(box.recoveryDirectory, 'claude-code').some(r => r.harnessVersion?.commit === headCommit()), 'receipt stamped with the checkout commit');
@@ -102,7 +102,7 @@ describe('SMK-CC edited CLAUDE.md uninstall (non-TTY piped answers)', () => {
   after(() => box.dispose());
 
   it('SMK-CC-05 cancel keeps the edited file, then uninstall removes only the harness block', async () => {
-    assert.equal((await box.run('install-native-harness.ts', args(), { steps: claudeCodeInstall('yes') })).code, 0);
+    assert.equal((await box.run('install-native-harness.ts', [...args(), '--profile', '8-role'], { steps: claudeCodeInstall('yes') })).code, 0);
     writeFileSync(claudeMd(), `${readFileSync(claudeMd(), 'utf8')}\nHand edit.\n`);
     const reviewed = tree(box.project);
     const cancelled = await box.run('uninstall-native-harness.ts', args(), { steps: [ask('Type uninstall to continue', '')] });
@@ -115,7 +115,7 @@ describe('SMK-CC edited CLAUDE.md uninstall (non-TTY piped answers)', () => {
   });
 
   it('SMK-CC-06 an edited harness block blocks uninstall before the prompt with no writes', async () => {
-    assert.equal((await box.run('install-native-harness.ts', args(), { steps: claudeCodeInstall('yes') })).code, 0);
+    assert.equal((await box.run('install-native-harness.ts', [...args(), '--profile', '8-role'], { steps: claudeCodeInstall('yes') })).code, 0);
     writeFileSync(claudeMd(), readFileSync(claudeMd(), 'utf8').replace('<!-- advanced-harness:lead:end -->', 'changed\n<!-- advanced-harness:lead:end -->'));
     const reviewed = tree(box.project);
     const result = await box.run('uninstall-native-harness.ts', args());
@@ -133,7 +133,7 @@ describe('SMK-CC MCP none install (non-TTY piped answers)', () => {
   after(() => box.dispose());
 
   it('SMK-CC-07 MCP prompt answered none: External has no mcp__ tools, every other role denies mcp__*, no mcp__ allow rules, receipt version 3 with no MCP selection', async () => {
-    const result = await box.run('install-native-harness.ts', args(), { steps: claudeCodeInstall('yes', 'no', { servers: 'none' }) });
+    const result = await box.run('install-native-harness.ts', [...args(), '--profile', '8-role'], { steps: claudeCodeInstall('yes', 'no', { servers: 'none' }) });
     assert.equal(result.code, 0, result.transcript);
     assert.match(result.stdout, /External MCP \(normalized\): none \(no MCP server selected\)/);
     assert.ok(!frontmatterList('external', 'tools').some(tool => tool.startsWith('mcp__')), 'External tools contain no mcp__ entry');
@@ -156,7 +156,7 @@ describe('SMK-CC edited settings.json uninstall (non-TTY piped answers)', () => 
   after(() => box.dispose());
 
   it('SMK-CC-08 an edit to settings.json after install is kept; uninstall removes only the harness entries (#295)', async () => {
-    assert.equal((await box.run('install-native-harness.ts', args(), { steps: claudeCodeInstall('yes', 'no', { servers: 'github', allow: 'mcp__github__get_*' }) })).code, 0);
+    assert.equal((await box.run('install-native-harness.ts', [...args(), '--profile', '8-role'], { steps: claudeCodeInstall('yes', 'no', { servers: 'github', allow: 'mcp__github__get_*' }) })).code, 0);
     const edited = JSON.parse(readFileSync(settingsPath(), 'utf8')) as Record<string, unknown>;
     edited.editorHint = true;
     writeFileSync(settingsPath(), JSON.stringify(edited, null, 2) + '\n');

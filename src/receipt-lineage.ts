@@ -32,7 +32,25 @@ export type ManagedFileEvidence = {
   before: { absent: true } | { digest?: string; content?: string; contentBase64?: string };
   after: { absent: true } | { digest?: string; content?: string; contentBase64?: string };
 };
+/**
+ * The installation profile a receipt records (#281, ADR-0021 D2). Written only for `solo` (8-role receipts stay byte-identical);
+ * a receipt without the field is 8-role. `5-role` is never recorded.
+ */
+export type ReceiptProfile = 'solo' | '8-role';
+/** The profile in force for a receipt: solo only when recorded as solo, otherwise 8-role. */
+export const profileOfReceipt = (receipt: AnyReceipt | undefined): ReceiptProfile =>
+  isLineageReceipt(receipt) && receipt.profile === 'solo' ? 'solo' : '8-role';
+/**
+ * A receipt whose uninstall restored settings.json (#295, ADR-016), so the installation it describes is no longer in place.
+ * It keeps its predecessor's profile in the record, but it is not an installed profile (F1): a reinstall may choose either
+ * profile, and it starts its ownership from the current files.
+ */
+export const isRestoredReceipt = (receipt: AnyReceipt | undefined): boolean =>
+  isLineageReceipt(receipt) && receipt.claudeSettingsRestored === true;
+
 export type V2Receipt = Omit<InstallationReceipt, 'version' | 'status'> & {
+  /** Version 2/3 optional installation profile (#281, ADR-0021 D2). Written only when solo. Claude Code only for solo. */
+  profile?: ReceiptProfile | undefined;
   version: LineageReceiptVersion; id: string; status: 'pending' | 'complete';
   host?: HostId | undefined;
   predecessor: { file: string; identity: string; digest: string } | null;
@@ -67,14 +85,19 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const validated = new WeakMap<object, { snapshot: ReceiptSnapshot; serialized: string }>();
 
 export function validateV2Receipt(value: unknown, target: string, allowPending = false): V2Receipt {
-  if (!record(value) || Object.keys(value).some(k => !['version', 'id', 'target', 'complete', 'status', 'provenance', 'changes', 'createdContainers', 'predecessor', 'permissions', 'harnessVersion', 'host', 'managedFiles', 'modules', 'claudeMcp', 'claudeSettings', 'claudeSettingsRestored'].includes(k))) throw new Error('Unsupported lineage receipt fields.');
-  const { id, predecessor, permissions, harnessVersion, host, managedFiles, modules, claudeMcp, claudeSettings, claudeSettingsRestored, ...base } = value;
+  if (!record(value) || Object.keys(value).some(k => !['version', 'id', 'target', 'complete', 'status', 'provenance', 'changes', 'createdContainers', 'predecessor', 'permissions', 'harnessVersion', 'host', 'managedFiles', 'modules', 'claudeMcp', 'claudeSettings', 'claudeSettingsRestored', 'profile'].includes(k))) throw new Error('Unsupported lineage receipt fields.');
+  const { id, predecessor, permissions, harnessVersion, host, managedFiles, modules, claudeMcp, claudeSettings, claudeSettingsRestored, profile, ...base } = value;
   validateLegacyReceipt({ ...base, version: 1, ...(managedFiles ? { managedFiles } : {}) }, target, allowPending);
   if (!isLineageReceiptVersion(value.version) || value.provenance !== 'installer' || !['pending', 'complete'].includes(String(value.status)) || typeof id !== 'string' || !uuid.test(id) || !Array.isArray(permissions)) throw new Error('Invalid v2/v3 receipt identity/status.');
   if (modules !== undefined) {
     if (!isInstallModuleSelection(modules)) throw new Error('Invalid modules selection in lineage receipt.');
     const depCheck = validateInstallModuleSelection(modules);
     if (!depCheck.ok) throw new Error(`Invalid modules selection in lineage receipt: ${depCheck.errors.join(' ')}`);
+  }
+  if (profile !== undefined) {
+    // Only solo and 8-role are readable (5-role is never recorded); solo is the Claude Code pilot only (ADR-0021 D1, D2).
+    if (profile !== 'solo' && profile !== '8-role') throw new Error('Invalid profile in lineage receipt: only solo and 8-role are recorded (5-role is not available).');
+    if (profile === 'solo' && host !== 'claude-code') throw new Error('Profile solo is valid only for Claude Code receipts (host claude-code).');
   }
   if (value.version === 3 && host !== 'claude-code') throw new Error('Receipt version 3 is valid only for Claude Code receipts (host claude-code).');
   if (claudeMcp !== undefined) {
@@ -193,6 +216,9 @@ export function discoverReceiptChain(directory: string, target: string, host?: H
     // Version regression (3 -> 2) would silently drop claudeMcp evidence and is refused rather than read as a v2 successor.
     if (isLineageReceipt(parent.receipt) && parent.receipt.version === 3 && entry.receipt.version === 2) throw new Error('Receipt version regressed from 3 to 2; no write permitted.');
     if (isLineageReceipt(parent.receipt) && parent.receipt.claudeMcp !== undefined && entry.receipt.claudeMcp === undefined) throw new Error('Successor lost claudeMcp evidence.');
+    // The profile is inherited unchanged; switching is a migration that is not supported yet (ADR-0021 D7). A restored parent
+    // is no installed profile (F1), so a reinstall may pick either profile after an uninstall.
+    if (!isRestoredReceipt(parent.receipt) && profileOfReceipt(parent.receipt) !== profileOfReceipt(entry.receipt)) throw new Error('Successor changed the installation profile; profile switching is not supported.');
     // Settings ownership (#295): the field may not be dropped, its agent baseline is fixed, and created-key evidence only grows.
     const priorSettings = isLineageReceipt(parent.receipt) ? parent.receipt.claudeSettings : undefined;
     if (priorSettings) {
@@ -281,7 +307,7 @@ export function receiptReconciliationOptions(snapshot: ReceiptSnapshot): NativeR
   return result;
 }
 
-export function createSuccessorReceipt(snapshot: ReceiptSnapshot, before: string | undefined, after: string, plans: Partial<Record<NativeRole, ReconciliationResult>>, harnessVersion?: HarnessVersionStamp, extra?: { host?: HostId; managedFiles?: ManagedFileEvidence[]; modules?: InstallModuleSelection; legacyMigrations?: Partial<Record<NativeRole, PermissionRule[]>>; claudeMcp?: ClaudeMcpSelection; claudeSettings?: ClaudeSettingsOwnership; claudeSettingsRestored?: true }): V2Receipt {
+export function createSuccessorReceipt(snapshot: ReceiptSnapshot, before: string | undefined, after: string, plans: Partial<Record<NativeRole, ReconciliationResult>>, harnessVersion?: HarnessVersionStamp, extra?: { host?: HostId; managedFiles?: ManagedFileEvidence[]; modules?: InstallModuleSelection; legacyMigrations?: Partial<Record<NativeRole, PermissionRule[]>>; claudeMcp?: ClaudeMcpSelection; claudeSettings?: ClaudeSettingsOwnership; claudeSettingsRestored?: true; profile?: ReceiptProfile }): V2Receipt {
   revalidateReceiptSnapshot(snapshot);
   const delta = createReceipt(snapshot.target, before, after), parent = snapshot.head;
   const stamp = harnessVersion ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.harnessVersion : undefined);
@@ -331,7 +357,13 @@ export function createSuccessorReceipt(snapshot: ReceiptSnapshot, before: string
   for (const path of delta.createdContainers) if (!containers.some(p => equal(p, path))) containers.push(path);
   const managedFiles = extra?.managedFiles ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.managedFiles : undefined);
   const modules = extra?.modules ?? (parent && isLineageReceipt(parent.receipt) ? parent.receipt.modules : undefined);
-  const receipt: V2Receipt = { version, id: randomUUID(), target: snapshot.target, complete: true, status: 'complete', provenance: 'installer', host, predecessor: parent ? { file: parent.file, identity: parent.identity, digest: parent.digest } : null, changes, createdContainers: containers, permissions, ...(managedFiles ? { managedFiles: structuredClone(managedFiles) } : {}), ...(modules ? { modules: structuredClone(modules) } : {}), ...(stamp ? { harnessVersion: structuredClone(stamp) } : {}), ...(claudeMcp ? { claudeMcp: structuredClone(claudeMcp) } : {}), ...(claudeSettings ? { claudeSettings: structuredClone(claudeSettings) } : {}), ...(claudeSettingsRestored ? { claudeSettingsRestored } : {}) };
+  // The profile is inherited by successors and never switched here (ADR-0021 D2, D7). Only solo is written. A restored parent
+  // has no installed profile (F1): its successor takes the profile the caller chose, and nothing is inherited from it.
+  const parentProfile = parent && !isRestoredReceipt(parent.receipt) ? profileOfReceipt(parent.receipt) : undefined;
+  const profile: ReceiptProfile = extra?.profile ?? parentProfile ?? '8-role';
+  if (parentProfile !== undefined && profile !== parentProfile) throw new Error('Profile switching is not supported; uninstall, then install with the new profile.');
+  if (profile === 'solo' && host !== 'claude-code') throw new Error('Profile solo is recorded only for Claude Code receipts.');
+  const receipt: V2Receipt = { version, id: randomUUID(), target: snapshot.target, complete: true, status: 'complete', provenance: 'installer', host, predecessor: parent ? { file: parent.file, identity: parent.identity, digest: parent.digest } : null, changes, createdContainers: containers, permissions, ...(managedFiles ? { managedFiles: structuredClone(managedFiles) } : {}), ...(modules ? { modules: structuredClone(modules) } : {}), ...(stamp ? { harnessVersion: structuredClone(stamp) } : {}), ...(claudeMcp ? { claudeMcp: structuredClone(claudeMcp) } : {}), ...(claudeSettings ? { claudeSettings: structuredClone(claudeSettings) } : {}), ...(claudeSettingsRestored ? { claudeSettingsRestored } : {}), ...(profile === 'solo' ? { profile } : {}) };
   return validateV2Receipt(receipt, snapshot.target);
 }
 
@@ -461,7 +493,7 @@ export function planV2Restore(receipt: V2Receipt, text: string): { updated: stri
       }
       // Settings with recorded ownership restore per entry (#295): user edits are kept and only owned entries are removed.
       if (receipt.claudeSettings && f.kind === 'config') {
-        const settingsRestore = planClaudeSettingsRestore(receipt.claudeSettings, f, current);
+        const settingsRestore = planClaudeSettingsRestore(receipt.claudeSettings, f, current, { restoreAgent: receipt.profile !== 'solo' });
         if (settingsRestore.kind === 'conflict') conflicts.push(`${f.path} (${settingsRestore.reason})`);
         else actions.push(...settingsRestore.actions);
         continue;
@@ -556,7 +588,7 @@ export function prepareManagedFilePlan(receipt: V2Receipt, backupParent: string)
     if (stateMatches(f.before)) continue;
     if (receipt.claudeSettings && f.kind === 'config') {
       // Same per-entry plan as planV2Restore (#295); a conflict here means the file changed after review.
-      const settingsRestore = planClaudeSettingsRestore(receipt.claudeSettings, f, current);
+      const settingsRestore = planClaudeSettingsRestore(receipt.claudeSettings, f, current, { restoreAgent: receipt.profile !== 'solo' });
       if (settingsRestore.kind === 'conflict') throw new Error(`Managed file changed after restore preflight: ${f.path}`);
       if (settingsRestore.kind === 'write') plans.push({ path: f.path, exists, current, next: settingsRestore.next, claudeSettings: true, ...(settingsRestore.keepsEdits ? { keepsEdits: true, keptLabel: 'harness entries removed; other content kept' } : {}) });
       continue;

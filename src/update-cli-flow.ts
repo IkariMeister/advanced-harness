@@ -65,13 +65,19 @@ import {
   defaultModuleSelection,
   diffModuleSelections,
   formatModuleSummary,
+  formatProfileSummary,
   gateTextForModules,
   hasModule,
+  parseInstallProfile,
   planRemovedModuleFiles,
+  profileBlockReason,
   resolveInstallModules,
   validateInstallModuleSelection,
   type InstallModuleSelection,
+  type InstallProfileId,
 } from './install-modules.ts';
+import { recordedClaudeProfile } from './claude-code-adapter.ts';
+import type { ReceiptProfile } from './receipt-lineage.ts';
 
 export interface UpdateFlowOptions {
   scope?: string;
@@ -84,6 +90,8 @@ export interface UpdateFlowOptions {
   changeSharedLocations?: boolean;
   preset?: string;
   modules?: string;
+  /** Installation profile (#281). Update never prompts; omitted keeps the recorded profile. */
+  profile?: string;
 }
 
 export interface UpdateFlowDependencies {
@@ -159,6 +167,32 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
 
   if (options.context && dispatch.host !== 'antigravity') throw new Error('--context for model preferences is supported only with --host antigravity.');
   if (options.context && scope !== 'project') throw new Error('--context can be used only with project scope.');
+
+  // Profile (#281, ADR-0021 D2): update never prompts. The recorded profile is kept; a differing --profile stops before any write.
+  let requestedProfile: ReceiptProfile | undefined;
+  if (options.profile !== undefined) {
+    let parsed: InstallProfileId;
+    try {
+      parsed = parseInstallProfile(options.profile);
+    } catch (err) {
+      errorOutput(`${err instanceof Error ? err.message : String(err)} No files were changed.`);
+      return 2;
+    }
+    const reason = profileBlockReason(parsed, dispatch.host!, scope as 'project' | 'global');
+    if (reason) {
+      errorOutput(`${reason} No files were changed.`);
+      return 2;
+    }
+    requestedProfile = parsed as ReceiptProfile;
+  }
+  const recordedProfile = dispatch.host === 'claude-code'
+    ? recordedClaudeProfile({ scope: scope as 'project' | 'global', ...(project ? { project } : {}), home, recoveryDirectory: deps.recoveryDirectory ?? env.ADVANCED_HARNESS_RECOVERY_DIR })
+    : undefined;
+  if (recordedProfile !== undefined && requestedProfile !== undefined && requestedProfile !== recordedProfile) {
+    errorOutput(`Profile switching not yet supported; uninstall, then install with --profile ${requestedProfile}. The installed profile is ${recordedProfile}. No files were changed.`);
+    return 2;
+  }
+  output(`Profile: ${formatProfileSummary(requestedProfile ?? recordedProfile ?? '8-role')}`);
   const hasExplicitModules = options.preset !== undefined || options.modules !== undefined;
   const deferCustomModulePrompt = options.preset === 'custom' && options.modules === undefined;
   const requestedModules: InstallModuleSelection | undefined = (hasExplicitModules && !deferCustomModulePrompt)
@@ -174,7 +208,9 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     for (const warning of moduleValidation.warnings) output(`Warning: ${warning}`);
     output(`Requested modules: ${formatModuleSummary(requestedModules)}`);
   }
-  if (dispatch.host) for (const line of describeModelSupport(dispatch.host)) output(line);
+  // Solo has one session model and no role models, so the per-role model text is not shown for it (F3).
+  const soloUpdate = dispatch.host === 'claude-code' && (requestedProfile ?? recordedProfile) === 'solo';
+  if (dispatch.host && !soloUpdate) for (const line of describeModelSupport(dispatch.host)) output(line);
 
   if (dispatch.host === 'antigravity') {
     // Shared-location changes are written before the host update, so an Antigravity
@@ -271,6 +307,7 @@ export async function runUpdateFlow(options: UpdateFlowOptions, deps: UpdateFlow
     const adapter = (deps.getHostAdapter ?? getHostAdapter)('claude-code');
     if (!adapter || !adapter.update) throw new Error('Claude Code host adapter update is not available.');
     const result = await adapter.update({
+      profile: requestedProfile,
       scope: scope as 'project' | 'global',
       project,
       home,

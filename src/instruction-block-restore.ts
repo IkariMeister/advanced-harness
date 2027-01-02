@@ -7,7 +7,8 @@
 
 // Other marked sections (project, integrations, paths) belong to harness:setup and
 // harness:integrations, which an install does not own, so they are kept like user content.
-const ownedSections = ['lead', 'model-preferences'] as const;
+// `solo` is the CLAUDE.md block of the solo profile (#281, ADR-0021 D3); it is restored like the Lead block.
+const ownedSections = ['lead', 'model-preferences', 'solo'] as const;
 const reference = /^[ \t]*@AGENTS\.md[ \t]*(?=\r?$)/m;
 
 const marker = (section: string, edge: 'start' | 'end') => `<!-- advanced-harness:${section}:${edge} -->`;
@@ -70,7 +71,7 @@ export function planInstructionBlockRestore(
     remaining = cut(remaining, ...found);
   }
   // The installer adds this line outside the Lead block; a line the user already had stays.
-  if (sections.includes('lead') && reference.test(installed) && !(prior !== undefined && reference.test(prior))) {
+  if ((sections.includes('lead') || sections.includes('solo')) && reference.test(installed) && !(prior !== undefined && reference.test(prior))) {
     const line = reference.exec(remaining);
     if (line) remaining = cut(remaining, line.index, line.index + line[0].length);
   }

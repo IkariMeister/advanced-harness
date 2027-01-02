@@ -4,6 +4,7 @@ import type { Capability, CapabilityPolicy, CapabilityRule } from './capability-
 import type { RoleDefinition } from './role-definitions.ts';
 import type { WorkflowCommand } from './workflow-commands.ts';
 import { HOST_MODEL_PRESETS } from './host-registry.ts';
+import type { ReceiptProfile } from './receipt-lineage.ts';
 import { claudeGuardrailDenyRules } from './security-guardrails.ts';
 import { claudeMcpToolEntry, emptyClaudeMcpSelection, validateClaudeMcpSelection, type ClaudeMcpSelection } from './claude-mcp.ts';
 import {
@@ -34,6 +35,14 @@ export const claudeMarkers = {
   end: '<!-- advanced-harness:lead:end -->',
   reference: '@AGENTS.md',
 } as const;
+
+/** A marked CLAUDE.md block (#281, ADR-0021 D3). The Lead block and the solo block never coexist in one file. */
+export interface ClaudeMarkerPair { readonly start: string; readonly end: string }
+export const claudeSoloMarkers: ClaudeMarkerPair = {
+  start: '<!-- advanced-harness:solo:start -->',
+  end: '<!-- advanced-harness:solo:end -->',
+};
+const isSoloMarkers = (markers: ClaudeMarkerPair): boolean => markers.start === claudeSoloMarkers.start;
 
 export const claudeMergeDeny = ['Bash(gh pr merge)', 'Bash(gh pr merge *)', 'Bash(gh.exe pr merge)', 'Bash(gh.exe pr merge *)'] as const;
 /**
@@ -283,17 +292,30 @@ export function compileClaudeLeadBlock(mappings: Record<NativeRole, ClaudeRoleMa
 }
 
 /** includeReference adds the @AGENTS.md import; a global ~/.claude/CLAUDE.md omits it (it would resolve under ~/.claude). */
-export function mergeClaudeMemory(existing: string | undefined, block: string, includeReference = true): string {
-  const { start, end, reference } = claudeMarkers;
+/** Fail closed (#281): a CLAUDE.md that already holds the other profile's block is not merged. */
+function assertOtherProfileAbsent(text: string, markers: ClaudeMarkerPair): void {
+  const other = isSoloMarkers(markers) ? claudeMarkers : claudeSoloMarkers;
+  if (text.includes(other.start) || text.includes(other.end)) {
+    throw new Error(isSoloMarkers(markers)
+      ? 'CLAUDE.md has advanced-harness Lead (8-role) markers; the solo profile does not replace them. Uninstall the 8-role install first. No files were changed.'
+      : 'CLAUDE.md has advanced-harness solo markers; the 8-role profile does not replace them. Uninstall the solo install first. No files were changed.');
+  }
+}
+
+export function mergeClaudeMemory(existing: string | undefined, block: string, includeReference = true, markers: ClaudeMarkerPair = claudeMarkers): string {
+  const { start, end } = markers;
+  const { reference } = claudeMarkers;
+  const label = isSoloMarkers(markers) ? 'solo' : 'Lead';
   const fullBlock = `${start}\n${block.trimEnd()}\n${end}`;
+  if (existing !== undefined) assertOtherProfileAbsent(existing, markers);
   if (existing === undefined || existing.trim() === '') return includeReference ? `${fullBlock}\n\n${reference}\n` : `${fullBlock}\n`;
   const starts = existing.split(start).length - 1;
   const ends = existing.split(end).length - 1;
-  if (starts !== ends || starts > 1) throw new Error('CLAUDE.md has malformed or duplicate advanced-harness Lead markers; resolve them manually. No files were changed.');
+  if (starts !== ends || starts > 1) throw new Error(`CLAUDE.md has malformed or duplicate advanced-harness ${label} markers; resolve them manually. No files were changed.`);
   let text: string;
   if (starts === 1) {
     const from = existing.indexOf(start), to = existing.indexOf(end);
-    if (to < from) throw new Error('CLAUDE.md advanced-harness Lead markers are out of order; resolve them manually. No files were changed.');
+    if (to < from) throw new Error(`CLAUDE.md advanced-harness ${label} markers are out of order; resolve them manually. No files were changed.`);
     text = existing.slice(0, from) + fullBlock + existing.slice(to + end.length);
   } else {
     text = `${existing.replace(/\s+$/, '')}\n\n${fullBlock}\n`;
@@ -303,8 +325,8 @@ export function mergeClaudeMemory(existing: string | undefined, block: string, i
 }
 
 /** Trimmed text between the Lead markers, or undefined when the markers are absent or out of order. */
-export function extractClaudeLeadBlock(text: string): string | undefined {
-  const { start, end } = claudeMarkers;
+export function extractClaudeLeadBlock(text: string, markers: ClaudeMarkerPair = claudeMarkers): string | undefined {
+  const { start, end } = markers;
   const from = text.indexOf(start);
   if (from < 0) return undefined;
   const to = text.indexOf(end, from + start.length);
@@ -343,7 +365,7 @@ export type SettingsMerge = {
  * still counts as pre-existing.
  * The file is serialized with JSON.stringify, as before.
  */
-export function mergeClaudeSettingsWithOwnership(existing: string | undefined, selection: ClaudeMcpSelection = emptyClaudeMcpSelection(), prior: SettingsPrior = { kind: 'fresh' }): SettingsMerge {
+export function mergeClaudeSettingsWithOwnership(existing: string | undefined, selection: ClaudeMcpSelection = emptyClaudeMcpSelection(), prior: SettingsPrior = { kind: 'fresh' }, profile: ReceiptProfile = '8-role'): SettingsMerge {
   const checked = validateClaudeMcpSelection(selection);
   let parsed: unknown = {};
   if (existing !== undefined && existing.trim() !== '') {
@@ -351,7 +373,12 @@ export function mergeClaudeSettingsWithOwnership(existing: string | undefined, s
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('.claude/settings.json root must be a JSON object. No files were changed.');
   const settings = parsed as Record<string, unknown>;
-  if (settings.agent !== undefined && settings.agent !== 'lead') throw new Error('.claude/settings.json already selects a different default agent; resolve it intentionally. No files were changed.');
+  // Solo (#281, ADR-0021 D3) never writes an agent key, so any existing one stops the merge before a write.
+  if (profile === 'solo') {
+    if (settings.agent !== undefined) throw new Error('.claude/settings.json already sets an agent key; the solo profile never writes one and will not change it. No files were changed.');
+  } else if (settings.agent !== undefined && settings.agent !== 'lead') {
+    throw new Error('.claude/settings.json already selects a different default agent; resolve it intentionally. No files were changed.');
+  }
   const baseline: Record<string, unknown> = prior.kind === 'fresh' ? structuredClone(settings) : parseSettingsText(prior.baseline);
   const desired: OwnedSettingsRules = { deny: [...claudeSettingsDeny], ask: [...claudeSettingsAsk], allow: [...checked.allow] };
 
@@ -373,7 +400,7 @@ export function mergeClaudeSettingsWithOwnership(existing: string | undefined, s
     previousCreated = [];
   }
 
-  settings.agent = 'lead';
+  if (profile === '8-role') settings.agent = 'lead';
   const permissionsAbsent = settings.permissions === undefined;
   const permissions = settings.permissions === undefined ? {} : settings.permissions;
   if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) throw new Error('.claude/settings.json permissions must be a JSON object. No files were changed.');
@@ -477,8 +504,8 @@ export function mergeClaudeSettingsWithOwnership(existing: string | undefined, s
  * current text as the baseline and claims nothing it cannot prove; callers that hold receipt evidence use
  * mergeClaudeSettingsWithOwnership (#295).
  */
-export function mergeClaudeSettings(existing: string | undefined, selection: ClaudeMcpSelection = emptyClaudeMcpSelection(), prior: SettingsPrior = { kind: 'fresh' }): string {
-  return mergeClaudeSettingsWithOwnership(existing, selection, prior).text;
+export function mergeClaudeSettings(existing: string | undefined, selection: ClaudeMcpSelection = emptyClaudeMcpSelection(), prior: SettingsPrior = { kind: 'fresh' }, profile: ReceiptProfile = '8-role'): string {
+  return mergeClaudeSettingsWithOwnership(existing, selection, prior, profile).text;
 }
 
 export function mappingsFor(definitions: Record<NativeRole, RoleDefinition>, mcp: ClaudeMcpSelection = emptyClaudeMcpSelection()): Record<NativeRole, ClaudeRoleMapping> {

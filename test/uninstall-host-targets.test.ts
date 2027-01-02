@@ -36,7 +36,7 @@ const installDeps = (f: Fixture) => ({
 });
 
 async function install(f: Fixture, host: 'claude-code' | 'antigravity', scope: 'project' | 'global') {
-  const status = await runInstallerFlow({ host, scope, ...(scope === 'project' ? { project: f.project } : {}) }, installDeps(f));
+  const status = await runInstallerFlow({ host, scope, profile: '8-role', ...(scope === 'project' ? { project: f.project } : {}) }, installDeps(f));
   assert.equal(status, 0, f.errors.join('\n'));
 }
 

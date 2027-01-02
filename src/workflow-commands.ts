@@ -6,10 +6,17 @@ import { stringify as stringifyYaml } from 'yaml';
 import { saveInstallation } from './native-installer.ts';
 import { assertSafeFilesystemPath } from './installation-receipt.ts';
 import type { ManagedFileEvidence } from './receipt-lineage.ts';
-import { gateTextForModules, type InstallModuleSelection } from './install-modules.ts';
+import { gateTextForModules, type InstallModuleSelection, type InstallProfileId } from './install-modules.ts';
 
 export const workflowCommandIds = ['start-issue', 'review-pr', 'address-pr-feedback', 'report-defect', 'assess-debt', 'grill-me', 'document-agents', 'pr-merged'] as const;
 export type WorkflowCommandId = typeof workflowCommandIds[number];
+/**
+ * Workflow commands a profile deploys (ADR-0021 D5): commands = workflows module ∩ profile set. The solo profile keeps only
+ * /grill-me; 8-role keeps every command. The module check stays with the caller.
+ */
+export function profileCommandIds(profile: InstallProfileId | undefined = '8-role'): readonly WorkflowCommandId[] {
+  return profile === 'solo' ? ['grill-me'] : workflowCommandIds;
+}
 export type WorkflowArguments = { mode: 'full' } | { mode: 'positional'; names: ['parent', 'description']; remainder: 2 };
 export interface WorkflowCommand { schemaVersion: 1; description: string; arguments: WorkflowArguments; body: string }
 export type WorkflowArtifactHost = 'opencode' | 'claude-code' | 'antigravity' | 'codex' | 'cursor';

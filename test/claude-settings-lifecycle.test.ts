@@ -56,7 +56,7 @@ const answers = (servers: string, allow: string): Answer => question =>
     : question.startsWith('Read-only MCP allow rules') ? allow
       : question.startsWith('Type yes') ? 'yes' : '';
 
-const install = (h: Harness) => runInstallerFlow({ scope: 'project', project: h.project, host: 'claude-code' }, h.deps);
+const install = (h: Harness) => runInstallerFlow({ scope: 'project', project: h.project, host: 'claude-code', profile: '8-role' }, h.deps);
 const installGlobal = (h: Harness) => runInstallerFlow({ scope: 'global', host: 'claude-code' }, h.deps);
 const projectSettings = (h: Harness) => join(h.project, '.claude', 'settings.json');
 const globalSettings = (h: Harness) => join(h.root, '.claude', 'settings.json');
