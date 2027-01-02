@@ -27,7 +27,7 @@ Keep ADR-002 step 6 as the only statement and write no Operations contract. This
 
 ### B. Add an uninstalled Operations contract and a per-host record (chosen)
 
-Add [`agents/operations.md`](../../agents/operations.md) as a pilot source that the loader excludes from load, compilation, and install on every host. Its ordered rules are a deliberate subset of the Operator and External shell and file rules, not a merge of them; the prose keeps the publication gates, and the merge denies come last. This ADR adds a per-host table with a dated snapshot of the matrix. Tests check that every capability and action pair in the contract appears in `agents/operator.md` or `agents/external.md`, check the model and the Skill resolution reporting section against `agents/operator.md` only, pin the full ordered rule list and the other required body statements as literals against `agents/operations.md`, and check the per-host table against the supported host list. No test checks that the contract's rules are a subset of the Operator or External rules. A tripwire test fails if a supported host records `localRemoteIsolation` as enforced while the contract remains a pilot source. The cost is a file that describes a role no host installs, which must be kept aligned with the matrix.
+Add [`agents/operations.md`](../../agents/operations.md) as a pilot source that the loader excludes from load, compilation, and install on every host. Its ordered rules are written for this contract, not merged from the Operator and External rules; they use only capability and action pairs found in those roles. The prose keeps the publication gates, and the merge denies come last. This ADR adds a per-host table with a dated snapshot of the matrix. Tests check that every capability and action pair in the contract appears in `agents/operator.md` or `agents/external.md`, check the model and the Skill resolution reporting section against `agents/operator.md` only, pin the full ordered rule list and the other required body statements as literals against `agents/operations.md`, and check the per-host table against the supported host list. No test checks that the contract's rules are a subset of the Operator or External rules. A tripwire test fails if a supported host records `localRemoteIsolation` as enforced while the contract remains a pilot source. The cost is a file that describes a role no host installs, which must be kept aligned with the matrix.
 
 ### C. Install Operations now on the hosts where it would be safe
 
@@ -45,7 +45,7 @@ The contract is a deliberate subset of [ADR-002](0002-consolidate-agent-responsi
 - Edit, which this contract denies rather than asking as Operator does.
 - Preflight and memory, which stay with Operator; the contract has no preflight allow rule.
 
-It also differs from Operator on `git push`: Operator denies `git push *`, while this contract asks, because approved push is one of its duties.
+It also differs from Operator on `git push`: Operator denies `git push *`, while this contract asks, because approved push is one of its duties. It differs from External as well: External allows `git push` and `gh pr create`, `gh pr edit`, and `gh pr comment` (and the `gh.exe` forms), while this contract asks for each of them, because approved publication is one of its duties.
 
 3. **Conflict settlement.** Conflicts are settled by order alone. A later deny overrides an earlier allow (for example `git fetch -u*` overrides `git fetch *`), and the merge denies come last so that no earlier rule can reopen them.
 
